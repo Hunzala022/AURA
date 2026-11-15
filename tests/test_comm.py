@@ -1,6 +1,148 @@
 import pytest
-from agents.comm_agent import TOOL_REGISTRY
+from unittest.mock import MagicMock, patch
+from agents.comm_agent import (
+    TOOL_REGISTRY,
+    send_message,
+    read_latest_message,
+    normalize_app_name,
+    _set_clipboard_text,
+    is_target_chat_active,
+    enter_message_like_human,
+    composer_value,
+    find_message_composer,
+    send_and_verify_dispatch,
+)
+
 
 def test_comm_registry():
+    """Confirms required tools are present in registry."""
     assert 'send_message' in TOOL_REGISTRY
     assert 'read_latest_message' in TOOL_REGISTRY
+    assert callable(TOOL_REGISTRY['send_message'])
+    assert callable(TOOL_REGISTRY['read_latest_message'])
+
+
+def test_normalize_app_name():
+    """Verifies whitespace stripping and title normalization."""
+    assert normalize_app_name("  WhatsApp  ") == "WhatsApp"
+    assert normalize_app_name("Telegram Desktop ") == "Telegram Desktop"
+    assert normalize_app_name("Discord") == "Discord"
+
+
+def test_set_clipboard_text():
+    """Confirms clipboard helper executes safely."""
+    res = _set_clipboard_text("AURA test string 🚀")
+    assert isinstance(res, bool)
+
+
+def test_is_target_chat_active_with_window_title():
+    """Confirms target chat is recognized when contact name is in window title."""
+    auto_mock = MagicMock()
+    win_mock = MagicMock()
+    win_mock.Name = "Ali - Telegram"
+
+    # Active chat matches
+    assert is_target_chat_active(auto_mock, win_mock, "Ali") is True
+    # Different contact does not match
+    assert is_target_chat_active(auto_mock, win_mock, "Sara") is False
+
+
+def test_is_target_chat_active_with_self_chat():
+    """Confirms self chat recognition with (You) tags."""
+    auto_mock = MagicMock()
+    win_mock = MagicMock()
+    win_mock.Name = "Hamza (You) - WhatsApp"
+
+    assert is_target_chat_active(auto_mock, win_mock, "Hamza (You) Message yourself") is True
+    assert is_target_chat_active(auto_mock, win_mock, "Hamza") is True
+
+
+def test_composer_value_extraction():
+    """Verifies composer value reading and newline stripping."""
+    box_mock = MagicMock()
+    box_mock.GetValuePattern.return_value.Value = "Hello World\n"
+    assert composer_value(box_mock) == "Hello World"
+
+    box_mock.GetValuePattern.return_value.Value = "Test message"
+    assert composer_value(box_mock) == "Test message"
+
+
+def test_enter_message_draft_handling():
+    """Verifies draft handling: preserves when preserve_draft=True, clears when False."""
+    auto_mock = MagicMock()
+    win_mock = MagicMock()
+    box_mock = MagicMock()
+    box_mock.GetValuePattern.return_value.Value = "Old draft text"
+
+    # Case 1: preserve_draft=True -> pauses and preserves
+    ok, msg = enter_message_like_human(auto_mock, win_mock, box_mock, "New message", preserve_draft=True)
+    assert ok is False
+    assert "draft preserved" in msg.lower()
+
+    # Case 2: preserve_draft=False -> clears old text and types new message
+    with patch("agents.comm_agent.time.sleep"):
+        ok, msg = enter_message_like_human(auto_mock, win_mock, box_mock, "New message", preserve_draft=False)
+        assert ok is True
+        # Verify SendKeys('{Ctrl}a{Back}') was called to clear
+        auto_mock.SendKeys.assert_any_call('{Ctrl}a{Back}')
+
+
+def test_send_and_verify_dispatch_composer_cleared():
+    """Confirms successful dispatch verification when composer is cleared."""
+    auto_mock = MagicMock()
+    win_mock = MagicMock()
+    box_mock = MagicMock()
+
+    # Composer becomes empty after Enter
+    box_mock.GetValuePattern.return_value.Value = ""
+    with patch("agents.comm_agent.time.sleep"):
+        ok, msg = send_and_verify_dispatch(auto_mock, win_mock, box_mock, "Hello")
+        assert ok is True
+        assert "cleared" in msg.lower()
+
+
+def test_send_message_missing_mandatory_params():
+    """Verifies graceful rejection when mandatory parameters are missing."""
+    ok, msg = send_message({})
+    assert ok is False
+    assert "Missing mandatory parameters" in msg
+
+    ok, msg = send_message({'app_name': 'Telegram'})
+    assert ok is False
+    assert "Missing mandatory parameters" in msg
+
+
+def test_send_message_auto_fills_recipient_control_name():
+    """Verifies recipient_control_name is auto-filled from contact if omitted."""
+    params = {
+        'app_name': 'NonExistentApp12345',
+        'contact': 'Ali',
+        'text': 'Hello Ali!',
+    }
+    with patch("agents.comm_agent.find_application_window", return_value=None):
+        ok, msg = send_message(params)
+        # Should not fail with missing parameter; fails because app window is not open
+        assert ok is False
+        assert "not found" in msg.lower()
+        assert params.get('recipient_control_name') == 'Ali'
+
+
+def test_send_message_emoji_and_multiline_support():
+    """Confirms emojis and multiline strings are supported without rejection."""
+    params = {
+        'app_name': 'NonExistentApp12345',
+        'contact': 'Sara',
+        'text': 'Line 1: Assalam o Alaikum! 😊\nLine 2: Meeting at 3pm 🔥',
+    }
+    with patch("agents.comm_agent.find_application_window", return_value=None):
+        ok, msg = send_message(params)
+        assert ok is False
+        # Ensures it didn't fail at parameter parsing or emoji checks
+        assert "not found" in msg.lower()
+
+
+def test_read_latest_message_missing_app():
+    """Verifies read_latest_message requires app_name."""
+    ok, msg = read_latest_message({})
+    assert ok is False
+    assert "Missing mandatory parameter" in msg
