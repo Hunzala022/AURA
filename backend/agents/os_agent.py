@@ -1,3 +1,4 @@
+# Specialist Version: 1.0.1 - Verified Modular Worktree
 import os
 import shutil
 import pathlib
