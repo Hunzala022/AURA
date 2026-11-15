@@ -1,0 +1,332 @@
+"""Optional voice coordinator. The only execution entry is submit_task(text).
+
+No approval API is referenced here. Output is a reviewed status message, never
+tool output, hidden audit, exception text or arbitrary model-generated content.
+"""
+from collections import deque
+from contextlib import closing
+from dataclasses import dataclass, field
+import re
+import math
+import threading
+import time
+from uuid import uuid4
+
+from core.application_contracts import ApplicationEvent, EventKind, TaskRequest, LanguageMode
+from core.voice_language import LanguageResolver, execution_text, roman_transcript, status_response
+from core.voice_presentation import ConservativeDisplay, SCRIPT
+from core.voice_ack import AcknowledgementCache, acknowledgement
+from core.voice_literals import local_filename_review
+
+
+@dataclass
+class _Session:
+    id: str
+    state: str='IDLE'
+    task_id: str | None=None
+    stream_id: str | None=None
+    raw: str=''
+    semantic: str=''
+    visible: str=''
+    response: str=''
+    response_state: str | None=None
+    speech_text: str=''
+    presentation_reason: str='pending'
+    language: str='english'
+    decision_reason: str=''
+    error: str | None=None
+    requires_typed_review: bool=False
+    review_reason: str | None=None
+    literal_review: tuple=()
+    sequence: int=0
+    events: deque=field(default_factory=lambda:deque(maxlen=128))
+    metrics: dict=field(default_factory=dict)
+    cancel: threading.Event=field(default_factory=threading.Event)
+    speech_cancel: threading.Event=field(default_factory=threading.Event)
+
+
+class VoiceService:
+    def __init__(self,backend,*,audio_input=None,audio_output=None,stt=None,tts=None,renderer=None):
+        from core.voice_audio import LaptopInput,LaptopOutput
+        from core.voice_engines import LocalSTT,LocalTTS
+        self.backend=backend;self.input=audio_input or LaptopInput(automatic_endpoint=False);self.output=audio_output or LaptopOutput()
+        self.stt=stt or LocalSTT();self.tts=tts or LocalTTS();self.resolver=LanguageResolver()
+        self.lock=threading.RLock();self.sessions={};self.threads=[];self.active=None;self.closed=False
+        self.recent=None;self.synthesis_lock=threading.Lock()
+        self.renderer=renderer or ConservativeDisplay()
+        self.ack_cache=AcknowledgementCache();self._warm_lock=threading.Lock()
+        self._settings_key=None
+        self._presentation_slot=threading.Lock()
+
+    def _emit(self,session,state):
+        with self.lock:
+            session.state=state;session.sequence+=1
+            session.events.append(ApplicationEvent(session.task_id or session.id,session.sequence,EventKind.SPEECH_STATE,state,
+                voice_session_id=session.id,stream_id=session.stream_id))
+
+    def _get(self,ident):
+        if type(ident) is not str or ident not in self.sessions:raise ValueError('Unknown voice session')
+        return self.sessions[ident]
+
+    def snapshot(self,session_id):
+        with self.lock:
+            s=self._get(session_id)
+            return {'version':1,'session_id':s.id,'task_id':s.task_id,'stream_id':s.stream_id,'state':s.state,
+                    'raw_transcript':s.raw,'semantic_text':s.semantic,'visible_transcript':s.visible,
+                    'raw_stt_text':s.raw,'semantic_task_text':s.semantic,'display_text':s.visible,
+                    'speech_text':s.speech_text,'presentation_reason':s.presentation_reason,
+                    'requires_typed_review':s.requires_typed_review,
+                    'review_reason':s.review_reason,
+                    'literal_review':s.literal_review,
+                    'response':s.response,'response_state':s.response_state,'language':s.language,'decision_reason':s.decision_reason,
+                    'error_code':s.error,'metrics':dict(s.metrics)}
+
+    def events(self,session_id,after_sequence=0):
+        if type(after_sequence) is not int or after_sequence<0:raise ValueError('Invalid cursor')
+        with self.lock:
+            s=self._get(session_id)
+            return {'events':tuple(e for e in s.events if e.sequence>after_sequence),'cursor':s.sequence,
+                    'gap':bool(s.events and after_sequence<s.events[0].sequence-1),'snapshot':self.snapshot(session_id)}
+
+    def _prepare_audio(self):
+        # Initialize PortAudio on the activating host thread before workers use it.
+        # Optional fixture/provider implementations do not touch laptop hardware.
+        from core.voice_audio import LaptopInput,LaptopOutput,devices
+        if isinstance(self.input,LaptopInput) or isinstance(self.output,LaptopOutput):devices()
+
+    def start(self):
+        settings=self.backend.get_settings()
+        if not settings.speech_enabled or self.closed:raise ValueError('Speech session disabled')
+        self._prepare_audio()
+        self.stop_speech()  # barge-in never calls cancel_task
+        with self.lock:
+            if self.active and self.sessions[self.active].state in ('STARTING','LISTENING','TRANSCRIBING'):raise ValueError('Capture is already active')
+            session=_Session(str(uuid4()));self.sessions[session.id]=session;self.active=session.id
+            self.input.device=settings.input_device;self.output.device=settings.output_device
+            self._emit(session,'STARTING')
+            worker=threading.Thread(target=self._capture,args=(session,settings),name='aura-voice-input',daemon=False)
+            self.threads.append(worker);worker.start();return session.id
+
+    def release(self,session_id):self.input.stop(self._get(session_id).id)
+
+    def cancel(self,session_id):
+        s=self._get(session_id);s.cancel.set();self.input.stop(s.id);s.speech_cancel.set()
+        if s.stream_id:self.output.stop(s.stream_id)
+        self._emit(s,'IDLE')
+
+    def stop_speech(self):
+        with self.lock:
+            for s in self.sessions.values():
+                s.speech_cancel.set()
+                if s.stream_id:self.output.stop(s.stream_id)
+                if s.state=='SPEAKING':self._emit(s,'IDLE')
+
+    def settings_changed(self):
+        settings=self.backend.get_settings();key=(settings.language,settings.voice,settings.speech_enabled,settings.speech_acknowledgement,settings.output_device)
+        if key!=self._settings_key:
+            already_configured=self._settings_key is not None
+            self.ack_cache.clear();self._settings_key=key
+            if already_configured:self.stop_speech()
+            if hasattr(self.output,'close'):self.output.close()
+        if not self.backend.get_settings().speech_enabled:
+            for s in tuple(self.sessions.values()):self.cancel(s.id);self._emit(s,'MUTED')
+
+    def prepare(self):
+        """Explicit optional warm-up; never opens a microphone or plays audio."""
+        settings=self.backend.get_settings()
+        if not settings.speech_enabled or self.closed:return False
+        if not self._warm_lock.acquire(blocking=False):return False
+        def warm():
+            try:
+                modes=(LanguageMode.ENGLISH,LanguageMode.ROMAN_URDU) if settings.language==LanguageMode.AUTO else (settings.language,)
+                for mode in modes:
+                    if self.closed:break
+                    self.ack_cache.warm(self.tts,mode,settings.voice)
+                current=self.backend.get_settings()
+                if not self.closed and current.speech_enabled and (current.voice,current.language,current.output_device)==(settings.voice,settings.language,settings.output_device):
+                    cached=self.ack_cache.get(modes[0],settings.voice)
+                    if cached and hasattr(self.output,'prepare'):
+                        self.output.device=settings.output_device;self.output.prepare(cached[0][1])
+            except Exception:pass  # Optional warm-up cannot disable text or task execution.
+            finally:self._warm_lock.release()
+        worker=threading.Thread(target=warm,name='aura-voice-warm',daemon=False)
+        self.threads.append(worker);worker.start();return True
+
+    def _capture(self,s,settings):
+        try:
+            pcm=bytearray()
+            for chunk in self.input.capture(s.id):
+                if s.cancel.is_set() or not self.backend.get_settings().speech_enabled:return
+                if s.state=='STARTING':
+                    s.metrics.update(getattr(self.input,'metrics',{}));self._emit(s,'LISTENING')
+                if chunk.stream_id!=s.id or chunk.format.sample_rate!=16000 or chunk.format.channels!=1:raise ValueError('Unsupported capture format')
+                pcm.extend(chunk.pcm)
+                if len(pcm)>16000*2*30:raise ValueError('Capture duration exceeded')
+            s.metrics.update(getattr(self.input,'metrics',{}));s.metrics['capture_end']=time.perf_counter();self._emit(s,'TRANSCRIBING')
+            if s.metrics.get('end_reason')=='duration_limit':
+                pcm.clear();s.requires_typed_review=True;s.review_reason='other'
+                s.response=('Recording reached its limit. Please type the full intended command for review.'
+                            if settings.language!=LanguageMode.ROMAN_URDU else
+                            'Recording ki muddat poori ho gai. Poori command type karke confirm karein.')
+                raise ValueError('Potentially truncated capture requires review')
+            s.metrics['decode_start']=time.perf_counter()
+            transcript=self.stt.transcribe(bytes(pcm),settings.language);pcm.clear()
+            s.metrics['decode_end']=time.perf_counter()
+            s.metrics.update(transcript_ready=time.perf_counter(),utterance_duration=transcript.duration,
+                             stt_seconds=transcript.processing_seconds,detected_language=transcript.language,
+                             language_confidence=transcript.language_confidence,recognition_score=transcript.confidence,
+                             transcript_length=len(transcript.raw))
+            if s.cancel.is_set() or not self.backend.get_settings().speech_enabled:return
+            s.raw=transcript.raw
+            s.visible=self.renderer.fallback('pending').display_text if SCRIPT.search(transcript.raw) else transcript.raw
+            s.metrics['normalization_start']=time.perf_counter()
+            text=execution_text(transcript.raw)
+            s.metrics['normalization_end']=time.perf_counter()
+            if not math.isfinite(transcript.confidence) or not .5<=transcript.confidence<=1:
+                s.requires_typed_review=True;s.review_reason='low_acoustic_confidence'
+                s.response=('Alfaaz saaf samajh nahi aaye. Command type karke confirm karein.'
+                            if settings.language==LanguageMode.ROMAN_URDU else
+                            'Speech was uncertain. Please type the intended command for review.')
+                raise ValueError('Uncertain transcript requires typed review')
+            # Spoken approval-shaped input is never routed to the approval channel.
+            if text.strip().casefold().strip('.!?') in {'yes','approve','okay','ok','haan','han','جی','ہاں','منظور'}:
+                raise ValueError('Use explicit software approval')
+            s.literal_review=local_filename_review(text)
+            if s.literal_review:
+                s.requires_typed_review=True;s.review_reason='critical_filename_uncertainty'
+                s.response=('File ka exact naam type karke confirm karein.'
+                            if settings.language==LanguageMode.ROMAN_URDU else
+                            'Please type the exact filename; the spoken name needs confirmation.')
+                raise ValueError('Literal needs typed review')
+            s.metrics['semantic_validation_end']=time.perf_counter()
+            self._submit(s,text,settings.language,transcript.language)
+        except Exception:
+            if not s.cancel.is_set():
+                s.review_reason=s.review_reason or 'other'
+                s.error='voice_input_unavailable_or_uncertain';self._emit(s,'FAILED')
+
+    def _submit(self,s,text,mode,detected=None):
+        decision=self.resolver.resolve(text,mode,detected=detected,recent=self.recent,habit=self.backend.language_preference())
+        s.semantic=execution_text(text);s.language=decision.language.value;s.decision_reason=decision.reason
+        s.visible=self.renderer.fallback('pending').display_text if SCRIPT.search(text) else text
+        # Presentation and TTS text never replace semantic input.
+        status=self.backend.submit_task(TaskRequest(s.semantic,'voice-'+s.id))
+        s.task_id=status.task_id;s.metrics['task_submitted']=time.perf_counter();self.recent=s.language
+        try:self.backend.remember_language(s.language)
+        except Exception:pass  # Preference persistence is optional, never task authority.
+        self._emit(s,'PROCESSING')
+        worker=threading.Thread(target=self._respond,args=(s,),name='aura-voice-response',daemon=False)
+        self.threads.append(worker);worker.start()
+        if decision.language==LanguageMode.ROMAN_URDU:
+            worker=threading.Thread(target=self._render_display,args=(s,text),name='aura-presentation',daemon=False)
+            self.threads.append(worker);worker.start()
+
+    def _render_display(self,s,text):
+        # Never let optional presentation contend with this task's planning call.
+        deadline=time.monotonic()+30
+        try:
+            while not self.closed and not s.cancel.is_set():
+                if self.backend.task_status(s.task_id).state not in ('QUEUED','PLANNING','RUNNING'):break
+                if time.monotonic()>deadline:return
+                time.sleep(.05)
+            if self.closed or s.cancel.is_set() or not self._presentation_slot.acquire(blocking=False):return
+            try:result=self.renderer.render(text)
+            finally:self._presentation_slot.release()
+            with self.lock:
+                if not self.closed and not s.cancel.is_set():
+                    s.visible=result.display_text;s.presentation_reason=result.reason
+                    s.metrics['display_ready']=time.perf_counter()
+        except Exception:
+            s.presentation_reason='rendering_unavailable'
+
+    def present_task(self,task_id,text):
+        """Trusted host binds typed submission to the same status response channel."""
+        if self.backend.get_settings().speech_enabled:self._prepare_audio()
+        decision=self.resolver.resolve(text,self.backend.get_settings().language,recent=self.recent,habit=self.backend.language_preference())
+        s=_Session(str(uuid4()),task_id=task_id,language=decision.language.value,decision_reason=decision.reason)
+        self.recent=s.language
+        try:self.backend.remember_language(s.language)
+        except Exception:pass
+        with self.lock:self.sessions[s.id]=s
+        worker=threading.Thread(target=self._respond,args=(s,),daemon=False);self.threads.append(worker);worker.start()
+        return s.id
+
+    def _respond(self,s):
+        try:
+            self._respond_status(s)
+        except Exception:
+            if not self.closed and not s.cancel.is_set():
+                s.error='speech_status_unavailable';self._emit(s,'FAILED')
+
+    def _respond_status(self,s):
+        last=None
+        while not self.closed and not s.cancel.is_set():
+            status=self.backend.task_status(s.task_id)
+            state=status.state
+            if state!=last and state in ('QUEUED','PLANNING','RUNNING','WAITING_FOR_APPROVAL','PAUSED','COMPLETED','FAILED','DENIED','CANCELLED'):
+                label=state if state in ('WAITING_FOR_APPROVAL','PAUSED','COMPLETED','FAILED','DENIED','CANCELLED') else 'PROCESSING'
+                if label!=last:
+                    if label=='PROCESSING' and not self.backend.get_settings().speech_acknowledgement:
+                        last=label;time.sleep(.05);continue
+                    response=acknowledgement(s.language) if label=='PROCESSING' else status_response(label,s.language)
+                    s.response=response.visible;s.speech_text=response.speech;s.response_state=label
+                    s.metrics.setdefault('response_available',time.perf_counter())
+                    s.metrics['acknowledgement_available' if label=='PROCESSING' else 'final_clause_available']=time.perf_counter()
+                    if self.backend.get_settings().speech_enabled and not s.speech_cancel.is_set():
+                        self._speak(s,response)
+                    else:self._emit(s,'MUTED')
+                    last=label
+            if state in ('COMPLETED','FAILED','DENIED','CANCELLED'):return
+            time.sleep(.05)
+
+    def _speak(self,s,response):
+        import re
+        with self.synthesis_lock:
+            if s.speech_cancel.is_set() or self.closed:return
+            s.stream_id=str(uuid4());s.metrics.setdefault('tts_begin',time.perf_counter());self._emit(s,'SPEAKING')
+            try:
+                # Sentence synthesis reduces perceived latency without breaking clauses.
+                sentences=re.split(r'(?<=[.!?۔])\s+',response.speech)
+                from core.provider_contracts import AudioChunk,AudioFormat
+                sequence=0;last_format=AudioFormat()
+                settings=self.backend.get_settings()
+                cached=self.ack_cache.get(response.language,settings.voice) if s.response_state=='PROCESSING' else None
+                phase='acknowledgement' if s.response_state=='PROCESSING' else 'final'
+                s.metrics[phase+'_synthesis_start']=time.perf_counter();s.metrics[phase+'_cache_hit']=cached is not None
+                if cached:
+                    for pcm,fmt in cached:
+                        if s.speech_cancel.is_set() or s.cancel.is_set() or self.closed or not self.backend.get_settings().speech_enabled:return
+                        if self.backend.get_settings().voice!=settings.voice:return
+                        if self.backend.task_status(s.task_id).state in ('CANCELLING','CANCELLED'):return
+                        self.output.play(AudioChunk(s.stream_id,sequence,pcm,fmt));sequence+=1;last_format=fmt
+                    sentences=[]
+                for sentence in sentences:
+                    settings=self.backend.get_settings()
+                    with closing(self.tts.synthesize(sentence,response.language,settings.voice,s.stream_id)) as chunks:
+                        for chunk in chunks:
+                            if s.speech_cancel.is_set() or s.cancel.is_set() or self.closed or not self.backend.get_settings().speech_enabled:return
+                            if self.backend.task_status(s.task_id).state in ('CANCELLING','CANCELLED'):return
+                            if chunk.stream_id!=s.stream_id:raise ValueError('Stale audio stream')
+                            if not chunk.final:
+                                last_format=chunk.format
+                                self.output.play(AudioChunk(s.stream_id,sequence,chunk.pcm,chunk.format))
+                                sequence+=1
+                self.output.play(AudioChunk(s.stream_id,sequence,b'',last_format,True))
+                s.metrics.setdefault('first_audio_estimate',getattr(self.output,'first_audio',{}).get(s.stream_id))
+                s.metrics['output_endpoint']=getattr(self.output,'endpoints',{}).get(s.stream_id)
+                s.metrics[phase+'_device_open_seconds']=getattr(self.output,'open_seconds',{}).get(s.stream_id)
+                s.metrics[phase+'_first_output']=getattr(self.output,'first_audio',{}).get(s.stream_id)
+                s.metrics['speech_complete']=time.perf_counter();self._emit(s,'IDLE')
+            except Exception:s.error='speech_output_unavailable';self._emit(s,'FAILED')
+            finally:
+                self.output.stop(s.stream_id)
+                if s.state=='SPEAKING':self._emit(s,'IDLE')
+
+    def close(self,timeout=30):
+        self.closed=True
+        for s in tuple(self.sessions.values()):self.cancel(s.id)
+        end=time.monotonic()+timeout
+        for worker in self.threads:
+            if worker is not threading.current_thread():worker.join(max(0,end-time.monotonic()))
+        if hasattr(self.output,'close'):self.output.close()
+        return not any(w.is_alive() for w in self.threads)

@@ -1,0 +1,260 @@
+"""Plan -> validate -> permission -> policy -> approval -> execute -> verify -> audit."""
+import json
+import time
+import requests
+from core.schema import ToolCallSchema
+from core.prompt import BASE_SYSTEM_PROMPT
+from core.tools import AGENT_REGISTRY, TOOLS, validate_parameters
+from core.policy import evaluate_risk, authorize_high_risk_action
+from core.intent_contract import parse_intent, validate_plan_tools
+from core.verification import before_action, verify_action
+from core.sanitization import sanitize_content
+OLLAMA_API='http://localhost:11434'
+MODEL_NAME='aura-qwen:q4'
+PLAN_OPTIONS={'temperature':0,'num_ctx':2048,'num_predict':768,'keep_alive':-1}
+
+def _model_request(messages, purpose='plan', *, schema=None):
+    """Shared production inference with opt-in real first-token measurements."""
+    from core.planning_trace import record_call
+    started=time.perf_counter();first=None;content='';final={};raw=None;error=None;response=None
+    try:
+        response=requests.post(OLLAMA_API+'/api/chat',json={'model':MODEL_NAME,'messages':messages,'stream':True,'think':False,'format':schema or ToolCallSchema.model_json_schema(),'options':PLAN_OPTIONS},timeout=180,stream=True)
+        response.raise_for_status()
+        for line in response.iter_lines():
+            if time.perf_counter()-started>180:raise TimeoutError('Planning deadline exceeded')
+            if not line:continue
+            chunk=json.loads(line)
+            if chunk.get('error'):raise ValueError('Inference backend rejected request')
+            message=chunk.get('message',{})
+            if first is None and (message.get('content') or message.get('thinking')):
+                first=time.perf_counter()-started
+            content+=message.get('content','')
+            if chunk.get('done'):final=chunk
+        if not final:raise ValueError('Incomplete inference stream')
+        raw=json.loads(content)
+        return raw
+    except Exception as exc:
+        error=type(exc).__name__
+        raise
+    finally:
+        if response is not None:response.close()
+        duration=final.get('eval_duration')
+        record_call({'purpose':purpose,'elapsed_seconds':time.perf_counter()-started,
+                     'request_started_monotonic':started,
+                     'ttft_seconds':first,'raw_plan':raw,'raw_text':content if raw is None else None,
+                     'error':error,'eval_count':final.get('eval_count'),
+                     'tokens_per_second':final.get('eval_count',0)/(duration/1e9) if duration else None,
+                     'done_reason':final.get('done_reason'),
+                     'prompt_eval_count':final.get('prompt_eval_count')})
+class TaskStateManager:
+    def __init__(self):
+        self.current_task=None; self.plan=[]; self.current_step=0; self.history=[]
+    def load_plan(self,task,plan):
+        self.current_task=task; self.plan=plan; self.current_step=0; self.history=[]
+    def get_next_step(self):
+        return self.plan[self.current_step] if self.current_step<len(self.plan) else None
+    def mark_step_complete(self,result):
+        self.history.append({'step':self.current_step+1,'result':result});self.current_step+=1
+def generate_plan(prompt_text,memory_context=''):
+    """Model chooses decisions/tools/arguments; compile only derived metadata."""
+    from core.planning_proposal import propose
+    return propose(prompt_text,memory_context)
+
+def _plan_digest(steps):
+    """Stable digest of the validated plan that is actually dispatched."""
+    import hashlib
+    body=json.dumps([{'step':s['step'],'tool':s['tool'],'agent':s['agent'],'parameters':s['parameters']} for s in steps],
+                    sort_keys=True,separators=(',',':'),ensure_ascii=False,default=str)
+    return hashlib.sha256(body.encode()).hexdigest()
+
+def _memory():
+    from core.storage_selection import production_memory
+    return production_memory()
+def execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, approval_provider=None, event_sink=None, task_id=None, checkpoint=None):
+    from agents.browser_agent import browser_session
+    with browser_session():
+        return _execute_pipeline(user_prompt,memory_factory=memory_factory,allowed_agents=allowed_agents,
+                                 approval_provider=approval_provider,event_sink=event_sink,task_id=task_id,checkpoint=checkpoint)
+
+def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, approval_provider=None, event_sink=None, task_id=None, checkpoint=None):
+    """Trusted caller supplies permission scope/dependencies; they are never model fields."""
+    start=time.perf_counter()
+    result={'decision':None,'status':'ERROR','success':False,'steps':[],'error':None,'warnings':[],'planner':None}
+    from uuid import uuid4
+    from core.application_contracts import ApplicationEvent, EventKind
+    from core.approval import ApprovalRequest, ApprovalDecision, request_approval
+    from core.execution_control import ExecutionCancelled
+    task_id=task_id or str(uuid4());sequence=0
+    def emit(kind,state,**fields):
+        nonlocal sequence
+        sequence+=1
+        if event_sink is not None:
+            try:event_sink.publish(ApplicationEvent(task_id,sequence,kind,state,**fields))
+            except Exception:
+                if 'Event observer unavailable' not in result['warnings']:
+                    result['warnings'].append('Event observer unavailable')
+    emit(EventKind.TASK_STATE,'PLANNING')
+    memory=None
+    def finish(status,error=None):
+        result['status']=status;result['success']=status=='COMPLETED';result['error']=error
+        result['latency_seconds']=time.perf_counter()-start
+        if memory is not None:
+            try:memory.log_session('control_plane',user_prompt,json.dumps(result))
+            except Exception:
+                result.update(status='AUDIT_ERROR',success=False,error='Final session audit failed; side effects may already exist')
+        if result['error']:emit(EventKind.ERROR,result['status'])
+        emit(EventKind.TASK_STATE,result['status'])
+        return result
+    try:
+        memory=(memory_factory or _memory)()
+        if memory is None: return finish('AUDIT_ERROR','Audit storage unavailable')
+    except Exception:
+        return finish('AUDIT_ERROR','Audit storage unavailable')
+    def check(phase, step=None):
+        if checkpoint is not None:checkpoint(phase,step)
+    context=''
+    try:check('before_planning')
+    except ExecutionCancelled:return finish('CANCELLED')
+    try:context='\n'.join(memory.retrieve_memory(user_prompt,n_results=2))
+    except Exception:result['warnings'].append('Memory retrieval unavailable')
+    try:
+        raw=generate_plan(user_prompt,context)
+        check('after_planning')
+    except ExecutionCancelled:return finish('CANCELLED')
+    except Exception:result['planner']={'outcome':'planner_error','stage':'inference'};return finish('PLAN_ERROR','Planner failed')
+    if raw is None:
+        result['planner']={'outcome':'model_contract_failure','stage':'proposal'}
+        return finish('PLAN_ERROR','Planner returned no valid proposal')
+    try:
+        plan=ToolCallSchema.model_validate(raw)
+        scope=set(AGENT_REGISTRY) if allowed_agents is None else set(allowed_agents)
+        for step in plan.plan:
+            if step.agent not in scope:raise PermissionError('Agent is outside caller permissions')
+            if step.tool not in AGENT_REGISTRY.get(step.agent,{}):raise PermissionError('Tool is not registered to agent')
+    except Exception as error:
+        result['planner']={'outcome':'invalid_plan','stage':'validation','error_class':type(error).__name__}
+        return finish('INVALID_PLAN','Plan failed contract or agent permission validation')
+    result['decision']=plan.decision
+    result['planner']={'outcome':('clarify' if plan.decision=='CLARIFY' else plan.decision.lower()),'decision':plan.decision,'stage':'decision'}
+    intent=parse_intent(user_prompt)
+    result['intent']={'canonical':intent['canonical'],'clauses':intent['clauses']} if intent else None
+    if plan.decision=='NO_ACTION' and intent and any(not c['prohibited'] for c in intent['clauses']):
+        return finish('INVALID_PLAN','Requested operation cannot be completed by NO_ACTION')
+    if plan.decision!='EXECUTE':return finish(plan.decision)
+    # Deterministic operation fidelity: the model may choose tools, but it may not
+    # substitute a different operation, serve a prohibited one, or satisfy only part
+    # of a compound request. This can reject a plan; it can never authorize one.
+    steps=[step.model_dump() for step in plan.plan]
+    compatible,outcome,detail=validate_plan_tools(intent,steps)
+    if not compatible:
+        result['planner']={'outcome':outcome,'stage':'operation_fidelity','detail':detail,'decision':plan.decision}
+        return finish('INVALID_PLAN','Plan does not serve the verified operation')
+    result['plan']={'digest':_plan_digest(steps),'steps':[{'step':s['step'],'tool':s['tool'],
+                                                             'agent':s['agent'],'parameters':s['parameters']} for s in steps]}
+    def approval_for(step, params):
+        check('before_approval',step.step)
+        action={'tool':step.tool,'parameters':params,'reasoning':step.reasoning}
+        request=ApprovalRequest.create(task_id,action)
+        emit(EventKind.APPROVAL_REQUEST,'WAITING',step=step.step,tool=step.tool,approval_id=request.request_id)
+        if approval_provider is None:
+            approved=authorize_high_risk_action(action)
+            if time.monotonic() >= request.expires_at:approved=False
+            approval_state='APPROVED' if approved is True else 'DENIED'
+        else:
+            decision=request_approval(approval_provider,request)
+            approved=decision is ApprovalDecision.APPROVED
+            approval_state=decision.value.upper()
+            if decision is ApprovalDecision.UNAVAILABLE:result['warnings'].append('Approval provider unavailable')
+        emit(EventKind.APPROVAL_RESULT,approval_state,step=step.step,tool=step.tool,approval_id=request.request_id)
+        memory.log_audit_trail(step.tool,'HIGH',params,'APPROVED_BY_HITL' if approved is True else 'DENIED_BY_HITL')
+        check('after_approval',step.step)
+        return request if approved is True else None
+
+    # No multi-action side effect may precede an unresolved HIGH/BLOCKED step.
+    # Only fully static plans with at most one exact HIGH request can be coordinated.
+    reserved = None
+    if intent and len([c for c in intent['clauses'] if not c['prohibited']])>1:
+        try:
+            gated = []
+            for candidate in plan.plan:
+                if any(isinstance(value,dict) for value in candidate.parameters.values()):
+                    raise ValueError('Dependent compound requires explicit review')
+                checked=validate_parameters(candidate.tool,candidate.parameters)
+                risk = evaluate_risk(candidate.tool, checked)
+                if risk == 'HIGH' and approval_provider is not None:
+                    gated.append((candidate, checked))
+                elif risk not in ('LOW','MEDIUM'):
+                    raise ValueError('Compound includes gated operation')
+        except Exception:
+            result['planner']={'outcome':'compound_requires_review','stage':'whole_plan_preflight'}
+            return finish('CLARIFY','Whole compound held before effects; static parameters and a bound approval provider are required')
+        if len(gated) > 1:
+            return finish('CLARIFY','Multiple gated steps require separate requests')
+        if gated:
+            candidate, checked = gated[0]
+            try:
+                request = approval_for(candidate, checked)
+            except ExecutionCancelled:
+                return finish('CANCELLED')
+            except Exception:
+                return finish('AUDIT_ERROR','Could not complete approval preflight')
+            if request is None:
+                return finish('BLOCKED','Compound approval unavailable or denied')
+            reserved = candidate.step, request
+    outputs={}
+    for step in plan.plan:
+        params=step.parameters
+        record={'step':step.step,'tool':step.tool,'agent':step.agent,'risk':None,'executed':False,'verified':False,'status':'PENDING'}
+        result['steps'].append(record)
+        try:
+            check('bound_compound_step' if reserved and step.step <= reserved[0] else 'between_steps',step.step)
+            params={k:outputs[v['from_step']] if isinstance(v,dict) else v for k,v in params.items()}
+            params=validate_parameters(step.tool,params)
+            risk=evaluate_risk(step.tool,params);record['risk']=risk
+            memory.log_audit_trail(step.tool,risk,params,'ATTEMPTED')
+            if risk not in ('LOW','MEDIUM','HIGH'):
+                record['status']='BLOCKED'
+                result['planner']={'outcome':'policy_block','stage':'policy'}
+                memory.log_audit_trail(step.tool,risk,params,'BLOCKED_BY_POLICY')
+                return finish('BLOCKED','Deterministic policy disallowed action')
+            if risk=='HIGH':
+                if reserved and step.step == reserved[0]:
+                    request = reserved[1]
+                    if (request.task_id != task_id or time.monotonic() >= request.expires_at
+                            or json.loads(request.action_json) != {'tool':step.tool,'parameters':params,'reasoning':step.reasoning}):
+                        return finish('BLOCKED','Bound approval no longer valid')
+                elif approval_for(step, params) is None:
+                    record['status']='BLOCKED';return finish('BLOCKED')
+            else:memory.log_audit_trail(step.tool,risk,params,'APPROVED_BY_POLICY')
+            check('before_tool',step.step)
+            before=before_action(step.tool,params)
+            emit(EventKind.AGENT_STATUS,'RUNNING',step=step.step,agent=step.agent)
+            emit(EventKind.TOOL_EXECUTION,'STARTED',step=step.step,tool=step.tool,agent=step.agent)
+            check('tool_dispatch',step.step)
+            record['executed']=True
+            success,output=AGENT_REGISTRY[step.agent][step.tool](params)
+            if success is not True:
+                record['status']='FAILED'
+                memory.log_audit_trail(step.tool,risk,params,'EXECUTION_FAILED')
+                return finish('FAILED',str(output))
+            if not verify_action(step.tool,params,output,before):
+                emit(EventKind.VERIFICATION,'FAILED',step=step.step,tool=step.tool)
+                record['status']='VERIFICATION_FAILED'
+                memory.log_audit_trail(step.tool,risk,params,'VERIFICATION_FAILED')
+                return finish('VERIFICATION_FAILED','Postcondition not satisfied')
+            record.update(status='VERIFIED',verified=True,result=output)
+            outputs[step.step]=output
+            memory.log_audit_trail(step.tool,risk,params,'VERIFIED')
+            emit(EventKind.VERIFICATION,'PASSED',step=step.step,tool=step.tool)
+            emit(EventKind.AGENT_STATUS,'IDLE',step=step.step,agent=step.agent)
+            check('after_verification',step.step)
+        except ExecutionCancelled:
+            try:memory.log_audit_trail(step.tool,record['risk'] or 'UNKNOWN',params,'CANCELLED_AT_CHECKPOINT')
+            except Exception:return finish('AUDIT_ERROR','Cancellation audit failed')
+            return finish('CANCELLED')
+        except Exception as error:
+            record['status']='ERROR'
+            try:memory.log_audit_trail(step.tool,record['risk'] or 'UNKNOWN',params,'ERROR')
+            except Exception:pass
+            return finish('ERROR',type(error).__name__+': execution or audit failed; inspect completed steps')
+    return finish('COMPLETED')

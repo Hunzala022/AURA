@@ -1,0 +1,131 @@
+"""Optional CPU engines. Only explicit local verified asset paths are accepted."""
+from dataclasses import dataclass
+import hashlib
+import json
+import math
+from pathlib import Path
+import threading
+import time
+
+from core.application_contracts import LanguageMode, VoicePersona
+from core.provider_contracts import AudioChunk, AudioFormat
+
+ROOT=Path(__file__).resolve().parent.parent
+VOICE_MAP={('english','female'):('kokoro','af_nicole'),('english','male'):('kokoro','am_michael'),
+           ('roman_urdu','female'):('piper-female','ur_PK-aegis_female-medium'),
+           ('roman_urdu','male'):('piper-male','ur_PK-fasih-medium')}
+
+
+class VoiceUnavailable(RuntimeError):pass
+
+
+class _KokoroSession:
+    """kokoro-onnx 0.4.7 sends int32 speed to this float-speed v1 export.
+
+    Adapt the caller value to the model's declared type; do not patch weights.
+    """
+    def __init__(self,session):self.session=session;self._model_path=session._model_path
+    def get_inputs(self):return self.session.get_inputs()
+    def run(self,outputs,inputs):
+        import numpy as np
+        values=dict(inputs)
+        if any(i.name=='speed' and i.type=='tensor(float)' for i in self.get_inputs()):
+            values['speed']=np.asarray(values['speed'],dtype=np.float32)
+        return self.session.run(outputs,values)
+
+
+class Assets:
+    def __init__(self,root=ROOT):self.root=Path(root);self._verified={}
+    def file(self,component,name):
+        path=self.root/'models/voice'/component/name
+        try:
+            stat=path.stat();identity=(stat.st_size,stat.st_mtime_ns)
+            if self._verified.get(path)==identity:return path
+            data=json.loads((self.root/'voice_assets.lock.json').read_text())
+            row=next(r for r in data['files'] if r['path']==path.relative_to(self.root).as_posix())
+            h=hashlib.sha256()
+            with path.open('rb') as f:
+                for block in iter(lambda:f.read(1024*1024),b''):h.update(block)
+            if h.hexdigest()!=row['sha256']:raise ValueError()
+        except Exception:raise VoiceUnavailable('Voice asset missing or invalid') from None
+        self._verified[path]=identity;return path
+
+
+@dataclass(frozen=True)
+class Transcript:
+    raw: str
+    language: str
+    confidence: float
+    duration: float
+    processing_seconds: float
+    language_confidence: float | None=None
+
+
+class LocalSTT:
+    def __init__(self,assets=None,*,model_size='small'):
+        if model_size not in ('small','medium'):raise ValueError('Unsupported local STT model')
+        self.assets=assets or Assets();self.component='whisper-'+model_size;self.model=None;self.lock=threading.Lock()
+    def transcribe(self,pcm,mode=LanguageMode.AUTO):
+        import numpy as np
+        if not pcm or len(pcm)%2:raise ValueError('PCM16 mono required')
+        audio=np.frombuffer(pcm,dtype='<i2').astype(np.float32)/32768
+        if len(audio)>16000*30:raise ValueError('Utterance exceeds 30 seconds')
+        started=time.perf_counter()
+        with self.lock:
+            if self.model is None:
+                import psutil
+                if psutil.virtual_memory().available<512*1024**2:raise VoiceUnavailable('Insufficient free memory for optional speech')
+                for name in ['model.bin','config.json','tokenizer.json','vocabulary.txt']:self.assets.file(self.component,name)
+                from faster_whisper import WhisperModel
+                self.model=WhisperModel(str(self.assets.file(self.component,'model.bin').parent),device='cpu',compute_type='int8',cpu_threads=4,num_workers=1,local_files_only=True)
+            language={'english':'en','roman_urdu':'ur','auto':None}[LanguageMode(mode).value]
+            segments,info=self.model.transcribe(audio,language=language,task='transcribe',beam_size=5,
+                vad_filter=True,vad_parameters={'min_silence_duration_ms':500},condition_on_previous_text=False)
+            segments=list(segments)
+            text=''.join(s.text for s in segments).strip()
+            # Never drop uncertain words/segments and execute the remaining fragment.
+            confidence=min((math.exp(s.avg_logprob)*(1-s.no_speech_prob) for s in segments),default=0.)
+            return Transcript(text,info.language,confidence,len(audio)/16000,time.perf_counter()-started,
+                              float(info.language_probability) if language is None else None)
+
+
+class LocalTTS:
+    def __init__(self,assets=None):self.assets=assets or Assets();self.engine=None;self.engine_key=None;self.lock=threading.Lock()
+    def synthesize(self,text,language,voice,stream_id):
+        import numpy as np
+        import onnxruntime as ort
+        language=LanguageMode(language);voice=VoicePersona(voice)
+        component,identifier=VOICE_MAP[(language.value,voice.value)]
+        with self.lock:
+            if self.engine_key!=component:
+                self.engine=None;self.engine_key=None
+                import psutil
+                if psutil.virtual_memory().available<512*1024**2:raise VoiceUnavailable('Insufficient free memory for optional speech')
+                if component=='kokoro':
+                    from kokoro_onnx import Kokoro
+                    model=self.assets.file(component,'kokoro-v1.0.onnx');voices=self.assets.file(component,'voices-v1.0.bin')
+                    options=ort.SessionOptions();options.intra_op_num_threads=4;options.inter_op_num_threads=1
+                    session=ort.InferenceSession(str(model),sess_options=options,providers=['CPUExecutionProvider'])
+                    self.engine=Kokoro.from_session(_KokoroSession(session),str(voices))
+                else:
+                    from piper import PiperVoice
+                    from piper.config import PiperConfig
+                    model=self.assets.file(component,identifier+'.onnx');config=self.assets.file(component,identifier+'.onnx.json')
+                    options=ort.SessionOptions();options.intra_op_num_threads=4;options.inter_op_num_threads=1
+                    session=ort.InferenceSession(str(model),sess_options=options,providers=['CPUExecutionProvider'])
+                    self.engine=PiperVoice(session=session,config=PiperConfig.from_dict(json.loads(config.read_text(encoding='utf-8'))),use_tashkeel=False)
+                self.engine_key=component
+            if component=='kokoro':
+                audio,rate=self.engine.create(text,voice=identifier,speed=1.0,lang='en-us')
+                blocks=[(np.clip(audio,-1,1)*32767).astype('<i2').tobytes()]
+            else:
+                chunks=self.engine.synthesize(text)
+                blocks=((c.sample_rate,c.audio_int16_bytes) for c in chunks)
+                rate=22050
+            sequence=0
+            for block in blocks:
+                if isinstance(block,tuple):rate,block=block
+                size=int(rate*.02)*2
+                for offset in range(0,len(block),size):
+                    yield AudioChunk(stream_id,sequence,block[offset:offset+size],AudioFormat(rate));sequence+=1
+            yield AudioChunk(stream_id,sequence,b'',AudioFormat(rate),True)

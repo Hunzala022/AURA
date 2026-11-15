@@ -1,0 +1,237 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/**
+ * A.U.R.A. Design Tokens
+ * Single source of truth for all visual semantics.
+ * Components consume semantic tokens, NEVER raw hex or magic pixel numbers.
+ */
+
+:root {
+  /* =========================================================================
+     A.U.R.A. BRAND COLOR SYSTEM (UI-12.1 FINAL POLISH)
+     Architectural Ink Neutral • Nordic Mineral Cyan • Restrained Semantics
+     ========================================================================= */
+
+  /* Base Surfaces (Velvety Charcoal & Deep Slate, no sci-fi blue tint) */
+  --bg-canvas: #0B0D11;
+  --bg-surface-1: #11141A;
+  --bg-surface-2: #171B23;
+  --bg-elevated: #1E232E;
+
+  --aura-surface-base: var(--bg-canvas);
+  --aura-surface-sunken: #07080B;
+  --aura-surface-subtle: var(--bg-surface-1);
+  --aura-surface-raised: var(--bg-surface-2);
+  --aura-surface-overlay: var(--bg-elevated);
+  --aura-surface-highlight: rgba(255, 255, 255, 0.04);
+
+  /* Borders & Dividers */
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --focus-ring: rgba(62, 155, 158, 0.45);
+
+  --aura-border-subtle: var(--border-subtle);
+  --aura-border-medium: rgba(255, 255, 255, 0.10);
+  --aura-border-strong: var(--border-strong);
+  --aura-border-focus: var(--focus-ring);
+
+  /* Typography & Text */
+  --text-primary: #EDEDF2;
+  --text-secondary: #A2A8B5;
+  --text-muted: #687082;
+  --text-disabled: #424754;
+  --text-inverse: #0B0D11;
+
+  --aura-text-primary: var(--text-primary);
+  --aura-text-secondary: var(--text-secondary);
+  --aura-text-muted: var(--text-muted);
+  --aura-text-disabled: var(--text-disabled);
+  --aura-text-inverse: var(--text-inverse);
+
+  /* Brand Primary: Nordic Mineral Cyan (Desaturated, High-Trust, Optical Calibrated) */
+  --brand-primary: #3E9B9E;
+  --brand-primary-hover: #4EAAB0;
+  --brand-primary-active: #338285;
+  --brand-primary-soft: rgba(62, 155, 158, 0.12);
+  --brand-primary-glow: rgba(62, 155, 158, 0.22);
+
+  --aura-accent-primary: var(--brand-primary);
+  --aura-accent-hover: var(--brand-primary-hover);
+  --aura-accent-active: var(--brand-primary-active);
+  --aura-accent-subtle: var(--brand-primary-soft);
+  --aura-accent-glow: var(--brand-primary-glow);
+
+  /* State Semantics (Role-Based, Restrained, Non-Neon) */
+  --state-listening: #54A8B0;
+  --state-planning: #8A7DB8;
+  --state-executing: #45A6B3;
+  --state-approval: #D98938;
+  --state-verified: #43A077;
+  --state-failed: #C04D4A;
+
+  --aura-intel-teal: #3E9B9E;
+  --aura-intel-cyan: #45A6B3;
+  --aura-intel-violet: #8A7DB8;
+  --aura-intel-amber: #D98938;
+  --aura-intel-emerald: #43A077;
+  --aura-intel-red: #C04D4A;
+  --aura-intel-white: #EDEDF2;
+
+  /* Ambient Resonance & Material Surface */
+  --aura-glass-bg: rgba(19, 23, 31, 0.82);
+  --aura-glass-border: rgba(255, 255, 255, 0.07);
+  --aura-glass-highlight: rgba(255, 255, 255, 0.03);
+  --aura-ambient-horizon: rgba(62, 155, 158, 0.20);
+
+  /* Status Semantics */
+  --aura-status-info: #45A6B3;
+  --aura-status-info-bg: rgba(69, 166, 179, 0.12);
+  --aura-status-info-border: rgba(69, 166, 179, 0.25);
+
+  --aura-status-success: #43A077;
+  --aura-status-success-bg: rgba(67, 160, 119, 0.12);
+  --aura-status-success-border: rgba(67, 160, 119, 0.25);
+
+  --aura-status-warning: #D98938;
+  --aura-status-warning-bg: rgba(217, 137, 56, 0.12);
+  --aura-status-warning-border: rgba(217, 137, 56, 0.25);
+
+  --aura-status-danger: #C04D4A;
+  --aura-status-danger-bg: rgba(192, 77, 74, 0.12);
+  --aura-status-danger-border: rgba(192, 77, 74, 0.25);
+
+  --aura-status-blocked: #8A7DB8;
+  --aura-status-blocked-bg: rgba(138, 125, 184, 0.14);
+  --aura-status-blocked-border: rgba(138, 125, 184, 0.28);
+
+  /* Specialist Agent Roles */
+  --aura-agent-file: #45A6B3;        /* Mineral Cyan */
+  --aura-agent-browser: #5B8AC4;     /* Slate Sapphire */
+  --aura-agent-research: #8A7DB8;    /* Wisteria Plum */
+  --aura-agent-comm: #B66D8E;        /* Dusty Rose */
+  --aura-agent-supervisor: #C9944A;  /* Muted Topaz */
+
+  /* Boundary Semantics */
+  --aura-boundary-local: #43A077;    /* Eucalyptus / Verified Local */
+  --aura-boundary-network: #D98938;  /* Warm Ochre / Network Permitted */
+
+  /* Voice & Microphone Semantics */
+  --aura-voice-off: #687082;
+  --aura-voice-ready: #45A6B3;
+  --aura-voice-listening: #54A8B0;
+  --aura-voice-transcribing: #8A7DB8;
+  --aura-voice-processing: #D98938;
+  --aura-voice-speaking: #3E9B9E;
+
+  /* Typography Scale */
+  --aura-font-family-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --aura-font-family-mono: "JetBrains Mono", "Cascadia Code", Consolas, Menlo, monospace;
+
+  --aura-font-xs: 0.72rem;     /* ~11.5px */
+  --aura-font-sm: 0.8125rem;   /* 13px */
+  --aura-font-base: 0.875rem;  /* 14px */
+  --aura-font-md: 1rem;        /* 16px */
+  --aura-font-lg: 1.125rem;    /* 18px */
+  --aura-font-xl: 1.375rem;    /* 22px */
+  --aura-font-2xl: 1.75rem;    /* 28px */
+
+  --aura-leading-tight: 1.25;
+  --aura-leading-normal: 1.5;
+  --aura-leading-relaxed: 1.625;
+
+  /* Spacing Scale */
+  --aura-space-0_5: 0.125rem;  /* 2px */
+  --aura-space-1: 0.25rem;     /* 4px */
+  --aura-space-1_5: 0.375rem;  /* 6px */
+  --aura-space-2: 0.5rem;      /* 8px */
+  --aura-space-3: 0.75rem;     /* 12px */
+  --aura-space-4: 1rem;        /* 16px */
+  --aura-space-5: 1.25rem;     /* 20px */
+  --aura-space-6: 1.5rem;      /* 24px */
+  --aura-space-8: 2rem;        /* 32px */
+  --aura-space-10: 2.5rem;     /* 40px */
+  --aura-space-12: 3rem;       /* 48px */
+
+  /* Radius Scale */
+  --aura-radius-xs: 0.25rem;   /* 4px */
+  --aura-radius-sm: 0.375rem;  /* 6px */
+  --aura-radius-md: 0.5rem;    /* 8px */
+  --aura-radius-lg: 0.75rem;   /* 12px */
+  --aura-radius-xl: 1rem;      /* 16px */
+  --aura-radius-full: 9999px;
+
+  /* Elevation / Shadows */
+  --aura-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --aura-shadow-sm: 0 2px 4px rgba(0, 0, 0, 0.45);
+  --aura-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
+  --aura-shadow-lg: 0 10px 28px rgba(0, 0, 0, 0.6);
+  --aura-shadow-glow: 0 0 24px var(--aura-accent-glow);
+
+  /* Motion & Durations */
+  --aura-motion-duration-fast: 120ms;
+  --aura-motion-duration-base: 200ms;
+  --aura-motion-duration-slow: 350ms;
+  --aura-motion-ease-default: cubic-bezier(0.16, 1, 0.3, 1);
+  --aura-motion-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* UI Density (Default: Comfortable) */
+  --aura-density-pad-y: 0.5rem;
+  --aura-density-pad-x: 0.75rem;
+  --aura-density-row-h: 2.5rem;
+}
+
+/* Light Theme Overrides (for testing tokenization flexibility) */
+[data-theme="light"] {
+  --aura-surface-base: #F8FAFC;
+  --aura-surface-sunken: #EEF2F6;
+  --aura-surface-subtle: #FFFFFF;
+  --aura-surface-raised: #FFFFFF;
+  --aura-surface-overlay: #F1F5F9;
+  --aura-surface-highlight: rgba(0, 0, 0, 0.04);
+
+  --aura-border-subtle: rgba(0, 0, 0, 0.08);
+  --aura-border-medium: rgba(0, 0, 0, 0.16);
+  --aura-border-strong: rgba(0, 0, 0, 0.26);
+  --aura-border-focus: #2563EB;
+
+  --aura-text-primary: #0F172A;
+  --aura-text-secondary: #475569;
+  --aura-text-muted: #64748B;
+  --aura-text-disabled: #94A3B8;
+  --aura-text-inverse: #FFFFFF;
+
+  --aura-accent-subtle: rgba(59, 130, 246, 0.1);
+  --aura-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --aura-shadow-sm: 0 2px 4px rgba(0, 0, 0, 0.08);
+  --aura-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.1);
+  --aura-shadow-lg: 0 10px 24px rgba(0, 0, 0, 0.12);
+}
+
+/* Compact Density Override */
+[data-density="compact"] {
+  --aura-density-pad-y: 0.25rem;
+  --aura-density-pad-x: 0.5rem;
+  --aura-density-row-h: 2rem;
+  --aura-font-base: 0.8125rem;
+}
+
+/* Reduced Motion Override - Absolute Accessibility Invariant */
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+[data-reduced-motion="reduce"] *,
+[data-reduced-motion="reduce"] ::before,
+[data-reduced-motion="reduce"] ::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}

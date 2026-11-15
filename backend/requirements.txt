@@ -1,0 +1,14 @@
+# A.U.R.A. 1.0 Production Backend Dependencies
+pydantic>=2.0,<3.0
+requests>=2.28
+aiohttp>=3.9
+cryptography>=43.0
+chromadb>=0.4
+beautifulsoup4>=4.12
+uiautomation>=2.0; sys_platform == 'win32'
+playwright>=1.40
+mss>=10.0
+Pillow>=10.0
+psutil>=6.0
+pywinauto>=0.6.8
+pyautogui>=0.9.54

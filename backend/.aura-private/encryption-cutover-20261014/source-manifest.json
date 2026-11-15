@@ -1,0 +1,10 @@
+{
+  ".aura-private/communication_limits.db": "e64c7a46f08b69d5ffadf9e033b05490473a33f79cd68c5ecf2f0be342de924b",
+  ".keys/aura_aes.key": "f9445cd7edc6ce3b66d85c68e890cdd5b2501a10d3144521b0be6c87d8cd704c",
+  "aura_chroma/4b527f0c-6a26-4bd4-8a6e-c66c7608715a/data_level0.bin": "cd11e9e7c9e1ccb5bfd8ef03ca6ff5f55952a9125f5ff791a61368747b9877ce",
+  "aura_chroma/4b527f0c-6a26-4bd4-8a6e-c66c7608715a/header.bin": "a0e81c3b22454233bc12d0762f06dcca48261a75231cf87c79b75e69a6c00150",
+  "aura_chroma/4b527f0c-6a26-4bd4-8a6e-c66c7608715a/length.bin": "7a12e561363385e9dfeeab326368731c030ed4b374e7f5897ac819159d2884c5",
+  "aura_chroma/4b527f0c-6a26-4bd4-8a6e-c66c7608715a/link_lists.bin": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "aura_chroma/chroma.sqlite3": "0dfb43d4c0b3593f20a457273e504f164adcc827c53a060d8dfb43807df03858",
+  "aura_memory.db": "0d1256e2893468e721e3d85ede7aa99be9cdc5470bfb1ff9ffc3fd4f7342ae9d"
+}

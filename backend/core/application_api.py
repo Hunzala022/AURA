@@ -1,0 +1,91 @@
+"""Strict JSON-value adapter for a trusted local UI/console session.
+
+No network binding. Future remote transports must add authentication and origin
+protection; knowing a task ID alone must never become remote authorization.
+"""
+from dataclasses import asdict, is_dataclass
+from enum import Enum
+import json
+from core.application import ApplicationError, ErrorCode, settings_from_dict
+from core.application_contracts import TaskRequest
+from core.approval import ApprovalResponse, ApprovalDecision
+
+
+def _value(value):
+    if is_dataclass(value):return _value(asdict(value))
+    if isinstance(value,Enum):return value.value
+    if isinstance(value,dict):return {k:_value(v) for k,v in value.items()}
+    if isinstance(value,(tuple,list)):return [_value(v) for v in value]
+    return value
+
+
+class ApplicationAPI:
+    def __init__(self,service):self._service=service
+
+    def call(self,method,payload):
+        try:
+            # Exact JSON types only: no callable, provider, permissions or object hooks.
+            def plain(v):
+                if type(v) in (str,bool,int,type(None)):return True
+                if type(v) is dict:return all(type(k) is str and plain(x) for k,x in v.items())
+                return False
+            if type(method) is not str or type(payload) is not dict or not plain(payload):raise ValueError()
+            schemas={
+                'submit_task':({'text','request_id'},{'version'}),
+                'task_status':({'task_id'},set()),'cancel_task':({'task_id'},set()),
+                'pause_task':({'task_id'},set()),'resume_task':({'task_id'},set()),
+                'pending_approval':({'task_id'},set()),
+                'submit_approval':({'task_id','request_id','action_digest','decision'},{'version'}),
+                'history':(set(),{'limit'}),'get_settings':(set(),set()),
+                'update_settings':({'settings'},set()),'events':({'task_id'},{'after_sequence'}),
+                'health':(set(),set()),'audio_devices':(set(),set()),'start_voice':(set(),set()),'prepare_voice':(set(),set()),
+                'release_voice':({'session_id'},set()),'cancel_voice':({'session_id'},set()),
+                'stop_speech':(set(),set()),'voice_status':({'session_id'},set()),
+                'voice_events':({'session_id'},{'after_sequence'})}
+            if method not in schemas:raise ValueError()
+            required,optional=schemas[method]
+            if not required<=payload.keys() or payload.keys()-required-optional:raise ValueError()
+            if method=='submit_task':
+                status=self._service.submit_task(TaskRequest(**payload));result=_value(status)
+                try:result['voice_session_id']=self._service.voice().present_task(status.task_id,payload['text'])
+                except Exception:result['voice_session_id']=None
+            elif method=='submit_approval':
+                args=dict(payload);task=args.pop('task_id');args['decision']=ApprovalDecision(args['decision'])
+                result=self._service.submit_approval(task,ApprovalResponse(**args))
+            elif method=='update_settings':
+                # Patch only known fields over current validated settings.
+                patch=payload['settings']
+                if type(patch) is not dict:raise ValueError()
+                result=self._service.update_settings(settings_from_dict({**asdict(self._service.get_settings()),**patch}))
+            else:result=getattr(self._service,method)(**payload)
+            return {'version':1,'ok':True,'result':_value(result)}
+        except (ValueError,TypeError,KeyError):code=ErrorCode.INVALID_REQUEST
+        except ApplicationError as exc:code=exc.code
+        except Exception:code=ErrorCode.INTERNAL_FAILURE
+        return {'version':1,'ok':False,'error':{'code':code.value,'message':code.value.replace('_',' ')}}
+
+
+def main():
+    """JSON-lines developer console; EOF/interrupt performs cooperative shutdown."""
+    from core.application import ApplicationService
+    service=ApplicationService()
+    try:
+        service.start();api=ApplicationAPI(service)
+        print(json.dumps({'ready':service.health()}),flush=True)
+        while True:
+            try:line=input()
+            except EOFError:break
+            try:
+                data=json.loads(line)
+                if type(data) is not dict or set(data)!={'method','payload'}:raise ValueError()
+                response=api.call(data['method'],data['payload'])
+            except (ValueError,TypeError):response={'ok':False,'error':{'code':'invalid_request'}}
+            print(json.dumps(response),flush=True)
+    except KeyboardInterrupt:pass
+    except ApplicationError as exc:print(json.dumps({'ok':False,'error':{'code':exc.code.value}}),flush=True)
+    finally:
+        while not service.shutdown(30):
+            print(json.dumps({'state':'STOPPING','message':'Waiting for safe execution checkpoint'}),flush=True)
+
+
+if __name__=='__main__':main()
