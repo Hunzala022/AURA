@@ -1,19 +1,16 @@
-import os
 import json
 import sqlite3
-from typing import List, Dict, Any
-from cryptography.fernet import Fernet
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
 import chromadb
 from chromadb.config import Settings
-from core.key_management import KEY_FILE, get_or_create_key
-from pathlib import Path
+from cryptography.fernet import Fernet
 
-# ---------------------------------------------------------
-# Milestone 3.8: Encryption Key Management
-# ---------------------------------------------------------
-# ---------------------------------------------------------
-# Milestone 3.5 & 3.8: Encrypted Long-Term Memory
-# ---------------------------------------------------------
+from core.key_management import KEY_FILE, get_or_create_key
+
+
 class MemoryManager:
     def __init__(self, db_path=None, chroma_path=None, key_file=None, embedding_function=None):
         root = Path(__file__).resolve().parent.parent
@@ -22,12 +19,14 @@ class MemoryManager:
         self.key = get_or_create_key(key_file=key_file, data_paths=(db_path, chroma_path))
         self.embedding_function = embedding_function
         self.fernet = Fernet(self.key)
-        
+        self._default_ef = None
+        self._query_embedding_cache: Dict[str, List[float]] = {}
+
         # SQLite for structured state/session logging
         self.db_path = db_path
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._init_sqlite()
-        
+
         # ChromaDB for vector-based memory
         self.chroma_client = chromadb.PersistentClient(path=chroma_path, settings=Settings(anonymized_telemetry=False))
         self.collection = self.chroma_client.get_or_create_collection(name="aura_long_term_memory")
@@ -60,6 +59,15 @@ class MemoryManager:
                 action_status TEXT
             )
         ''')
+        c.execute('''
+            CREATE TABLE IF NOT EXISTS lessons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                source_task_id TEXT,
+                encrypted_lesson TEXT,
+                encrypted_tags TEXT
+            )
+        ''')
         conn.commit()
         conn.close()
 
@@ -73,7 +81,7 @@ class MemoryManager:
         )
         conn.commit()
         conn.close()
-        
+
     def log_audit_trail(self, tool_name: str, risk_level: str, params: Dict[str, Any], action_status: str):
         """Milestone 4.5 - Audit trail for high-risk actions."""
         conn = sqlite3.connect(self.db_path)
@@ -88,40 +96,117 @@ class MemoryManager:
 
     # ---- Vector Memory (ChromaDB) ----
     def _get_embedding(self, text: str) -> List[float]:
+        if text in self._query_embedding_cache:
+            return self._query_embedding_cache[text]
         if self.embedding_function is not None:
-            return self.embedding_function(text)
-        from chromadb.utils import embedding_functions
-        default_ef = embedding_functions.DefaultEmbeddingFunction()
-        return default_ef([text])[0]
+            emb = list(self.embedding_function(text))
+        else:
+            if self._default_ef is None:
+                from chromadb.utils import embedding_functions
+                self._default_ef = embedding_functions.DefaultEmbeddingFunction()
+            emb = list(self._default_ef([text])[0])
+        if len(self._query_embedding_cache) < 256:
+            self._query_embedding_cache[text] = emb
+        return emb
 
-    def store_memory(self, memory_id: str, content: str):
+    def store_memory(self, memory_id: str, content: str, metadata: Optional[Dict[str, Any]] = None):
         """Stores a memory. Embeds plaintext locally, stores ENCRYPTED document in Chroma."""
         embedding = self._get_embedding(content)
         enc_content = self._encrypt(content)
-        
+        meta = {"cipher": enc_content}
+        if metadata:
+            meta["meta_json"] = json.dumps(metadata)
+
         self.collection.add(
             embeddings=[embedding],
-            documents=["[ENCRYPTED_PAYLOAD]"], # Dummy document to avoid plaintext on disk
-            metadatas=[{"cipher": enc_content}],
+            documents=["[ENCRYPTED_PAYLOAD]"],
+            metadatas=[meta],
             ids=[memory_id]
         )
 
     def retrieve_memory(self, query: str, n_results: int = 2) -> List[str]:
+        if not isinstance(n_results, int) or n_results < 1:
+            raise ValueError('A positive result count is required')
         if self.collection.count() == 0:
             return []
-        """Retrieves memories by semantic search, then decrypts them."""
         query_emb = self._get_embedding(query)
-        
+
         results = self.collection.query(
             query_embeddings=[query_emb],
-            n_results=n_results
+            n_results=min(n_results, self.collection.count())
         )
-        
+
         decrypted_results = []
-        if results['metadatas'] and results['metadatas'][0]:
+        if results.get('metadatas') and results['metadatas'][0]:
             for meta in results['metadatas'][0]:
                 if meta and "cipher" in meta:
                     decrypted = self._decrypt(meta["cipher"])
                     decrypted_results.append(decrypted)
-                    
+
         return decrypted_results
+
+    # ---- IMemoryProvider Protocol Compliance ----
+
+    def store_session(self, session_id: str, payload: Dict[str, Any]) -> bool:
+        agent_type = str(payload.get('agent_type', 'session'))
+        task = str(payload.get('task', session_id))
+        result = str(payload.get('result', json.dumps(payload)))
+        self.log_session(agent_type, task, result)
+        return True
+
+    def query_memory(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+        if not isinstance(limit, int) or limit < 1:
+            raise ValueError('A positive limit is required')
+        if self.collection.count() == 0:
+            return []
+        query_emb = self._get_embedding(query)
+        results = self.collection.query(
+            query_embeddings=[query_emb],
+            n_results=min(limit, self.collection.count())
+        )
+        structured = []
+        if results.get('metadatas') and results['metadatas'][0]:
+            for i, meta in enumerate(results['metadatas'][0]):
+                doc_id = results['ids'][0][i] if results.get('ids') else str(i)
+                content = self._decrypt(meta["cipher"]) if (meta and "cipher" in meta) else ""
+                distance = results['distances'][0][i] if results.get('distances') else 0.0
+                raw_meta = {}
+                if meta and "meta_json" in meta:
+                    try:
+                        raw_meta = json.loads(meta["meta_json"])
+                    except Exception:
+                        pass
+                structured.append({
+                    "id": doc_id,
+                    "content": content,
+                    "score": round(1.0 - float(distance), 4) if distance is not None else 1.0,
+                    "metadata": raw_meta
+                })
+        return structured
+
+    def record_lesson(self, source_task_id: str, lesson_text: str, tags: List[str]) -> bool:
+        lesson_id = f"lesson_{source_task_id}_{uuid.uuid4().hex[:8]}"
+        tags_list = list(tags) if tags else []
+        self.store_memory(
+            memory_id=lesson_id,
+            content=f"[LESSON] {lesson_text}",
+            metadata={"type": "lesson", "source_task_id": source_task_id, "tags": tags_list}
+        )
+        conn = sqlite3.connect(self.db_path)
+        c = conn.cursor()
+        c.execute(
+            "INSERT INTO lessons (source_task_id, encrypted_lesson, encrypted_tags) VALUES (?, ?, ?)",
+            (source_task_id, self._encrypt(lesson_text), self._encrypt(json.dumps(tags_list)))
+        )
+        conn.commit()
+        conn.close()
+        return True
+
+    def consolidate_session(self, session_id: str, task: str, result: Any, auto_record_lesson: bool = True) -> bool:
+        if auto_record_lesson and isinstance(result, dict):
+            status = result.get('status')
+            error = result.get('error')
+            if status in ('VERIFICATION_FAILED', 'PLAN_ERROR') and error:
+                lesson_text = f"Avoid failure seen in task '{task}': {error}"
+                self.record_lesson(session_id, lesson_text, ['auto_learned', status.lower()])
+        return True
