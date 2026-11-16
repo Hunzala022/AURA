@@ -1,15 +1,20 @@
 """
 A.U.R.A. 1.0 Production Browser Specialist Agent.
-Implements IBrowserToolProvider with robust Playwright integration,
-zero-trust content sanitization, SSRF/loopback protection,
-dynamic transition verification, and persistent session handling.
+Implements IBrowserToolProvider with Playwright integration,
+2026-standard ARIA Accessibility Tree snapshots, semantic locators,
+web search capabilities, zero-trust content sanitization,
+SSRF/loopback protection, dynamic transition verification,
+and persistent session handling.
 """
 from urllib.parse import urlsplit
+import urllib.parse
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import atexit
+import base64
 import ipaddress
+import json
 import logging
 import os
 import socket
@@ -174,7 +179,7 @@ def _ensure_page(state: Dict[str, Any], url: str):
         )
         state['context'] = state['browser'].new_context(
             viewport={'width': 1280, 'height': 800},
-            user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
+            user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
         )
         state['page'] = state['context'].new_page()
 
@@ -189,13 +194,78 @@ def _ensure_page(state: Dict[str, Any], url: str):
     return page
 
 
+def _build_locator(page, selector: str):
+    """
+    Parses semantic ARIA patterns or falls back to CSS selectors.
+    Supported patterns:
+      - 'role:<role>:<name>' -> page.get_by_role(role, name=name)
+      - 'role:<role>'        -> page.get_by_role(role)
+      - 'label:<text>'       -> page.get_by_label(text)
+      - 'text:<text>'        -> page.get_by_text(text)
+      - Plain text or CSS fallback
+    """
+    if not selector or not isinstance(selector, str):
+        return None
+
+    raw = selector.strip()
+
+    # 1. Semantic role locator (e.g., 'role:button:Submit', 'role:textbox:Email')
+    if raw.lower().startswith('role:'):
+        parts = raw.split(':', 2)
+        role_name = parts[1].strip()
+        accessible_name = parts[2].strip() if len(parts) > 2 else None
+        if accessible_name:
+            return page.get_by_role(role_name, name=accessible_name)
+        return page.get_by_role(role_name)
+
+    # 2. Semantic label locator (e.g., 'label:Email Address')
+    if raw.lower().startswith('label:'):
+        label_val = raw.split(':', 1)[1].strip()
+        return page.get_by_label(label_val)
+
+    # 3. Semantic text locator (e.g., 'text:Submit Form')
+    if raw.lower().startswith('text:'):
+        text_val = raw.split(':', 1)[1].strip()
+        return page.get_by_text(text_val)
+
+    # 4. Check if selector contains CSS structural punctuation (#, ., [, ], >, +, ~, =, :)
+    has_css_indicators = any(ch in raw for ch in ('#', '.', '[', ']', '>', '+', '~', '=', ':'))
+    if has_css_indicators:
+        try:
+            return page.locator(raw)
+        except Exception:
+            pass
+
+    # 5. Try semantic text match for natural language phrases before fallback
+    try:
+        text_loc = page.get_by_text(raw, exact=False)
+        if text_loc.count() > 0:
+            return text_loc
+    except Exception:
+        pass
+
+    # 6. Fallback to standard page.locator
+    return page.locator(raw)
+
+
 def _resolve_target(page, selector: str):
     """
     Resolves selector into a single actionable element.
     Provides intelligent fallback for multi-match elements (prioritizing visible nodes).
     """
-    target = page.locator(selector)
-    count = target.count()
+    target = _build_locator(page, selector)
+    if target is None:
+        return None, f"Invalid or empty selector: '{selector}'"
+
+    count = 0
+    try:
+        count = target.count()
+    except Exception:
+        try:
+            target = page.get_by_text(selector)
+            count = target.count()
+        except Exception:
+            return None, f"Failed to parse or locate selector '{selector}'"
 
     # Dynamic hydration grace check
     if count == 0:
@@ -225,6 +295,37 @@ def _resolve_target(page, selector: str):
         return visible_elements[0], None
 
     return target.first, None
+
+
+def _clean_search_redirect_url(raw_url: str) -> str:
+    """Decodes target URL from search engine redirect links (DDG uddg or Bing &u=a1...)."""
+    if not raw_url:
+        return ""
+    # DuckDuckGo redirect: /l/?uddg=https%3A%2F%2F...
+    if "uddg=" in raw_url:
+        try:
+            parsed = urlsplit(raw_url)
+            params = urllib.parse.parse_qs(parsed.query)
+            if "uddg" in params:
+                return params["uddg"][0]
+        except Exception:
+            pass
+    # Bing redirect: /ck/a?...&u=a1<base64>&...
+    if "bing.com/ck/a" in raw_url and "&u=" in raw_url:
+        try:
+            parsed = urlsplit(raw_url)
+            params = urllib.parse.parse_qs(parsed.query)
+            if "u" in params:
+                u_val = params["u"][0]
+                if u_val.startswith("a1"):
+                    u_val = u_val[2:]
+                padding = 4 - (len(u_val) % 4)
+                if padding and padding < 4:
+                    u_val += "=" * padding
+                return base64.b64decode(u_val).decode("utf-8")
+        except Exception:
+            pass
+    return raw_url
 
 
 def _run_browser_task(
@@ -286,8 +387,8 @@ def _run_browser_task(
             # Pre-click check: Expected transition must NOT already be visible
             pre_existing_visible = False
             try:
-                post_pre = page.locator(expected_selector)
-                if post_pre.count() > 0 and post_pre.first.is_visible():
+                post_pre = _build_locator(page, expected_selector)
+                if post_pre and post_pre.count() > 0 and post_pre.first.is_visible():
                     pre_existing_visible = True
             except Exception:
                 pre_existing_visible = False
@@ -304,14 +405,15 @@ def _run_browser_task(
             target.click(timeout=5000)
 
             # Wait for expected postcondition element to become visible
-            post = page.locator(expected_selector)
+            post = _build_locator(page, expected_selector)
             try:
-                post.first.wait_for(state='visible', timeout=7000)
+                if post:
+                    post.first.wait_for(state='visible', timeout=7000)
             except Exception:
                 pass
 
-            post_count = post.count()
-            if post_count > 0 and post.first.is_visible():
+            post_count = post.count() if post else 0
+            if post and post_count > 0 and post.first.is_visible():
                 return True, 'Expected UI transition observed'
 
             return False, 'Expected UI transition not observed'
@@ -330,7 +432,7 @@ def navigate_and_read(parameters: Dict[str, Any]) -> Tuple[bool, str]:
 
 
 def click_element(parameters: Dict[str, Any]) -> Tuple[bool, str]:
-    """Clicks target element and verifies appearance of expected postcondition selector."""
+    """Clicks target element (CSS or ARIA locator) and verifies postcondition transition."""
     url = parameters.get('url', '')
     selector = parameters.get('selector')
     expected_selector = parameters.get('expected_selector')
@@ -338,11 +440,145 @@ def click_element(parameters: Dict[str, Any]) -> Tuple[bool, str]:
 
 
 def fill_element(parameters: Dict[str, Any]) -> Tuple[bool, str]:
-    """Fills target input element with text and verifies the value."""
+    """Fills target input element (CSS or ARIA locator) with text and verifies the value."""
     url = parameters.get('url', '')
     selector = parameters.get('selector')
     text = parameters.get('text')
     return _run_browser_task(url, 'fill', selector=selector, text=text)
+
+
+def get_accessibility_snapshot(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
+    """
+    Extracts a compact, clean, token-efficient ARIA Accessibility Tree snapshot.
+    Uses Playwright's locator('body').aria_snapshot() (or accessibility fallback).
+    Sanitizes tree via sanitize_content() before returning to reasoning model.
+    """
+    params = parameters if isinstance(parameters, dict) else kwargs
+    url = params.get('url') if params else None
+
+    state = _get_or_create_state()
+
+    if url:
+        is_valid, validation_error = _validate_url(url)
+        if not is_valid:
+            return False, validation_error
+        try:
+            page = _ensure_page(state, url)
+        except Exception as e:
+            return False, f"Navigation failed: {type(e).__name__}"
+    else:
+        page = state.get('page')
+        if not page:
+            return False, "No active browser page; please provide a url parameter"
+
+    try:
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=5000)
+        except Exception:
+            pass
+
+        # 1. 2026-standard ARIA snapshot
+        try:
+            raw_tree = page.locator("body").aria_snapshot()
+        except Exception:
+            try:
+                acc = getattr(page, "accessibility", None)
+                if acc and callable(getattr(acc, "snapshot", None)):
+                    raw_tree = str(acc.snapshot())
+                else:
+                    raw_tree = page.locator("body").inner_text()
+            except Exception:
+                raw_tree = page.content()
+
+        sanitized_tree = sanitize_content(raw_tree)
+        return True, sanitized_tree
+
+    except Exception as error:
+        logger.exception("Failed to extract accessibility snapshot")
+        return False, f"Accessibility snapshot failed: {type(error).__name__}"
+
+
+def web_search(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
+    """
+    Executes a web search using Playwright Chromium.
+    Queries a clean public search engine, extracts titles/urls/snippets,
+    sanitizes content via sanitize_content(), and returns structured JSON string.
+    """
+    params = parameters if isinstance(parameters, dict) else kwargs
+    query = params.get('query', '').strip() if params else ''
+    if not query:
+        return False, "Query parameter required for web_search"
+
+    max_results = int(params.get('max_results', 5)) if params else 5
+
+    state = _get_or_create_state()
+    search_engines = [
+        {
+            "name": "bing",
+            "url": f"https://www.bing.com/search?q={urllib.parse.quote_plus(query)}",
+            "container": "li.b_algo",
+            "title": "h2 a",
+            "snippet": ".b_caption p, .b_algoSlug, p",
+        },
+        {
+            "name": "duckduckgo",
+            "url": f"https://html.duckduckgo.com/html/?q={urllib.parse.quote_plus(query)}",
+            "container": ".result, .web-result",
+            "title": ".result__title, .result__a",
+            "snippet": ".result__snippet",
+        }
+    ]
+
+    try:
+        results = []
+        for engine in search_engines:
+            target_url = engine["url"]
+            try:
+                page = _ensure_page(state, target_url)
+                try:
+                    page.wait_for_selector(engine["container"], timeout=6000)
+                except Exception:
+                    pass
+
+                containers = page.locator(engine["container"])
+                count = containers.count()
+                if count == 0:
+                    continue
+
+                for i in range(min(max_results, count)):
+                    item = containers.nth(i)
+                    title_loc = item.locator(engine["title"])
+                    if title_loc.count() == 0:
+                        continue
+
+                    raw_title = title_loc.first.text_content() or ""
+                    raw_link = title_loc.first.get_attribute("href") or ""
+                    clean_url = _clean_search_redirect_url(raw_link)
+
+                    snippet_loc = item.locator(engine["snippet"])
+                    raw_snippet = snippet_loc.first.text_content() if snippet_loc.count() > 0 else ""
+
+                    clean_title = sanitize_content(raw_title).strip()
+                    clean_snippet = sanitize_content(raw_snippet).strip()
+
+                    if clean_title:
+                        results.append({
+                            "title": clean_title,
+                            "url": clean_url,
+                            "snippet": clean_snippet,
+                        })
+
+                if results:
+                    break
+            except Exception as e:
+                logger.warning("Search engine %s failed: %s", engine["name"], type(e).__name__)
+                continue
+
+        return True, json.dumps(results, indent=2)
+
+    except Exception as error:
+        logger.exception("web_search execution failed")
+        return False, f"web_search failed: {type(error).__name__}"
 
 
 class BrowserAgent:
@@ -362,9 +598,25 @@ class BrowserAgent:
         success, result = fill_element({'url': url, 'selector': selector, 'text': text})
         return {'success': success, 'result': result}
 
+    def get_accessibility_snapshot(self, url: Optional[str] = None) -> Dict[str, Any]:
+        success, result = get_accessibility_snapshot({'url': url} if url else {})
+        return {'success': success, 'snapshot': result}
+
+    def web_search(self, query: str, max_results: int = 5) -> Dict[str, Any]:
+        success, result = web_search({'query': query, 'max_results': max_results})
+        parsed_results = []
+        if success:
+            try:
+                parsed_results = json.loads(result)
+            except Exception:
+                parsed_results = result
+        return {'success': success, 'results': parsed_results}
+
 
 TOOL_REGISTRY = {
     'navigate_and_read': navigate_and_read,
     'browser_click': click_element,
     'browser_fill': fill_element,
+    'get_accessibility_snapshot': get_accessibility_snapshot,
+    'web_search': web_search,
 }
