@@ -19,13 +19,14 @@ export type UnifiedCoreState =
 
 export interface AuraLivingCoreProps {
   taskState?: TaskLifecycleState | 'IDLE' | 'VERIFYING' | null;
-  speechState?: SpeechLifecycleState | null;
+  speechState?: SpeechLifecycleState | 'IDLE' | null;
   activeRole?: SpecialistRole | null;
   activeToolName?: string | null;
   progressPercent?: number;
   onClick?: () => void;
   className?: string;
   amplitude?: number;
+  waveBars?: number[];
 }
 
 export const AuraLivingCore: React.FC<AuraLivingCoreProps> = ({
@@ -36,6 +37,7 @@ export const AuraLivingCore: React.FC<AuraLivingCoreProps> = ({
   onClick,
   className,
   amplitude = 0.5,
+  waveBars,
 }) => {
   // Deduce the authoritative unified visual state
   const determineCoreState = (): UnifiedCoreState => {
@@ -70,6 +72,7 @@ export const AuraLivingCore: React.FC<AuraLivingCoreProps> = ({
         state={coreState as UnifiedPresenceState}
         activeSpecialist={activeRole}
         amplitude={amplitude}
+        waveBars={waveBars}
         onClick={onClick}
       />
     </div>

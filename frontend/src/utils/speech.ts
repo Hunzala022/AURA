@@ -1,10 +1,17 @@
 /**
- * A.U.R.A. In-Browser Speech Synthesis Engine (100% Offline / Local)
- * Uses native Web Speech API Synthesis with authentic South Asian / Roman Urdu phonetic tuning.
+ * A.U.R.A. Conversational Speech Playback Engine
+ * 
+ * Provides lightweight audio playback & speech synthesis listener for conversational dialogue.
+ * 
+ * Architecture:
+ * 1. Primary: Calls local backend Neural TTS endpoint (POST /api/tts) for authentic 
+ *    Piper neural voice streaming via HTML5 Audio.
+ * 2. Fallback: If backend TTS daemon is offline, falls back to browser SpeechSynthesis
+ *    with South Asian / Roman Urdu phonetic tuning to prevent silent user experience.
+ * 3. Safe in non-browser / headless test environments.
  */
 
-// Comprehensive Roman Urdu -> South Asian phonetic respelling table
-// Derived from Stage 3 Kokoro / G2P acoustic dictionary to prevent flat American reading
+// Roman Urdu -> South Asian phonetic respelling table
 const PHONETIC_REPLACEMENTS: [RegExp, string][] = [
   // 1. Fundamental Pronouns & Oblique Forms
   [/\b[Mm]ain\b/g, 'men'],
@@ -114,78 +121,6 @@ const PHONETIC_REPLACEMENTS: [RegExp, string][] = [
   [/\b[Rr]ahe\b/g, 'ruh-hay'],
   [/\b[Tt]aiyar\b/g, 'ty-yaar'],
   [/\b[Tt]ayyar\b/g, 'ty-yaar'],
-
-  // 4. Conversational Nouns & Connectors
-  [/\b[Bb]aat\b/g, 'baht'],
-  [/\b[Kk]aam\b/g, 'kahm'],
-  [/\b[Ss]aath\b/g, 'saaht'],
-  [/\b[Pp]aas\b/g, 'paahs'],
-  [/\b[Yy]ahan\b/g, 'yuh-haan'],
-  [/\b[Ww]ahan\b/g, 'wuh-haan'],
-  [/\b[Kk]ahan\b/g, 'kuh-haan'],
-  [/\b[Kk]idhar\b/g, 'kid-hur'],
-  [/\b[Jj]idhar\b/g, 'jid-hur'],
-  [/\b[Bb]hai\b/g, 'bhaa-ee'],
-  [/\b[Yy]aar\b/g, 'yaahr'],
-  [/\b[Ww]aqt\b/g, 'wukt'],
-  [/\b[Aa]waz\b/g, 'uh-waaz'],
-  [/\b[Aa]waaz\b/g, 'uh-waaz'],
-  [/\b[Kk]ahani\b/g, 'kuh-hah-nee'],
-  [/\b[Gg]inti\b/g, 'gin-tee'],
-  [/\b[Ll]ekin\b/g, 'lay-kin'],
-  [/\b[Mm]agar\b/g, 'muh-gur'],
-  [/\b[Kk]yunke\b/g, 'kyoon-kay'],
-  [/\b[Kk]yun\b/g, 'kyoon'],
-  [/\b[Kk]ion\b/g, 'kyoon'],
-  [/\b[Kk]ya\b/g, 'kyaa'],
-  [/\b[Kk]aise\b/g, 'kay-say'],
-  [/\b[Kk]ese\b/g, 'kay-say'],
-  [/\b[Aa]ise\b/g, 'ay-say'],
-  [/\b[Ww]aise\b/g, 'way-say'],
-  [/\b[Kk]uch\b/g, 'kooch'],
-  [/\b[Kk]oi\b/g, 'koh-ee'],
-  [/\b[Bb]ohat\b/g, 'boh-hut'],
-  [/\b[Bb]ahut\b/g, 'boh-hut'],
-  [/\b[Bb]ht\b/g, 'boh-hut'],
-  [/\b[Zz]yada\b/g, 'zyaah-dah'],
-  [/\b[Zz]iada\b/g, 'zyaah-dah'],
-  [/\b[Kk]am\b/g, 'kumm'],
-  [/\b[Ss]irf\b/g, 'sirf'],
-  [/\b[Bb]as\b/g, 'buss'],
-  [/\b[Nn]ahi\b/g, 'nuh-hee'],
-  [/\b[Nn]ahin\b/g, 'nuh-heen'],
-  [/\b[Nn]he\b/g, 'nuh-hee'],
-  [/\b[Bb]hi\b/g, 'bhee'],
-  [/\b[Kk]i\b/g, 'kee'],
-  [/\b[Kk]o\b/g, 'koh'],
-  [/\b[Ss]e\b/g, 'say'],
-  [/\b[Pp]ar\b/g, 'pur'],
-  [/\b[Pp]e\b/g, 'pay'],
-  [/\b[Kk]e\b/g, 'kay'],
-  [/\b[Kk]a\b/g, 'kah'],
-
-  // 5. Numerals
-  [/\b[Ee]k\b/g, 'ayk'],
-  [/\b[Aa]ik\b/g, 'ayk'],
-  [/\b[Dd]o\b/g, 'doh'],
-  [/\b[Tt]een\b/g, 'teen'],
-  [/\b[Cc]haar\b/g, 'chaar'],
-  [/\b[Pp]aanch\b/g, 'paanch'],
-  [/\b[Cc]he\b/g, 'chay'],
-  [/\b[Ss]aat\b/g, 'saat'],
-  [/\b[Aa]ath\b/g, 'aath'],
-  [/\b[Nn]au\b/g, 'naw'],
-  [/\b[Dd]as\b/g, 'duss'],
-  [/\b[Gg]yarah\b/g, 'gyaa-rah'],
-  [/\b[Bb]arah\b/g, 'baa-rah'],
-  [/\b[Tt]erah\b/g, 'tay-rah'],
-  [/\b[Cc]haudah\b/g, 'chaw-dah'],
-  [/\b[Pp]andrah\b/g, 'pun-drah'],
-  [/\b[Ss]olah\b/g, 'soh-lah'],
-  [/\b[Ss]atrah\b/g, 'sut-rah'],
-  [/\b[Aa]tharah\b/g, 'uth-aa-rah'],
-  [/\b[Uu]nnees\b/g, 'oon-nees'],
-  [/\b[Bb]ees\b/g, 'bees'],
 ];
 
 export function phoneticallyPrepareForTts(text: string): string {
@@ -240,12 +175,19 @@ export function stopAuraSpeech(): void {
   notifySpeechState(false);
 }
 
-export async function speakAuraResponse(text: string, voice: 'female' | 'male' = 'female'): Promise<void> {
+export async function speakAuraResponse(
+  text: string,
+  voice: 'female' | 'male' = 'female'
+): Promise<void> {
+  if (typeof window === 'undefined') return;
+
   stopAuraSpeech();
 
-  // Clean text of markdown syntax, file paths, and URLs
+  // Clean text of markdown syntax, code blocks, file paths, and URLs
   const cleanText = text
-    .replace(/[*_#`>]/g, '')
+    .replace(/```[\s\S]*?```/g, 'Code block output.')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/[*_#~>]/g, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/https?:\/\/\S+/g, 'link')
     .replace(/[A-Za-z]:\\[\w\s\\.-]+/g, 'local path')
@@ -258,7 +200,7 @@ export async function speakAuraResponse(text: string, voice: 'female' | 'male' =
 
   notifySpeechState(true);
 
-  // 1. Prioritize Local Neural Piper TTS for authentic Pakistani / Roman Urdu pronunciation
+  // 1. Attempt Backend Neural Piper TTS Endpoint
   try {
     const res = await fetch('http://127.0.0.1:8765/api/tts', {
       method: 'POST',
@@ -284,12 +226,12 @@ export async function speakAuraResponse(text: string, voice: 'female' | 'male' =
       await audio.play();
       return;
     }
-  } catch (piperErr) {
-    console.warn('[Piper Local TTS Fallback to Web Speech API]', piperErr);
+  } catch (_piperErr) {
+    // Backend TTS unavailable, smoothly fall back to browser synthesis
   }
 
   // 2. Fallback to Browser Speech Synthesis with South Asian phonetic tuning
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+  if (!('speechSynthesis' in window)) {
     notifySpeechState(false);
     return;
   }
@@ -335,9 +277,7 @@ export async function speakAuraResponse(text: string, voice: 'female' | 'male' =
     utterance.volume = 1.0;
 
     window.speechSynthesis.speak(utterance);
-  } catch (err) {
-    console.warn('[AURA Speech Synthesis Error]', err);
+  } catch (_err) {
     notifySpeechState(false);
   }
 }
-

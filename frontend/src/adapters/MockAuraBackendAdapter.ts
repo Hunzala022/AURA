@@ -498,6 +498,21 @@ export class MockAuraBackendAdapter implements AuraBackendAdapter {
     return JSON.parse(JSON.stringify(this.devicesData));
   }
 
+  async start_voice(_payload: Record<string, any> = {}): Promise<{ session_id?: string; state?: string }> {
+    await this.set_voice_state({ lifecycleState: 'LISTENING', isMuted: false });
+    return { session_id: `mock-voice-${Date.now().toString(36)}`, state: 'LISTENING' };
+  }
+
+  async stop_voice(_sessionId?: string): Promise<ActionResult> {
+    await this.set_voice_state({ lifecycleState: 'MIC_OFF', isMuted: true });
+    return { success: true, message: 'Mock voice session stopped' };
+  }
+
+  async cancel_voice(_sessionId?: string): Promise<ActionResult> {
+    await this.set_voice_state({ lifecycleState: 'MIC_OFF', isMuted: true });
+    return { success: true, message: 'Mock voice session cancelled' };
+  }
+
   async get_voice_state(): Promise<VoiceState> {
     return JSON.parse(JSON.stringify(this.voiceData));
   }

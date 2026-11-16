@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import { useUiStore } from '@/store/uiStore';
 import { useBackend } from '@/adapters/backendContext';
-import { isAuraSpeaking } from '@/utils/speech';
 
 export interface ComposerProps {
   onSendMessage: (text: string, attachedPaths?: string[]) => Promise<void>;
@@ -32,20 +31,39 @@ export const Composer: React.FC<ComposerProps> = ({
   const [attachedPaths, setAttachedPaths] = useState<string[]>([]);
   const [isAttachmentModalOpen, setIsAttachmentModalOpen] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
-  const isRecordingRef = useRef(false);
+  const [voiceSessionId, setVoiceSessionId] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const recognitionRef = useRef<any>(null);
-  const silenceTimerRef = useRef<any>(null);
-  const accumulatedTextRef = useRef<string>('');
 
-  // Auto-resume continuous listening when generation finishes
+  // Synchronize with backend Voice Engine events (Thin Client Presenter)
   useEffect(() => {
-    if (!isGenerating && isRecordingRef.current && recognitionRef.current) {
-      try {
-        recognitionRef.current.start();
-      } catch {}
-    }
-  }, [isGenerating]);
+    const unsubscribe = backend.subscribe_events((event: any) => {
+      if (
+        event.category === 'voice.state' ||
+        event.category === 'speech.state' ||
+        event.type === 'SPEECH_STATE'
+      ) {
+        const state = event.state || event.speechState || event.payload?.state;
+        if (state === 'LISTENING' || state === 'STARTING') {
+          setIsRecording(true);
+        } else if (state === 'IDLE' || state === 'MIC_OFF') {
+          setIsRecording(false);
+        }
+      }
+
+      if (
+        event.category === 'voice.transcript' ||
+        event.type === 'VOICE_TRANSCRIPT' ||
+        event.type === 'SPEECH_TRANSCRIPT'
+      ) {
+        const text = event.text || event.payload?.text || event.payload?.transcript;
+        if (text) {
+          setInputText(text);
+        }
+      }
+    });
+
+    return () => unsubscribe();
+  }, [backend]);
 
   // Auto-resize textarea
   useEffect(() => {
@@ -79,122 +97,34 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
+  // Pure signal microphone control: Delegates 100% of audio I/O to backend Voice Engine
   const handleToggleVoice = async () => {
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
     if (!isRecording) {
-      isRecordingRef.current = true;
       setIsRecording(true);
-      await backend.set_voice_state({ lifecycleState: 'LISTENING', isMuted: false });
-
-      if (SpeechRecognition) {
-        try {
-          const rec = new SpeechRecognition();
-          rec.continuous = true;
-          rec.interimResults = true;
-          // en-IN natively transcribes bilingual English, Hindi, and Roman Urdu seamlessly
-          rec.lang = 'en-IN';
-
-          rec.onresult = (event: any) => {
-            // Strict Half-Duplex Suppression: If AURA is speaking or generating, ignore speaker audio to prevent echo loop
-            if (isAuraSpeaking() || isGenerating) {
-              accumulatedTextRef.current = '';
-              if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-              return;
-            }
-
-            let fullTranscript = '';
-            for (let i = 0; i < event.results.length; i++) {
-              fullTranscript += event.results[i][0].transcript + ' ';
-            }
-            const trimmed = fullTranscript.trim();
-            if (trimmed) {
-              setInputText(trimmed);
-              accumulatedTextRef.current = trimmed;
-
-              // Human-level conversational turn-taking: 2000ms pause prevents premature cutoff
-              if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-              silenceTimerRef.current = setTimeout(async () => {
-                const textToSubmit = accumulatedTextRef.current.trim();
-                if (textToSubmit && !isGenerating && !isAuraSpeaking()) {
-                  setInputText('');
-                  accumulatedTextRef.current = '';
-                  await onSendMessage(textToSubmit);
-                }
-              }, 2000);
-            }
-          };
-
-          rec.onerror = (err: any) => {
-            console.warn('[Voice Recognition Error]', err);
-            isRecordingRef.current = false;
-            setIsRecording(false);
-            addToast({
-              type: 'warning',
-              title: 'Voice Input',
-              message: `Browser mic: ${err.error || 'Check microphone permission in Chrome/Edge'}`,
-            });
-          };
-
-          rec.onend = () => {
-            // Keep listening continuously unless explicitly toggled off
-            if (isRecordingRef.current && recognitionRef.current) {
-              try {
-                recognitionRef.current.start();
-              } catch {
-                // If browser throttles quick restart, retry after short backoff
-                setTimeout(() => {
-                  if (isRecordingRef.current && recognitionRef.current) {
-                    try { recognitionRef.current.start(); } catch {}
-                  }
-                }, 300);
-              }
-            } else {
-              setIsRecording(false);
-            }
-          };
-
-          rec.start();
-          recognitionRef.current = rec;
-          addToast({
-            type: 'info',
-            title: 'Microphone Active',
-            message: 'A.U.R.A. is listening live! Speak naturally, and your voice will be sent automatically.',
-          });
-        } catch (e: any) {
-          console.error('Speech recognition start failed:', e);
-          addToast({
-            type: 'warning',
-            title: 'Microphone Access',
-            message: 'Allow microphone access in Chrome/Edge to talk to AURA directly.',
-          });
-          setIsRecording(false);
+      try {
+        const res = await backend.start_voice();
+        if (res?.session_id) {
+          setVoiceSessionId(res.session_id);
         }
-      } else {
         addToast({
           type: 'info',
-          title: 'Speech Recognition',
-          message: 'Microphone active. For automatic speech-to-text, use Google Chrome or Microsoft Edge.',
+          title: 'Voice Session Active',
+          message: 'Backend Voice Engine is listening. Speak into your microphone.',
+        });
+      } catch (_err) {
+        setIsRecording(false);
+        addToast({
+          type: 'warning',
+          title: 'Voice Engine Offline',
+          message: 'Could not connect to backend voice service.',
         });
       }
     } else {
-      isRecordingRef.current = false;
       setIsRecording(false);
-      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-      accumulatedTextRef.current = '';
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {}
-        recognitionRef.current = null;
-      }
-      await backend.set_voice_state({ lifecycleState: 'MIC_READY' });
-      addToast({
-        type: 'info',
-        title: 'Microphone Paused',
-        message: 'Speech input paused.',
-      });
+      try {
+        await backend.stop_voice(voiceSessionId || undefined);
+        setVoiceSessionId(null);
+      } catch {}
     }
   };
 

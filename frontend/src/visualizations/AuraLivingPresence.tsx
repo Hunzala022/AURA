@@ -27,7 +27,8 @@ export type UnifiedPresenceState =
 export interface AuraLivingPresenceProps {
   state?: UnifiedPresenceState;
   activeSpecialist?: SpecialistRole | null;
-  amplitude?: number; // 0.0 to 1.0 (microphone amplitude)
+  amplitude?: number; // 0.0 to 1.0 (microphone / speech amplitude)
+  waveBars?: number[]; // [0.0 to 1.0] 5-band frequency equalizer values
   className?: string;
   onClick?: () => void;
   interactive?: boolean;
@@ -37,12 +38,18 @@ export const AuraLivingPresence: React.FC<AuraLivingPresenceProps> = ({
   state = 'IDLE',
   activeSpecialist = null,
   amplitude = 0.5,
+  waveBars,
   className,
   onClick,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const prefersReducedMotion = useReducedMotion();
+  const amplitudeRef = useRef(amplitude);
+
+  useEffect(() => {
+    amplitudeRef.current = amplitude;
+  }, [amplitude]);
 
   // Specialist metadata
   const specialistConfig: Record<
@@ -162,6 +169,7 @@ export const AuraLivingPresence: React.FC<AuraLivingPresenceProps> = ({
   useEffect(() => {
     let animId: number;
     let t = 0;
+    let smoothAmp = amplitudeRef.current ?? 0.5;
 
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -182,6 +190,11 @@ export const AuraLivingPresence: React.FC<AuraLivingPresenceProps> = ({
       } else {
         t = 1.0; // Static iconic snapshot for reduced motion
       }
+
+      // Smooth amplitude tracking
+      const targetAmp = amplitudeRef.current ?? 0.5;
+      smoothAmp += (targetAmp - smoothAmp) * 0.14;
+      const currentAmp = prefersReducedMotion ? 0.5 : smoothAmp;
 
       ctx.clearRect(0, 0, width, height);
 
@@ -217,25 +230,36 @@ export const AuraLivingPresence: React.FC<AuraLivingPresenceProps> = ({
         glowColor = '69, 166, 179';
       }
 
-      // 1. Subtle atmospheric core presence (soft, non-neon)
+      // 1. Subtle atmospheric core presence with dynamic vocal luminescence
+      const glowAlpha = (state === 'LISTENING' || state === 'SPEAKING')
+        ? 0.06 + currentAmp * 0.08
+        : 0.07;
+      const glowScale = (state === 'LISTENING' || state === 'SPEAKING')
+        ? 1.15 + currentAmp * 0.28
+        : 1.15;
+
       const radialGlow = ctx.createRadialGradient(
         centerX,
         centerY,
         4,
         centerX,
         centerY,
-        baseRadiusX * 1.15
+        baseRadiusX * glowScale
       );
-      radialGlow.addColorStop(0, `rgba(${glowColor}, 0.07)`);
+      radialGlow.addColorStop(0, `rgba(${glowColor}, ${glowAlpha})`);
       radialGlow.addColorStop(1, `rgba(${glowColor}, 0)`);
       ctx.fillStyle = radialGlow;
       ctx.fillRect(0, 0, width, height);
 
-      // 2. INTERNAL HARMONIC STRANDS (4 clean structural passes - reduced from 8 for optical clarity)
+      // 2. INTERNAL HARMONIC STRANDS (4 clean structural passes)
       const numInternalPasses = 4;
+      const internalAmpMod = (state === 'LISTENING' || state === 'SPEAKING')
+        ? currentAmp * 6
+        : 0;
+
       for (let i = 0; i < numInternalPasses; i++) {
         const iProg = (i / numInternalPasses) * Math.PI;
-        const iWave = Math.sin(t * 0.8 + i * 0.6) * 4;
+        const iWave = Math.sin(t * 0.8 + i * 0.6) * (4 + internalAmpMod);
         ctx.beginPath();
         const steps = 24;
         for (let st = 0; st <= steps; st++) {
@@ -245,8 +269,8 @@ export const AuraLivingPresence: React.FC<AuraLivingPresenceProps> = ({
           if (st === 0) ctx.moveTo(ix, iy);
           else ctx.lineTo(ix, iy);
         }
-        ctx.strokeStyle = `rgba(${mainColor}, 0.055)`;
-        ctx.lineWidth = 0.75;
+        ctx.strokeStyle = `rgba(${mainColor}, ${0.055 + (state === 'LISTENING' || state === 'SPEAKING' ? currentAmp * 0.04 : 0)})`;
+        ctx.lineWidth = 0.75 + (state === 'LISTENING' || state === 'SPEAKING' ? currentAmp * 0.35 : 0);
         ctx.stroke();
       }
 
@@ -289,19 +313,23 @@ export const AuraLivingPresence: React.FC<AuraLivingPresenceProps> = ({
             Math.sin(theta * 3 + t * 0.8 + strandOffset) * 9 +
             Math.cos(theta * 2 - t * 0.5) * 6;
 
-          // LISTENING: Inward contraction (intake) reactive to amplitude
+          // LISTENING: Inward acoustic intake + multi-frequency live wave ripples
           if (state === 'LISTENING') {
-            const intake = 0.82; // Inward gathering
+            const intake = 0.83 - currentAmp * 0.07; // Dynamic intake gathering
             rX *= intake;
             rY *= intake;
-            const ampPulse = Math.sin(theta * 3 + t * 2.5) * (amplitude * 16);
+            // Multi-frequency harmonic resonance
+            const harmonic1 = Math.sin(theta * 3 + t * 2.8) * (currentAmp * 14);
+            const harmonic2 = Math.cos(theta * 5 - t * 4.2 + strandOffset) * (currentAmp * 8);
+            const harmonic3 = Math.sin(theta * 7 + t * 1.6) * (currentAmp * 5);
+            const ampPulse = harmonic1 + harmonic2 + harmonic3;
             rX += ampPulse;
-            rY += ampPulse;
+            rY += ampPulse * 0.8;
           }
 
           // TRANSCRIBING: Organizing into ordered parallel horizontal waves
           if (state === 'TRANSCRIBING') {
-            const waveY = Math.sin(theta * 4 + t * 2 + s * 0.4) * 6;
+            const waveY = Math.sin(theta * 4 + t * 2.2 + s * 0.4) * (6 + currentAmp * 4);
             rY = baseRadiusY * (0.4 + 0.6 * Math.abs(Math.sin(theta))) + waveY;
             rX *= 0.95;
           }
@@ -312,11 +340,13 @@ export const AuraLivingPresence: React.FC<AuraLivingPresenceProps> = ({
             rY *= 0.85;
           }
 
-          // SPEAKING: Outward wave expansion
+          // SPEAKING: Outward vocal wave projection
           if (state === 'SPEAKING') {
-            const wave = Math.sin(t * 3.5 - (s / numStrands) * 6) * 12;
-            rX += wave;
-            rY += wave;
+            const waveSpeed = 4.0;
+            const wave = Math.sin(t * waveSpeed - (s / numStrands) * 5.5) * (10 + currentAmp * 18);
+            const lateralHarmonic = Math.cos(theta * 4 + t * 2.6 + strandOffset) * (currentAmp * 9);
+            rX += wave + lateralHarmonic;
+            rY += (wave * 0.8) + lateralHarmonic * 0.6;
           }
 
           // FAILED: Asymmetric loss of coherence on right pole with smooth cubic Bézier fraying
@@ -342,13 +372,20 @@ export const AuraLivingPresence: React.FC<AuraLivingPresenceProps> = ({
         }
 
         ctx.closePath();
-        // Front / Back depth differentiation
+        // Front / Back depth differentiation with live voice luminance elevation
+        const ampAlphaBoost = (state === 'LISTENING' || state === 'SPEAKING')
+          ? currentAmp * 0.16
+          : 0;
+        const ampWidthBoost = (state === 'LISTENING' || state === 'SPEAKING')
+          ? currentAmp * 0.5
+          : 0;
+
         if (isBackStrand) {
-          ctx.strokeStyle = `rgba(${mainColor}, ${0.10 + (s % 3) * 0.04})`;
-          ctx.lineWidth = 0.75;
+          ctx.strokeStyle = `rgba(${mainColor}, ${0.10 + (s % 3) * 0.04 + ampAlphaBoost * 0.5})`;
+          ctx.lineWidth = 0.75 + ampWidthBoost * 0.4;
         } else {
-          ctx.strokeStyle = `rgba(${mainColor}, ${0.28 + (s % 3) * 0.10})`;
-          ctx.lineWidth = 1.35;
+          ctx.strokeStyle = `rgba(${mainColor}, ${0.28 + (s % 3) * 0.10 + ampAlphaBoost})`;
+          ctx.lineWidth = 1.35 + ampWidthBoost;
         }
         ctx.stroke();
       }
@@ -525,7 +562,7 @@ export const AuraLivingPresence: React.FC<AuraLivingPresenceProps> = ({
     return () => {
       if (animId) cancelAnimationFrame(animId);
     };
-  }, [state, activeSpecialist, amplitude, prefersReducedMotion]);
+  }, [state, activeSpecialist, prefersReducedMotion]);
 
   const activeSpecData = activeSpecialist ? specialistConfig[activeSpecialist] : null;
 
@@ -579,6 +616,42 @@ export const AuraLivingPresence: React.FC<AuraLivingPresenceProps> = ({
           <div className="absolute right-4 top-1/2 -translate-y-1/2 flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#171B23]/95 border border-[#D98938]/30 shadow-md text-[#D98938] text-[11px] font-medium animate-fade-in z-20">
             <Lock className="w-3 h-3 text-[#D98938]" />
             <span>Authorization Gate</span>
+          </div>
+        )}
+
+        {/* Live Audio Reactive Spectrum Capsule */}
+        {(state === 'LISTENING' || state === 'SPEAKING') && (
+          <div className="absolute bottom-1.5 flex items-center gap-2 px-3 py-1 rounded-full bg-[#0E1117]/95 border border-white/[0.08] shadow-lg backdrop-blur-md animate-fade-in z-20">
+            <span
+              className={clsx(
+                "w-1.5 h-1.5 rounded-full animate-pulse",
+                state === 'LISTENING' ? "bg-[#54A8B0]" : "bg-[#43A077]"
+              )}
+            />
+            {/* Equalizer Waveform Bars */}
+            <div className="flex items-center gap-0.5 h-3 px-0.5" aria-hidden="true">
+              {(waveBars && waveBars.length === 5 ? waveBars : [0.35, 0.65, 0.9, 0.6, 0.4]).map((barHeight, idx) => (
+                <span
+                  key={idx}
+                  className={clsx(
+                    "w-0.5 rounded-full transition-all duration-75",
+                    state === 'LISTENING' ? "bg-[#54A8B0]" : "bg-[#43A077]"
+                  )}
+                  style={{
+                    height: `${Math.max(3, Math.round(barHeight * 12))}px`,
+                    opacity: 0.5 + barHeight * 0.5,
+                  }}
+                />
+              ))}
+            </div>
+            <span
+              className={clsx(
+                "text-[10px] font-mono tracking-wider uppercase",
+                state === 'LISTENING' ? "text-[#54A8B0]" : "text-[#43A077]"
+              )}
+            >
+              {state === 'LISTENING' ? 'Live Mic Ingest' : 'Voice Synthesis'}
+            </span>
           </div>
         )}
       </div>
