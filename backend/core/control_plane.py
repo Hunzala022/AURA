@@ -1,5 +1,6 @@
 """Plan -> validate -> permission -> policy -> approval -> execute -> verify -> audit."""
 import json
+import os
 import time
 import requests
 from core.schema import ToolCallSchema
@@ -9,32 +10,98 @@ from core.policy import evaluate_risk, authorize_high_risk_action
 from core.intent_contract import parse_intent, validate_plan_tools
 from core.verification import before_action, verify_action
 from core.sanitization import sanitize_content
-OLLAMA_API='http://localhost:11434'
-MODEL_NAME='aura-qwen:q4'
-PLAN_OPTIONS={'temperature':0,'num_ctx':2048,'num_predict':768,'keep_alive':-1}
+
+AURA_INFERENCE_URL = os.environ.get('AURA_INFERENCE_URL', os.environ.get('OLLAMA_API', 'http://localhost:8080'))
+OLLAMA_API = AURA_INFERENCE_URL
+MODEL_NAME = os.environ.get('AURA_MODEL_NAME', 'aura-qwen:q4')
+PLAN_OPTIONS = {'temperature': 0, 'num_ctx': 2048, 'num_predict': 768, 'keep_alive': -1}
 
 def _model_request(messages, purpose='plan', *, schema=None):
-    """Shared production inference with opt-in real first-token measurements."""
+    """Shared production inference with opt-in real first-token measurements (supports llama-server & Ollama)."""
     from core.planning_trace import record_call
-    started=time.perf_counter();first=None;content='';final={};raw=None;error=None;response=None
+    started = time.perf_counter()
+    first = None
+    content = ''
+    final = {}
+    raw = None
+    error = None
+    response = None
     try:
-        response=requests.post(OLLAMA_API+'/api/chat',json={'model':MODEL_NAME,'messages':messages,'stream':True,'think':False,'format':schema or ToolCallSchema.model_json_schema(),'options':PLAN_OPTIONS},timeout=180,stream=True)
-        response.raise_for_status()
-        for line in response.iter_lines():
-            if time.perf_counter()-started>180:raise TimeoutError('Planning deadline exceeded')
-            if not line:continue
-            chunk=json.loads(line)
-            if chunk.get('error'):raise ValueError('Inference backend rejected request')
-            message=chunk.get('message',{})
-            if first is None and (message.get('content') or message.get('thinking')):
-                first=time.perf_counter()-started
-            content+=message.get('content','')
-            if chunk.get('done'):final=chunk
-        if not final:raise ValueError('Incomplete inference stream')
-        raw=json.loads(content)
+        base_url = AURA_INFERENCE_URL.rstrip('/')
+        is_llama_server = ':8080' in base_url or '/v1' in base_url or 'llama' in base_url
+
+        if is_llama_server:
+            endpoint = f"{base_url}/v1/chat/completions"
+            body = {
+                'model': MODEL_NAME,
+                'messages': messages,
+                'stream': True,
+                'temperature': PLAN_OPTIONS.get('temperature', 0),
+                'max_tokens': PLAN_OPTIONS.get('num_predict', 768),
+            }
+            if schema:
+                body['response_format'] = {'type': 'json_object', 'schema': schema}
+
+            response = requests.post(endpoint, json=body, timeout=180, stream=True)
+            response.raise_for_status()
+
+            eval_count = 0
+            for line in response.iter_lines():
+                if time.perf_counter() - started > 180:
+                    raise TimeoutError('Planning deadline exceeded')
+                if not line:
+                    continue
+                decoded = line.decode('utf-8') if isinstance(line, bytes) else line
+                if not decoded.startswith('data: '):
+                    continue
+                data_str = decoded[6:].strip()
+                if data_str == '[DONE]':
+                    break
+                chunk = json.loads(data_str)
+                delta = chunk.get('choices', [{}])[0].get('delta', {})
+                tok = delta.get('content', '')
+                if first is None and tok:
+                    first = time.perf_counter() - started
+                content += tok
+                eval_count += 1
+            final = {'eval_count': eval_count, 'eval_duration': (time.perf_counter() - started) * 1e9, 'done_reason': 'stop'}
+        else:
+            endpoint = f"{base_url}/api/chat"
+            response = requests.post(
+                endpoint,
+                json={
+                    'model': MODEL_NAME,
+                    'messages': messages,
+                    'stream': True,
+                    'think': False,
+                    'format': schema or ToolCallSchema.model_json_schema(),
+                    'options': PLAN_OPTIONS,
+                },
+                timeout=180,
+                stream=True,
+            )
+            response.raise_for_status()
+            for line in response.iter_lines():
+                if time.perf_counter() - started > 180:
+                    raise TimeoutError('Planning deadline exceeded')
+                if not line:
+                    continue
+                chunk = json.loads(line)
+                if chunk.get('error'):
+                    raise ValueError('Inference backend rejected request')
+                message = chunk.get('message', {})
+                if first is None and (message.get('content') or message.get('thinking')):
+                    first = time.perf_counter() - started
+                content += message.get('content', '')
+                if chunk.get('done'):
+                    final = chunk
+            if not final:
+                raise ValueError('Incomplete inference stream')
+
+        raw = json.loads(content)
         return raw
     except Exception as exc:
-        error=type(exc).__name__
+        error = type(exc).__name__
         raise
     finally:
         if response is not None:response.close()
