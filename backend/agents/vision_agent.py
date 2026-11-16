@@ -15,6 +15,7 @@ OLLAMA_API = 'http://localhost:11434'
 MODEL_NAME = 'aura-qwen:latest'
 _OCR_ENGINE = None
 _CANONICAL_TEMPLATES = None
+_DPI_INITIALIZED = False
 
 
 class VisionResult(BaseModel):
@@ -22,6 +23,102 @@ class VisionResult(BaseModel):
     found: StrictBool
     x: StrictInt | None = None
     y: StrictInt | None = None
+
+
+def _init_dpi_awareness():
+    """Ensure process is Per-Monitor DPI aware on Windows so physical pixel coordinates match 1:1."""
+    global _DPI_INITIALIZED
+    if _DPI_INITIALIZED:
+        return
+    try:
+        import ctypes
+        # Try Per-Monitor V2 (Windows 10 Creators Update 1703+)
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            # Fallback to Per-Monitor V1 (Windows 8.1+)
+            # PROCESS_PER_MONITOR_DPI_AWARE = 2
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            try:
+                # Fallback to System DPI (Windows Vista+)
+                ctypes.windll.user32.SetProcessDPIAware()
+            except Exception:
+                pass
+    _DPI_INITIALIZED = True
+
+
+def _get_monitors():
+    """Retrieve list of connected monitors and virtual desktop geometry."""
+    try:
+        import mss
+        with mss.MSS() as sct:
+            return list(sct.monitors)
+    except Exception:
+        return []
+
+
+def _find_host_monitor(region, monitors):
+    """
+    Determine which physical monitor primarily contains the given region (handling negative coordinates).
+    Returns (monitor_index, monitor_dict).
+    """
+    if not region or not monitors or len(monitors) <= 1:
+        return (1 if len(monitors) > 1 else 0), (monitors[1] if len(monitors) > 1 else (monitors[0] if monitors else None))
+
+    best_idx = 1
+    best_area = -1
+    best_mon = None
+
+    w_l = region.get('left', 0)
+    w_t = region.get('top', 0)
+    w_r = w_l + region.get('width', 0)
+    w_b = w_t + region.get('height', 0)
+
+    # monitors[0] is the entire virtual desktop; physical displays are index 1..N
+    physical_monitors = list(enumerate(monitors[1:], start=1))
+    for idx, mon in physical_monitors:
+        m_l, m_t = mon['left'], mon['top']
+        m_r, m_b = m_l + mon['width'], m_t + mon['height']
+
+        inter_l = max(w_l, m_l)
+        inter_t = max(w_t, m_t)
+        inter_r = min(w_r, m_r)
+        inter_b = min(w_b, m_b)
+
+        if inter_r > inter_l and inter_b > inter_t:
+            area = (inter_r - inter_l) * (inter_b - inter_t)
+            if area > best_area:
+                best_area = area
+                best_idx = idx
+                best_mon = mon
+
+    if best_mon is None and len(monitors) > 1:
+        best_mon = monitors[1]
+    return best_idx, best_mon
+
+
+def _enrich_location_result(located: dict, region: dict) -> dict:
+    """Enrich located element dict with global virtual desktop coordinates and host monitor details."""
+    monitors = _get_monitors()
+    host_idx, host_mon = _find_host_monitor(region, monitors)
+
+    screen_x = region['left'] + located['x']
+    screen_y = region['top'] + located['y']
+
+    located.update(
+        window_origin={'x': region['left'], 'y': region['top']},
+        screen_x=screen_x,
+        screen_y=screen_y,
+        monitor_index=host_idx,
+    )
+    if host_mon:
+        located.update(
+            monitor_local_x=screen_x - host_mon['left'],
+            monitor_local_y=screen_y - host_mon['top'],
+        )
+    return located
 
 
 def _get_ocr_engine():
@@ -312,15 +409,39 @@ def _find_by_ocr(screenshot_b64: str, element_description: str):
         return False, f'OCR processing error: {e}'
 
 
-def _take_screenshot(region=None):
+def _take_screenshot(region=None, monitor_index=None):
+    """
+    Capture screenshot from specified region or monitor index.
+    Supports multi-monitor virtual desktop coordinates and DPI scaling.
+    """
+    _init_dpi_awareness()
     try:
         import mss
         import mss.tools
-        with mss.mss() as sct:
-            shot = sct.grab(region if region is not None else sct.monitors[1])
+        with mss.MSS() as sct:
+            if region is not None:
+                target = region
+            elif monitor_index is not None and 0 <= monitor_index < len(sct.monitors):
+                target = sct.monitors[monitor_index]
+            else:
+                target = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+
+            shot = sct.grab(target)
             return base64.b64encode(mss.tools.to_png(shot.rgb, shot.size)).decode()
     except Exception:
-        return None
+        # Dual-engine fallback: PIL ImageGrab (all_screens=True supports multi-monitor virtual desktop)
+        try:
+            from PIL import ImageGrab
+            if region is not None:
+                bbox = (region['left'], region['top'], region['left'] + region['width'], region['top'] + region['height'])
+                img = ImageGrab.grab(bbox=bbox, all_screens=True)
+            else:
+                img = ImageGrab.grab(all_screens=True)
+            buf = io.BytesIO()
+            img.save(buf, format='PNG')
+            return base64.b64encode(buf.getvalue()).decode()
+        except Exception:
+            return None
 
 
 def test_model_vision(screenshot_b64, element_description):
@@ -416,43 +537,49 @@ def vision_locate_element(parameters):
     ocr_success, ocr_output = _find_by_ocr(screenshot, description)
     if ocr_success:
         located = json.loads(ocr_output)
-        located.update(
-            window_origin={'x': region['left'], 'y': region['top']},
-            screen_x=region['left'] + located['x'],
-            screen_y=region['top'] + located['y']
-        )
-        return True, json.dumps(located)
+        return True, json.dumps(_enrich_location_result(located, region))
 
     # Tier 3: Template & Icon Matcher (Fast multi-scale OpenCV matcher)
     tmpl_success, tmpl_output = _find_by_template(screenshot, description)
     if tmpl_success:
         located = json.loads(tmpl_output)
-        located.update(
-            window_origin={'x': region['left'], 'y': region['top']},
-            screen_x=region['left'] + located['x'],
-            screen_y=region['top'] + located['y']
-        )
-        return True, json.dumps(located)
+        return True, json.dumps(_enrich_location_result(located, region))
 
     # Tier 4: Multimodal VLM Grounding Fallback
     success, output = test_model_vision(screenshot, description)
     if success:
         located = json.loads(output)
-        located.update(
-            window_origin={'x': region['left'], 'y': region['top']},
-            screen_x=region['left'] + located['x'],
-            screen_y=region['top'] + located['y']
-        )
-        return True, json.dumps(located)
+        return True, json.dumps(_enrich_location_result(located, region))
     return False, output
 
 
 def capture_screenshot(parameters):
+    """
+    Milestone: Multi-Monitor Desktop Capture.
+    Captures either full virtual desktop, primary monitor, or a specific monitor index.
+    Supported parameters:
+      - output_path (required): destination file path
+      - monitor_index (optional): int index (0 = virtual desktop / all screens, 1 = primary, 2..N = secondary)
+      - all_monitors (optional): bool (if True, captures all displays)
+    """
     try:
-        shot = _take_screenshot()
+        path_str = parameters.get('output_path')
+        if not path_str:
+            return False, 'Missing output_path parameter'
+
+        mon_idx = parameters.get('monitor_index')
+        if mon_idx is None and parameters.get('all_monitors') is True:
+            mon_idx = 0
+        elif mon_idx is not None:
+            try:
+                mon_idx = int(mon_idx)
+            except (ValueError, TypeError):
+                mon_idx = None
+
+        shot = _take_screenshot(monitor_index=mon_idx)
         if not shot:
             return False, 'Screenshot unavailable'
-        path = Path(parameters['output_path'])
+        path = Path(path_str)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(base64.b64decode(shot))
         with Image.open(path) as image:

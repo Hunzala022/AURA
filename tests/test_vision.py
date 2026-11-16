@@ -9,10 +9,14 @@ from agents.vision_agent import (
     TOOL_REGISTRY,
     _find_by_ocr,
     _find_by_template,
+    _find_host_monitor,
+    _enrich_location_result,
+    _init_dpi_awareness,
     _match_text_similarity,
     _normalize_text,
     _resolve_template_name,
     vision_locate_element,
+    capture_screenshot,
 )
 
 
@@ -112,7 +116,6 @@ def test_template_name_resolver():
 
 
 def test_template_match_light_mode_close_icon():
-    # Target center ~ (408, 158)
     b64 = _generate_icon_canvas_b64('close', pos=(400, 150), bg_color=245, fg_color=30)
     found, result_str = _find_by_template(b64, 'close button')
     assert found is True
@@ -127,7 +130,6 @@ def test_template_match_light_mode_close_icon():
 
 
 def test_template_match_dark_mode_search_icon():
-    # Dark mode target center ~ (208, 108)
     b64 = _generate_icon_canvas_b64('search', pos=(200, 100), bg_color=30, fg_color=230)
     found, result_str = _find_by_template(b64, 'search icon')
     assert found is True
@@ -141,7 +143,6 @@ def test_template_match_dark_mode_search_icon():
 
 
 def test_template_not_found_on_unrelated_image():
-    # Image with only text, no close button
     b64 = _generate_test_image_b64('Welcome to Dashboard')
     found, msg = _find_by_template(b64, 'close button')
     assert found is False
@@ -153,6 +154,60 @@ def test_template_no_candidate_description():
     found, msg = _find_by_template(b64, 'totally random target label')
     assert found is False
     assert 'No template match candidate' in msg
+
+
+def test_find_host_monitor_primary():
+    monitors = [
+        {'left': -1920, 'top': 0, 'width': 3840, 'height': 1080},  # Virtual desktop
+        {'left': 0, 'top': 0, 'width': 1920, 'height': 1080},      # Primary monitor
+        {'left': -1920, 'top': 0, 'width': 1920, 'height': 1080}, # Left secondary monitor
+    ]
+    win_rect = {'left': 100, 'top': 150, 'width': 800, 'height': 600}
+    idx, mon = _find_host_monitor(win_rect, monitors)
+    assert idx == 1
+    assert mon['left'] == 0
+
+
+def test_find_host_monitor_secondary_negative_coords():
+    monitors = [
+        {'left': -1920, 'top': 0, 'width': 3840, 'height': 1080},  # Virtual desktop
+        {'left': 0, 'top': 0, 'width': 1920, 'height': 1080},      # Primary monitor
+        {'left': -1920, 'top': 0, 'width': 1920, 'height': 1080}, # Left secondary monitor
+    ]
+    # Window located on the left secondary monitor
+    win_rect = {'left': -1500, 'top': 100, 'width': 800, 'height': 600}
+    idx, mon = _find_host_monitor(win_rect, monitors)
+    assert idx == 2
+    assert mon['left'] == -1920
+
+
+def test_enrich_location_result_math():
+    located = {
+        'backend': 'ocr',
+        'found': True,
+        'x': 250,
+        'y': 150,
+        'coordinate_space': 'image_pixels',
+    }
+    region = {'left': -1500, 'top': 100, 'width': 800, 'height': 600}
+    enriched = _enrich_location_result(located, region)
+
+    assert enriched['window_origin'] == {'x': -1500, 'y': 100}
+    assert enriched['screen_x'] == -1250  # -1500 + 250
+    assert enriched['screen_y'] == 250    # 100 + 150
+    assert 'monitor_index' in enriched
+
+
+def test_dpi_awareness_init():
+    _init_dpi_awareness()
+    from agents.vision_agent import _DPI_INITIALIZED
+    assert _DPI_INITIALIZED is True
+
+
+def test_capture_screenshot_validation():
+    success, msg = capture_screenshot({})
+    assert success is False
+    assert 'Missing output_path parameter' in msg
 
 
 def test_vision_locate_element_validation():
