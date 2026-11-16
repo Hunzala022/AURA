@@ -22,7 +22,10 @@ sys.path.insert(0, str(ROOT))
 
 from core.application import ApplicationService, TaskState
 from core.application_api import ApplicationAPI, _value
-from core.approval import ApprovalDecision, ApprovalResponse
+try:
+    from core.approval import ApprovalDecision, ApprovalResponse
+except ImportError:
+    from core.application import ApprovalDecision, ApprovalResponse
 from core.application_contracts import TaskRequest, Settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -40,12 +43,14 @@ ALLOWED_ORIGINS = {
 
 class AuraBackendServer:
     def __init__(self):
-        self.app_service = ApplicationService()
+        self.app_service = ApplicationService(conversational_responder=self._generate_conversational_reply)
         self.api = None
         self.websockets = set()
         self.auth_token = os.environ.get("AURA_AUTH_TOKEN") or secrets.token_hex(16)
         self.web_app = web.Application(middlewares=[self.cors_and_security_middleware])
         self.event_poller_task = None
+        self._event_queue = None
+        self._event_listener = None
         self.last_seen_sequences = {}
         self._task_texts = {}
         self.setup_routes()
@@ -333,21 +338,10 @@ class AuraBackendServer:
             status = self.app_service.submit_task(req)
             self._task_texts[status.task_id] = text
             res = _value(status)
-
-            # Bind typed task submission to Voice Service status presentation channel
             try:
-                voice_session_id = self.app_service.voice().present_task(status.task_id, text)
-                res['voice_session_id'] = voice_session_id
-            except Exception as e:
-                logger.debug(f"Voice presentation skipped for task {status.task_id}: {e}")
-                res['voice_session_id'] = None
-            asyncio.create_task(self.broadcast_event({
-                "id": f"ev-{secrets.token_hex(4)}",
-                "category": "task.state",
-                "state": "QUEUED",
-                "taskId": status.task_id,
-                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-            }))
+                res["voice_session_id"] = self.app_service.voice().present_task(status.task_id, text)
+            except Exception:
+                res["voice_session_id"] = None
             return {"ok": True, "result": res}
         except Exception as e:
             return {"ok": False, "error": {"code": "submit_failed", "message": str(e)}}
@@ -369,6 +363,15 @@ class AuraBackendServer:
         if not base.get("ok"):
             return base
         res = base.get("result", {})
+
+        # Fast-Path Conversational check:
+        if res.get("result_status") == "CONVERSATIONAL":
+            reply = self.app_service.task_output(task_id) or res.get("output_text") or "A.U.R.A. is online and ready."
+            res["state"] = "COMPLETED"
+            res["success"] = True
+            res["error_code"] = None
+            res["outcome"] = {"summary": reply, "details": []}
+            return {"ok": True, "result": res}
         
         # If task completed with NO_ACTION or CLARIFY/planning_failure (conversational query like "Can you hear me?"):
         is_conversational_fallback = (
@@ -454,75 +457,29 @@ class AuraBackendServer:
                 dead.add(ws)
         self.websockets -= dead
 
-    async def _event_monitor_loop(self):
-        """Continuously polls task events and streams changes to WebSocket clients."""
+    async def _event_dispatcher_loop(self):
+        """Dispatches pushed events from ApplicationService with sub-millisecond latency (push-based)."""
         while True:
             try:
-                await asyncio.sleep(0.3)
-                if not self.websockets or not self.app_service:
-                    continue
-
-                with self.app_service._cv:
-                    tasks_snapshot = list(self.app_service._tasks.items())
-
-                for task_id, task in tasks_snapshot:
-                    last_seq = self.last_seen_sequences.get(task_id, 0)
-                    if task.sequence > last_seq:
-                        try:
-                            batch = self.app_service.events(task_id, after_sequence=last_seq)
-                            for ev in batch.events:
-                                await self.broadcast_event({
-                                    "id": f"ev-{task_id}-{ev.sequence}",
-                                    "category": "task.state",
-                                    "state": ev.state,
-                                    "taskId": task_id,
-                                    "step": ev.step,
-                                    "tool": ev.tool,
-                                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                                })
-                            self.last_seen_sequences[task_id] = batch.cursor
-                        except Exception:
-                            pass
-
-                # Voice Service Session & Transcript Event Monitoring
-                try:
-                    voice_svc = getattr(self.app_service, '_voice', None)
-                    if voice_svc and not voice_svc.closed:
-                        with voice_svc.lock:
-                            sessions_snapshot = list(voice_svc.sessions.items())
-                        for sid, sess in sessions_snapshot:
-                            last_vseq = self.last_seen_sequences.get(f"voice-{sid}", 0)
-                            if sess.sequence > last_vseq:
-                                try:
-                                    v_events = voice_svc.events(sid, after_sequence=last_vseq)
-                                    for ev in v_events.get('events', ()):
-                                        await self.broadcast_event({
-                                            "id": f"ev-voice-{sid}-{ev.sequence}",
-                                            "category": "speech.state",
-                                            "type": "SPEECH_STATE",
-                                            "state": ev.state,
-                                            "sessionId": sid,
-                                            "taskId": sess.task_id,
-                                            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                                        })
-                                        if sess.raw or sess.visible:
-                                            await self.broadcast_event({
-                                                "id": f"ev-trans-{sid}-{ev.sequence}",
-                                                "category": "voice.transcript",
-                                                "type": "VOICE_TRANSCRIPT",
-                                                "text": sess.visible or sess.raw,
-                                                "sessionId": sid,
-                                                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                                            })
-                                    self.last_seen_sequences[f"voice-{sid}"] = v_events.get('cursor', sess.sequence)
-                                except Exception:
-                                    pass
-                except Exception:
-                    pass
+                ev = await self._event_queue.get()
+                cat = ev.kind.value if hasattr(ev.kind, "value") else str(ev.kind)
+                event_dict = {
+                    "id": f"ev-{ev.task_id}-{ev.sequence}",
+                    "category": cat,
+                    "state": ev.state,
+                    "taskId": ev.task_id,
+                    "step": getattr(ev, "step", None),
+                    "tool": getattr(ev, "tool", None),
+                    "agent": getattr(ev, "agent", None),
+                    "approvalId": getattr(ev, "approval_id", None),
+                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                }
+                await self.broadcast_event(event_dict)
+                self._event_queue.task_done()
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                logger.debug(f"Event monitor tick: {e}")
+                logger.debug(f"Event dispatcher tick error: {e}")
 
     async def start(self):
         logger.info("[*] Initializing A.U.R.A. Application Service...")
@@ -538,10 +495,21 @@ class AuraBackendServer:
         logger.info(f"[+] WebSocket Event Stream ready at ws://{HOST}:{PORT}/events")
         logger.info(f"[+] Air-gapped local loopback active. Token: {self.auth_token[:8]}...")
 
-        self.event_poller_task = asyncio.create_task(self._event_monitor_loop())
+        self._event_queue = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def _on_event(ev):
+            loop.call_soon_threadsafe(self._event_queue.put_nowait, ev)
+
+        self._event_listener = _on_event
+        self.app_service.add_event_listener(self._event_listener)
+        self.event_poller_task = asyncio.create_task(self._event_dispatcher_loop())
 
     async def stop(self):
         logger.info("[*] Shutting down A.U.R.A. Bridge Daemon...")
+        if self._event_listener and self.app_service:
+            self.app_service.remove_event_listener(self._event_listener)
+            self._event_listener = None
         if self.event_poller_task:
             self.event_poller_task.cancel()
         for ws in list(self.websockets):

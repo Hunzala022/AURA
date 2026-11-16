@@ -1,4 +1,213 @@
-"""Trusted host cooperative control; never accepted from model/API payloads."""
+"""Trusted host cooperative control & DAG execution engine.
+
+Provides cooperative cancellation tokens, dependency-aware Directed Acyclic Graph (DAG)
+task decomposition, conflict-free parallel agent dispatch, and micro-DAG execution.
+"""
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+import concurrent.futures
+import threading
+import time
+
 
 class ExecutionCancelled(Exception):
+    """Raised when cooperative cancellation token is triggered."""
     pass
+
+
+class NodeStatus(str, Enum):
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    SKIPPED = "SKIPPED"
+
+
+@dataclass
+class DAGNode:
+    step_id: int
+    tool: str
+    agent: str
+    parameters: Dict[str, Any]
+    dependencies: Set[int] = field(default_factory=set)
+    dependents: Set[int] = field(default_factory=set)
+    status: NodeStatus = NodeStatus.PENDING
+    result: Any = None
+    error: Optional[str] = None
+    risk_level: Optional[str] = None
+    reasoning: Optional[str] = None
+
+
+class TaskDAG:
+    """Directed Acyclic Graph of execution steps with topological waves and agent concurrency."""
+    def __init__(self):
+        self.nodes: Dict[int, DAGNode] = {}
+
+    def add_node(self, step_id: int, tool: str, agent: str, parameters: Dict[str, Any],
+                 reasoning: Optional[str] = None, risk_level: Optional[str] = None) -> DAGNode:
+        dependencies = set()
+        for v in parameters.values():
+            if isinstance(v, dict) and "from_step" in v:
+                dependencies.add(v["from_step"])
+        
+        node = DAGNode(
+            step_id=step_id,
+            tool=tool,
+            agent=agent,
+            parameters=dict(parameters),
+            dependencies=dependencies,
+            reasoning=reasoning,
+            risk_level=risk_level
+        )
+        self.nodes[step_id] = node
+        return node
+
+    def build(self) -> None:
+        """Validate dependencies and build reverse adjacency (dependents)."""
+        for step_id, node in self.nodes.items():
+            for dep in node.dependencies:
+                if dep not in self.nodes:
+                    raise ValueError(f"Step {step_id} references non-existent step {dep}")
+                if dep >= step_id:
+                    raise ValueError(f"Cycle or forward reference detected: {step_id} -> {dep}")
+                self.nodes[dep].dependents.add(step_id)
+
+    def compute_waves(self) -> List[List[int]]:
+        """Computes topological execution waves where each wave contains independent steps."""
+        in_degrees = {k: len(v.dependencies) for k, v in self.nodes.items()}
+        waves = []
+        visited = set()
+
+        while len(visited) < len(self.nodes):
+            current_wave = [
+                step_id for step_id, deg in in_degrees.items()
+                if deg == 0 and step_id not in visited
+            ]
+            if not current_wave:
+                raise ValueError("Cyclic dependency detected in task plan")
+            waves.append(sorted(current_wave))
+            for step_id in current_wave:
+                visited.add(step_id)
+                for dependent in self.nodes[step_id].dependents:
+                    in_degrees[dependent] -= 1
+
+        return waves
+
+    def is_step_ready(self, step_id: int) -> bool:
+        node = self.nodes[step_id]
+        return all(self.nodes[dep].status == NodeStatus.COMPLETED for dep in node.dependencies)
+
+    def resolve_parameters(self, step_id: int, outputs: Dict[int, Any]) -> Dict[str, Any]:
+        """Substitutes bindings {'from_step': N} with resolved outputs from prior steps."""
+        resolved = {}
+        for k, v in self.nodes[step_id].parameters.items():
+            if isinstance(v, dict) and "from_step" in v:
+                dep_id = v["from_step"]
+                if dep_id not in outputs:
+                    raise ValueError(f"Missing output for dependency step {dep_id}")
+                resolved[k] = outputs[dep_id]
+            else:
+                resolved[k] = v
+        return resolved
+
+
+def build_plan_dag(steps: List[Any]) -> TaskDAG:
+    """Builds and validates a TaskDAG from a list of plan steps (dicts or objects)."""
+    dag = TaskDAG()
+    for s in steps:
+        if isinstance(s, dict):
+            step_id = s["step"]
+            tool = s["tool"]
+            agent = s.get("agent") or "default"
+            params = s.get("parameters", {})
+            reasoning = s.get("reasoning")
+            risk = s.get("risk")
+        else:
+            step_id = getattr(s, "step")
+            tool = getattr(s, "tool")
+            agent = getattr(s, "agent", "default")
+            params = getattr(s, "parameters", {})
+            reasoning = getattr(s, "reasoning", None)
+            risk = getattr(s, "risk", None)
+        dag.add_node(step_id, tool, agent, params, reasoning=reasoning, risk_level=risk)
+    dag.build()
+    return dag
+
+
+class MicroDAGExecutor:
+    """Executes a TaskDAG concurrently across orthogonal agents while respecting boundaries."""
+    def __init__(self, dag: TaskDAG, step_runner: Callable[[DAGNode, Dict[str, Any]], Tuple[bool, Any]],
+                 max_concurrency: int = 4, cancel_check: Optional[Callable[[], bool]] = None):
+        self.dag = dag
+        self.step_runner = step_runner
+        self.max_concurrency = max(1, max_concurrency)
+        self.cancel_check = cancel_check
+        self.outputs: Dict[int, Any] = {}
+        self._agent_locks: Dict[str, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
+
+    def _get_agent_lock(self, agent: str) -> threading.Lock:
+        with self._locks_guard:
+            return self._agent_locks.setdefault(agent, threading.Lock())
+
+    def execute(self) -> Dict[str, Any]:
+        """Runs the DAG wave by wave. Independent steps in the same wave run in parallel.
+        Steps sharing the same agent acquire that agent's lock to avoid conflicting calls.
+        """
+        self.dag.build()
+        waves = self.dag.compute_waves()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self.max_concurrency) as pool:
+            for wave_idx, wave_steps in enumerate(waves):
+                if self.cancel_check and self.cancel_check():
+                    raise ExecutionCancelled("Execution cancelled during DAG dispatch")
+
+                if len(wave_steps) == 1:
+                    step_id = wave_steps[0]
+                    node = self.dag.nodes[step_id]
+                    resolved_params = self.dag.resolve_parameters(step_id, self.outputs)
+                    node.status = NodeStatus.RUNNING
+                    agent_lock = self._get_agent_lock(node.agent)
+                    with agent_lock:
+                        success, out = self.step_runner(node, resolved_params)
+                    if not success:
+                        node.status = NodeStatus.FAILED
+                        node.error = str(out)
+                        return {"success": False, "failed_step": step_id, "error": str(out), "outputs": self.outputs}
+                    node.status = NodeStatus.COMPLETED
+                    node.result = out
+                    self.outputs[step_id] = out
+                else:
+                    futures = {}
+                    for step_id in wave_steps:
+                        node = self.dag.nodes[step_id]
+                        resolved_params = self.dag.resolve_parameters(step_id, self.outputs)
+                        node.status = NodeStatus.RUNNING
+
+                        def _run_node(n=node, params=resolved_params):
+                            if self.cancel_check and self.cancel_check():
+                                raise ExecutionCancelled()
+                            agent_lock = self._get_agent_lock(n.agent)
+                            with agent_lock:
+                                return n, self.step_runner(n, params)
+
+                        fut = pool.submit(_run_node)
+                        futures[fut] = step_id
+
+                    for fut in concurrent.futures.as_completed(futures):
+                        try:
+                            n, (success, out) = fut.result()
+                            if not success:
+                                n.status = NodeStatus.FAILED
+                                n.error = str(out)
+                                return {"success": False, "failed_step": n.step_id, "error": str(out), "outputs": self.outputs}
+                            n.status = NodeStatus.COMPLETED
+                            n.result = out
+                            self.outputs[n.step_id] = out
+                        except Exception as e:
+                            step_id = futures[fut]
+                            self.dag.nodes[step_id].status = NodeStatus.FAILED
+                            return {"success": False, "failed_step": step_id, "error": str(e), "outputs": self.outputs}
+
+        return {"success": True, "outputs": self.outputs}
