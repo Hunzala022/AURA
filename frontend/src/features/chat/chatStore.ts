@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import { ChatMessage } from '@/types/chat';
 import { AuraBackendAdapter } from '@/types/adapter';
-import { speakAuraResponse, stopAuraSpeech } from '@/utils/speech';
 
 interface ChatState {
   messages: ChatMessage[];
@@ -23,45 +22,6 @@ interface ChatState {
   retryTask: (messageId: string, backend: AuraBackendAdapter) => Promise<void>;
   stopActiveTask: (backend: AuraBackendAdapter) => Promise<void>;
   clearHistory: () => void;
-}
-
-// Detect language between Roman Urdu and English
-export function detectLanguage(text: string): 'roman_urdu' | 'en' {
-  const romanUrduIndicators = [
-    'kro',
-    'karo',
-    'hai',
-    'hain',
-    'may',
-    'main',
-    'mein',
-    'krdo',
-    'kardo',
-    'bilkul',
-    'baje',
-    'kahan',
-    'hoga',
-    'raha',
-    'rahi',
-    'ab',
-    'ye',
-    'yeh',
-    'aur',
-    'ko',
-    'ka',
-    'ki',
-    'ke',
-    'bolo',
-    'bhejo',
-    'mil',
-    'gai',
-    'gaya',
-    'kholo',
-  ];
-
-  const words = text.toLowerCase().split(/\s+/);
-  const matches = words.filter((w) => romanUrduIndicators.includes(w));
-  return matches.length > 0 ? 'roman_urdu' : 'en';
 }
 
 const INITIAL_MESSAGES: ChatMessage[] = [
@@ -130,7 +90,7 @@ const INITIAL_MESSAGES: ChatMessage[] = [
 ];
 
 export const useChatStore = create<ChatState>((set, get) => ({
-  messages: [],
+  messages: INITIAL_MESSAGES,
   isGenerating: false,
   activeTaskId: null,
 
@@ -153,8 +113,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   sendUserMessage: async (text, backend, attachedPaths) => {
-    const lang = detectLanguage(text);
-
     // 1. Add user message
     const userMsgId = `msg-u-${Date.now()}`;
     const userMsg: ChatMessage = {
@@ -162,7 +120,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
       sender: 'user',
       text,
       timestamp: new Date().toISOString(),
-      languageDetected: lang,
       attachedPaths,
     };
 
@@ -173,17 +130,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
     // 2. Add placeholder A.U.R.A. response
     const auraMsgId = `msg-a-${Date.now()}`;
-    const initialAuraText =
-      lang === 'roman_urdu'
-        ? 'Theek hai, may is instruction ka jaiza le raha hun aur plan tayyar kr raha hun...'
-        : 'Analyzing your instruction and formulating execution plan...';
+    const initialAuraText = 'Analyzing instruction and formulating deterministic execution plan...';
 
     const auraMsg: ChatMessage = {
       id: auraMsgId,
       sender: 'aura',
       text: initialAuraText,
       timestamp: new Date().toISOString(),
-      languageDetected: lang,
       specialistRole: 'supervisor',
       executionProgress: {
         status: 'planning',
@@ -202,13 +155,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
       // Immediate resolution for fast conversational dialogue
       if (task.state === 'COMPLETED') {
-        set({ isGenerating: false, activeTaskId: null });
         const outcomeSummary =
           task.outcome?.summary ||
           (task.steps && task.steps[0] ? task.steps[0].description : '') ||
-          (lang === 'roman_urdu' ? 'Ji, main aapko sun sakta hoon.' : 'Yes, I can hear you clearly.');
+          'Operation completed.';
 
-        speakAuraResponse(outcomeSummary);
+        set({ isGenerating: false, activeTaskId: null });
         get().updateMessage(auraMsgId, {
           linkedTaskId: task.id,
           specialistRole: task.activeRole || 'supervisor',
@@ -235,10 +187,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       get().updateMessage(auraMsgId, {
         linkedTaskId: task.id,
         specialistRole: task.activeRole,
-        text:
-          lang === 'roman_urdu'
-            ? `May ne task schedule krdiya hai (${task.activeRole.toUpperCase()}). Execution shuru ho chuki hai.`
-            : `Task scheduled with ${task.activeRole.toUpperCase()}. Execution in progress.`,
+        text: `Task scheduled with ${task.activeRole.toUpperCase()}. Execution in progress.`,
         executionProgress: {
           status: 'running',
           specialistRole: task.activeRole,
@@ -263,10 +212,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             if (matchingAppr) {
               get().updateMessage(auraMsgId, {
                 approvalRequest: matchingAppr,
-                text:
-                  lang === 'roman_urdu'
-                    ? 'Ye action high-risk security policy ke tehat aata hai. Baraye meherbani parameters check krke approve ya deny karein.'
-                    : 'This action falls under high-risk security policy. Please review the parameters below and decide.',
+                text: 'This action falls under high-risk security policy. Please review the parameters below and decide.',
                 executionProgress: {
                   status: 'waiting_approval',
                   specialistRole: task.activeRole,
@@ -276,11 +222,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
             }
           } else if (updated.state === 'COMPLETED') {
             clearInterval(interval);
-            set({ isGenerating: false, activeTaskId: null });
             const outcomeSummary = updated.outcome?.summary || '';
-            const completionText = outcomeSummary || (lang === 'roman_urdu' ? 'Kaam verified ho gaya.' : 'Task completed.');
+            const completionText = outcomeSummary || 'Task completed.';
 
-            speakAuraResponse(completionText);
+            set({ isGenerating: false, activeTaskId: null });
             get().updateMessage(auraMsgId, {
               text: completionText,
               executionProgress: {
@@ -296,12 +241,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
             });
           } else if (updated.state === 'FAILED' || updated.state === 'DENIED') {
             clearInterval(interval);
+            const failureText = `Execution stopped: ${updated.error?.message || 'Tool execution rejected or failed.'}`;
             set({ isGenerating: false, activeTaskId: null });
-            const failureText =
-              lang === 'roman_urdu'
-                ? `Execution fail ho gayi: ${updated.error?.message || 'Tool error reported.'}`
-                : `Execution stopped: ${updated.error?.message || 'Tool execution rejected or failed.'}`;
-            speakAuraResponse(failureText);
             get().updateMessage(auraMsgId, {
               text: failureText,
               errorDetails: updated.error
@@ -371,7 +312,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   stopActiveTask: async (backend) => {
-    stopAuraSpeech();
+    try {
+      await backend.stop_voice?.();
+    } catch {}
     const activeId = get().activeTaskId;
     if (activeId) {
       await backend.cancel_task(activeId);

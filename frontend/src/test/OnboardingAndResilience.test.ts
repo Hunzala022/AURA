@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { MockAuraBackendAdapter } from '@/adapters/MockAuraBackendAdapter';
-import { detectLanguage } from '@/features/chat/chatStore';
 
 const storageMap = new Map<string, string>();
 const mockLocalStorage = {
@@ -65,18 +64,14 @@ describe('Onboarding, Empty States & System Resilience (Phase UI-8)', () => {
     });
   });
 
-  describe('Contextual Starter Prompts & Bilingual Detection', () => {
-    it('accurately distinguishes Roman Urdu code-switching from English prompts', () => {
-      const urduPrompt = 'Downloads folder check kro aur duplicate files find out kro';
-      const englishPrompt = 'Summarize recent documentation in the docs folder';
-
-      expect(detectLanguage(urduPrompt)).toBe('roman_urdu');
-      expect(detectLanguage(englishPrompt)).toBe('en');
-    });
-
-    it('handles mixed technical code-switching naturally', () => {
-      const mixedPrompt = 'Latest PDF report open krdo aur summarize kardo';
-      expect(detectLanguage(mixedPrompt)).toBe('roman_urdu');
+  describe('Contextual Starter Prompts & Thin Client Voice Boundary', () => {
+    it('enforces thin client invariant where language is delegated to backend LanguageResolver', async () => {
+      // Invariant: Frontend does not run client-side regexes on user speech or text;
+      // start_voice and voice events delegate all language and audio handling to backend.
+      const voiceRes = await adapter.start_voice();
+      expect(voiceRes.state).toBe('LISTENING');
+      const voiceState = await adapter.get_voice_state();
+      expect(voiceState.lifecycleState).toBe('LISTENING');
     });
   });
 

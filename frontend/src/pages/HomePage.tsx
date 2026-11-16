@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useBackend } from '@/adapters/backendContext';
 import { useQuery } from '@tanstack/react-query';
 import { AuraLivingCore } from '@/visualizations/AuraLivingCore';
@@ -22,139 +22,80 @@ import {
   Activity,
 } from 'lucide-react';
 import { clsx } from 'clsx';
-import { isAuraSpeaking } from '@/utils/speech';
 
 export const HomePage: React.FC = () => {
   const backend = useBackend();
   const { setCurrentRoute, setActiveApprovalModalId, addToast } = useUiStore();
   const sendUserMessage = useChatStore((s) => s.sendUserMessage);
-  const isGenerating = useChatStore((s) => s.isGenerating);
   const [instruction, setInstruction] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showAdvancedDiagnostics, setShowAdvancedDiagnostics] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
   const [isRecording, setIsRecording] = useState(false);
-  const isRecordingRef = useRef(false);
-  const recognitionRef = useRef<any>(null);
-  const silenceTimerRef = useRef<any>(null);
-  const accumulatedTextRef = useRef<string>('');
+  const [voiceSessionId, setVoiceSessionId] = useState<string | null>(null);
 
+  // Synchronize with backend Voice Engine events (Thin Client Presenter)
   useEffect(() => {
-    return () => {
-      isRecordingRef.current = false;
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {}
-      }
-      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-    };
-  }, []);
-
-  const handleToggleVoice = async () => {
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
-    if (!isRecording) {
-      isRecordingRef.current = true;
-      setIsRecording(true);
-      await backend.set_voice_state({ lifecycleState: 'LISTENING', isMuted: false });
-
-      if (SpeechRecognition) {
-        try {
-          const rec = new SpeechRecognition();
-          rec.continuous = true;
-          rec.interimResults = true;
-          rec.lang = 'en-IN';
-
-          rec.onresult = (event: any) => {
-            // Strict Half-Duplex Suppression: If AURA is speaking or generating, ignore speaker audio to prevent echo loop
-            if (isAuraSpeaking() || isGenerating) {
-              accumulatedTextRef.current = '';
-              if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-              return;
-            }
-
-            let fullTranscript = '';
-            for (let i = 0; i < event.results.length; i++) {
-              fullTranscript += event.results[i][0].transcript + ' ';
-            }
-            const trimmed = fullTranscript.trim();
-            if (trimmed) {
-              setInstruction(trimmed);
-              accumulatedTextRef.current = trimmed;
-
-              // Human-level turn-taking pause: 2000ms allows natural mid-sentence breathing pauses
-              if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-              silenceTimerRef.current = setTimeout(async () => {
-                const textToSubmit = accumulatedTextRef.current.trim();
-                if (textToSubmit && !isGenerating && !isAuraSpeaking()) {
-                  setInstruction('');
-                  accumulatedTextRef.current = '';
-                  await sendUserMessage(textToSubmit, backend);
-                  tasksQuery.refetch();
-                  approvalsQuery.refetch();
-                }
-              }, 2000);
-            }
-          };
-
-          rec.onerror = (err: any) => {
-            console.warn('[Home Voice Recognition Error]', err);
-            setIsRecording(false);
-            isRecordingRef.current = false;
-          };
-
-          rec.onend = () => {
-            if (isRecordingRef.current && recognitionRef.current) {
-              try {
-                recognitionRef.current.start();
-              } catch {
-                setTimeout(() => {
-                  if (isRecordingRef.current && recognitionRef.current) {
-                    try {
-                      recognitionRef.current.start();
-                    } catch {}
-                  }
-                }, 300);
-              }
-            } else {
-              setIsRecording(false);
-              isRecordingRef.current = false;
-            }
-          };
-
-          rec.start();
-          recognitionRef.current = rec;
-          addToast({
-            type: 'info',
-            title: 'Microphone Active',
-            message: 'A.U.R.A. is listening on Home! Speak your request in English or Roman Urdu.',
-          });
-        } catch (e: any) {
-          console.error('Home speech recognition start failed:', e);
+    const unsubscribe = backend.subscribe_events((event: any) => {
+      // 1. Backend SPEECH_STATE events
+      if (
+        event.category === 'voice.state' ||
+        event.category === 'speech.state' ||
+        event.type === 'SPEECH_STATE'
+      ) {
+        const state = event.state || event.speechState || event.payload?.state;
+        if (state === 'LISTENING' || state === 'STARTING') {
+          setIsRecording(true);
+        } else if (state === 'IDLE' || state === 'MIC_OFF') {
           setIsRecording(false);
-          isRecordingRef.current = false;
         }
-      } else {
+      }
+
+      // 2. Server-side finalized transcript events
+      if (
+        event.category === 'voice.transcript' ||
+        event.type === 'VOICE_TRANSCRIPT' ||
+        event.type === 'SPEECH_TRANSCRIPT'
+      ) {
+        const text = event.text || event.payload?.text || event.payload?.transcript;
+        if (text) {
+          setInstruction(text);
+        }
+      }
+    });
+
+    return () => unsubscribe();
+  }, [backend]);
+
+  // Pure signal microphone control: Delegates 100% of audio I/O to backend Voice Engine
+  const handleToggleVoice = async () => {
+    if (!isRecording) {
+      setIsRecording(true);
+      try {
+        const res = await backend.start_voice();
+        if (res?.session_id) {
+          setVoiceSessionId(res.session_id);
+        }
+        addToast({
+          type: 'info',
+          title: 'Voice Session Active',
+          message: 'Backend Voice Engine is active. Speak into your microphone.',
+        });
+      } catch (_err) {
+        setIsRecording(false);
         addToast({
           type: 'warning',
-          title: 'Speech Recognition Unavailable',
-          message: 'Web Speech API is not supported in this browser.',
+          title: 'Voice Engine Offline',
+          message: 'Could not activate local backend voice pipeline.',
         });
       }
     } else {
-      isRecordingRef.current = false;
       setIsRecording(false);
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {}
-        recognitionRef.current = null;
-      }
-      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-      await backend.set_voice_state({ lifecycleState: 'MIC_OFF', isMuted: true });
+      try {
+        await backend.stop_voice(voiceSessionId || undefined);
+        setVoiceSessionId(null);
+      } catch {}
     }
   };
 

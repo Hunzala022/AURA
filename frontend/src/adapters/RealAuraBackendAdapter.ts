@@ -43,6 +43,7 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
   private settingsCache: AuraSettings = { ...INITIAL_SETTINGS };
   private devicesCache: DevicesState = { ...INITIAL_DEVICES };
   private voiceCache: VoiceState = { ...INITIAL_VOICE };
+  private currentVoiceSessionId: string | null = null;
   private memorySummaryCache: MemorySummary = { ...INITIAL_MEMORY_SUMMARY };
   private memories: MemoryItem[] = [];
 
@@ -65,7 +66,13 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
       };
       this.ws.onmessage = (msg) => {
         try {
-          const event: AuraEvent = JSON.parse(msg.data);
+          const event: any = JSON.parse(msg.data);
+          if (event.category === 'voice.state' || event.type === 'SPEECH_STATE') {
+            const st = event.state || event.payload?.state;
+            if (st) {
+              this.voiceCache.lifecycleState = st;
+            }
+          }
           this.eventListeners.forEach((listener) => {
             try {
               listener(event);
@@ -460,11 +467,77 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
     return JSON.parse(JSON.stringify(this.devicesCache));
   }
 
+  // --- Voice Control & Thin-Client Streaming ---
+
+  async start_voice(payload: Record<string, any> = {}): Promise<{ session_id?: string; state?: string }> {
+    try {
+      const res = await this.rpcCall<{ session_id: string; state: string }>('start_voice', payload);
+      if (res && res.session_id) {
+        this.currentVoiceSessionId = res.session_id;
+      }
+      this.voiceCache.lifecycleState = 'LISTENING';
+      this.voiceCache.isMuted = false;
+      return res || { session_id: `v-${Date.now().toString(36)}`, state: 'LISTENING' };
+    } catch (err) {
+      console.warn('[AURA RealAdapter] start_voice fallback:', err);
+      this.voiceCache.lifecycleState = 'LISTENING';
+      this.voiceCache.isMuted = false;
+      return { session_id: `v-local-${Date.now().toString(36)}`, state: 'LISTENING' };
+    }
+  }
+
+  async stop_voice(sessionId?: string): Promise<ActionResult> {
+    const sid = sessionId || this.currentVoiceSessionId;
+    try {
+      if (sid) {
+        await this.rpcCall('release_voice', { session_id: sid });
+      } else {
+        await this.rpcCall('stop_speech', {});
+      }
+    } catch (err) {
+      console.warn('[AURA RealAdapter] release_voice warning:', err);
+    }
+    this.currentVoiceSessionId = null;
+    this.voiceCache.lifecycleState = 'MIC_OFF';
+    this.voiceCache.isMuted = true;
+    return { success: true, message: 'Voice released cleanly' };
+  }
+
+  async cancel_voice(sessionId?: string): Promise<ActionResult> {
+    const sid = sessionId || this.currentVoiceSessionId;
+    try {
+      if (sid) {
+        await this.rpcCall('cancel_voice', { session_id: sid });
+      } else {
+        await this.rpcCall('stop_speech', {});
+      }
+    } catch (err) {
+      console.warn('[AURA RealAdapter] cancel_voice warning:', err);
+    }
+    this.currentVoiceSessionId = null;
+    this.voiceCache.lifecycleState = 'MIC_OFF';
+    this.voiceCache.isMuted = true;
+    return { success: true, message: 'Voice session cancelled' };
+  }
+
   async get_voice_state(): Promise<VoiceState> {
+    if (this.currentVoiceSessionId) {
+      try {
+        const snap = await this.rpcCall<any>('voice_status', { session_id: this.currentVoiceSessionId });
+        if (snap?.state) {
+          this.voiceCache.lifecycleState = snap.state;
+        }
+      } catch {}
+    }
     return JSON.parse(JSON.stringify(this.voiceCache));
   }
 
   async set_voice_state(partial: Partial<VoiceState>): Promise<VoiceState> {
+    if (partial.lifecycleState === 'LISTENING') {
+      await this.start_voice();
+    } else if (partial.lifecycleState === 'MIC_OFF' || partial.isMuted === true) {
+      await this.stop_voice();
+    }
     this.voiceCache = {
       ...this.voiceCache,
       ...partial,

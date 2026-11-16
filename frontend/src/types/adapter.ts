@@ -76,6 +76,11 @@ export interface AuraBackendAdapter {
   /** Update voice state (e.g. toggle mute, change language) */
   set_voice_state(partial: Partial<VoiceState>): Promise<VoiceState>;
 
+  /** Pure signal voice controls for Thin Client Voice Contract */
+  start_voice(payload?: Record<string, any>): Promise<{ session_id?: string; state?: string }>;
+  stop_voice(sessionId?: string): Promise<ActionResult>;
+  cancel_voice(sessionId?: string): Promise<ActionResult>;
+
   /** Memory storage overview */
   get_memory_summary(): Promise<MemorySummary>;
 
