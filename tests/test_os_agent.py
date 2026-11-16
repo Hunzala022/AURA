@@ -4,6 +4,7 @@ import pytest
 import pathlib
 from agents.os_agent import (
     TOOL_REGISTRY,
+    OSAgent,
     write_file,
     read_file,
     read_line,
@@ -244,4 +245,63 @@ def test_live_notepad_ui_interaction():
         assert "PASSED" in msg_ver
     finally:
         subprocess.run(["taskkill", "/F", "/IM", "notepad.exe"], capture_output=True)
+
+
+def test_os_agent_protocol_conformance(tmp_path):
+    """
+    Formally verify that OSAgent conforms to IOSToolProvider Protocol (PEP 544),
+    accepts explicit keyword arguments, and returns structured dictionaries.
+    """
+    try:
+        from contracts.interfaces import IOSToolProvider
+    except (ModuleNotFoundError, ImportError):
+        import sys
+        _root = str(pathlib.Path(__file__).resolve().parent.parent)
+        if _root not in sys.path:
+            sys.path.insert(0, _root)
+        from contracts.interfaces import IOSToolProvider
+
+    agent = OSAgent()
+    assert isinstance(agent, IOSToolProvider), "OSAgent must satisfy IOSToolProvider Protocol runtime check"
+
+    # Test explicit keyword arguments and dict returns
+    fpath = str(tmp_path / "protocol_test.txt")
+    write_res = agent.write_file(path=fpath, content="Contract Verification Line 1\nLine 2")
+    assert isinstance(write_res, dict)
+    assert write_res["success"] is True
+    assert "successfully wrote" in write_res["message"].lower()
+
+    # file_size
+    size_res = agent.file_size(path=fpath)
+    assert isinstance(size_res, dict)
+    assert size_res["success"] is True
+    assert size_res["size"] > 0
+
+    # read_line
+    line_res = agent.read_line(path=fpath, number=1)
+    assert isinstance(line_res, dict)
+    assert line_res["success"] is True
+    assert line_res["line"] == "Contract Verification Line 1"
+
+    # verify_file
+    ver_res = agent.verify_file(path=fpath, expected_content="Contract Verification Line 1\nLine 2")
+    assert isinstance(ver_res, dict)
+    assert ver_res["success"] is True
+    assert ver_res["verified"] is True
+
+    # copy_file
+    copy_path = str(tmp_path / "protocol_copy.txt")
+    copy_res = agent.copy_file(source=fpath, destination=copy_path)
+    assert isinstance(copy_res, dict)
+    assert copy_res["success"] is True
+    assert os.path.exists(copy_path)
+
+    # move_file
+    move_path = str(tmp_path / "protocol_moved.txt")
+    move_res = agent.move_file(source=copy_path, destination=move_path)
+    assert isinstance(move_res, dict)
+    assert move_res["success"] is True
+    assert os.path.exists(move_path)
+    assert not os.path.exists(copy_path)
+
 

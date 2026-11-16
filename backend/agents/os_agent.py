@@ -1,4 +1,4 @@
-# Specialist Version: 1.1.0 - Production-Grade Verified Worktree
+# Specialist Version: 1.1.1 - Protocol-Conforming Production Worktree
 import os
 import sys
 import stat
@@ -8,6 +8,33 @@ import tempfile
 import pathlib
 import subprocess
 from typing import Dict, Any, Tuple, Optional, List
+
+# ---------------------------------------------------------------------------
+# Contract Protocol Import
+# ---------------------------------------------------------------------------
+
+try:
+    from contracts.interfaces import IOSToolProvider
+except (ModuleNotFoundError, ImportError):
+    try:
+        _ws_root = str(pathlib.Path(__file__).resolve().parent.parent.parent)
+        if _ws_root not in sys.path:
+            sys.path.insert(0, _ws_root)
+        from contracts.interfaces import IOSToolProvider
+    except (ModuleNotFoundError, ImportError):
+        from typing import Protocol, runtime_checkable
+        @runtime_checkable
+        class IOSToolProvider(Protocol):
+            def write_file(self, path: str, content: str) -> Dict[str, Any]: ...
+            def copy_file(self, source: str, destination: str) -> Dict[str, Any]: ...
+            def move_file(self, source: str, destination: str) -> Dict[str, Any]: ...
+            def file_size(self, path: str) -> Dict[str, Any]: ...
+            def read_line(self, path: str, number: int) -> Dict[str, Any]: ...
+            def verify_file(self, path: str, expected_content: Optional[str] = None) -> Dict[str, Any]: ...
+            def open_application(self, app_name: str, window_title: str) -> Dict[str, Any]: ...
+            def type_in_window(self, window_title: str, text: str) -> Dict[str, Any]: ...
+            def click_ui_element(self, window_title: str, element_name: str, expected_element: str) -> Dict[str, Any]: ...
+
 
 # ---------------------------------------------------------------------------
 # Security & Path Validation Helpers
@@ -500,12 +527,26 @@ def _find_window(window_title: str, timeout: float = 3.0):
     return None
 
 
+def _safe_win_name(win, fallback="Window") -> str:
+    """Safely retrieve window name without raising COM RPC exceptions."""
+    try:
+        return win.Name or fallback
+    except Exception:
+        return fallback
+
+
 def _activate_window(win, auto) -> None:
     """Safely restore and bring window to foreground."""
     try:
         if hasattr(auto, "SW"):
             win.ShowWindow(auto.SW.Restore)
+    except Exception:
+        pass
+    try:
         win.SetActive()
+    except Exception:
+        pass
+    try:
         win.SetFocus()
     except Exception:
         pass
@@ -563,7 +604,8 @@ def open_application(parameters: Dict[str, Any]) -> Tuple[bool, str]:
         if window_title:
             win = _find_window(window_title, timeout=4.0)
             if win:
-                return True, f"Successfully launched {app_name} and verified window '{win.Name}'."
+                win_name = _safe_win_name(win, window_title)
+                return True, f"Successfully launched {app_name} and verified window '{win_name}'."
             else:
                 return True, f"Successfully launched {app_name} (Window matching '{window_title}' still initializing)."
 
@@ -653,7 +695,7 @@ def read_ui_tree(parameters: Dict[str, Any]) -> Tuple[bool, str]:
                 auto_id = f" (Id: {child.AutomationId})" if child.AutomationId else ""
                 tree_info.append(f"{indent}[{child.ControlTypeName}] {name_repr}{auto_id}")
 
-        result = f"UI Tree for '{win.Name}':\n" + "\n".join(tree_info) if tree_info else "No children found."
+        result = f"UI Tree for '{_safe_win_name(win, window_title)}':\n" + "\n".join(tree_info) if tree_info else "No children found."
         return True, result
     except Exception as e:
         return False, f"Failed to read UI tree for '{window_title}': {e}"
@@ -719,13 +761,18 @@ def verify_window(parameters: Dict[str, Any]) -> Tuple[bool, str]:
         if not win:
             return False, f"Verification FAILED: Window '{window_title}' not found."
 
+        win_name = _safe_win_name(win, window_title)
         if expected_text:
             actual_text = ""
-            target = win.DocumentControl()
-            if not target.Exists(0.5, 0.1):
-                target = win.EditControl()
+            target = None
+            try:
+                target = win.DocumentControl()
+                if not target.Exists(0.5, 0.1):
+                    target = win.EditControl()
+            except Exception:
+                pass
 
-            if target.Exists(0.5, 0.1):
+            if target and target.Exists(0.5, 0.1):
                 try:
                     actual_text = target.GetValuePattern().Value or ""
                 except Exception:
@@ -735,13 +782,90 @@ def verify_window(parameters: Dict[str, Any]) -> Tuple[bool, str]:
                         actual_text = ""
 
             if expected_text in actual_text:
-                return True, f"Verification PASSED: '{win.Name}' contains '{expected_text}'"
+                return True, f"Verification PASSED: '{win_name}' contains '{expected_text}'"
             else:
-                return False, f"Verification FAILED: '{win.Name}' does NOT contain '{expected_text}'. Found: '{actual_text[:100]}'"
+                return False, f"Verification FAILED: '{win_name}' does NOT contain '{expected_text}'. Found: '{actual_text[:100]}'"
 
-        return True, f"Verification PASSED: Window '{win.Name}' exists and is ready."
+        return True, f"Verification PASSED: Window '{win_name}' exists and is ready."
     except Exception as e:
         return False, f"Verification FAILED: Window '{window_title}' error: {e}"
+
+
+# ---------------------------------------------------------------------------
+# Standard Provider Class implementing IOSToolProvider Protocol
+# ---------------------------------------------------------------------------
+
+class OSAgent(IOSToolProvider):
+    """
+    Standard Object-Oriented Specialist Provider implementing IOSToolProvider.
+    Conforms to structural subtyping Protocol (PEP 544) for A.U.R.A. 1.0 architecture.
+    Accepts explicit keyword arguments and returns standardized Dict[str, Any].
+    """
+
+    def write_file(self, path: str, content: str) -> Dict[str, Any]:
+        ok, msg = write_file({"path": path, "content": content})
+        return {"success": ok, "message": msg, "path": path}
+
+    def copy_file(self, source: str, destination: str) -> Dict[str, Any]:
+        ok, msg = copy_file({"source": source, "destination": destination})
+        return {"success": ok, "message": msg, "source": source, "destination": destination}
+
+    def move_file(self, source: str, destination: str) -> Dict[str, Any]:
+        ok, msg = move_file({"source": source, "destination": destination})
+        return {"success": ok, "message": msg, "source": source, "destination": destination}
+
+    def file_size(self, path: str) -> Dict[str, Any]:
+        ok, msg = file_size({"path": path})
+        return {"success": ok, "message": msg, "size": int(msg) if ok and msg.isdigit() else msg}
+
+    def read_line(self, path: str, number: int) -> Dict[str, Any]:
+        ok, line = read_line({"path": path, "number": number})
+        return {"success": ok, "line": line if ok else "", "message": line if not ok else ""}
+
+    def verify_file(self, path: str, expected_content: Optional[str] = None) -> Dict[str, Any]:
+        ok, msg = verify_file({"path": path, "expected_content": expected_content})
+        return {"success": ok, "message": msg, "verified": ok}
+
+    def open_application(self, app_name: str, window_title: str) -> Dict[str, Any]:
+        ok, msg = open_application({"app_name": app_name, "window_title": window_title})
+        return {"success": ok, "message": msg, "app_name": app_name, "window_title": window_title}
+
+    def type_in_window(self, window_title: str, text: str) -> Dict[str, Any]:
+        ok, msg = type_in_window({"window_title": window_title, "text": text})
+        return {"success": ok, "message": msg}
+
+    def click_ui_element(self, window_title: str, element_name: str, expected_element: str) -> Dict[str, Any]:
+        ok, msg = click_ui_element({
+            "window_title": window_title,
+            "element_name": element_name,
+            "expected_element": expected_element
+        })
+        return {"success": ok, "message": msg}
+
+    # Extended operations for complete OS agent interface
+    def list_directory(self, path: str) -> Dict[str, Any]:
+        ok, msg = list_directory({"path": path})
+        return {"success": ok, "message": msg}
+
+    def read_file(self, path: str) -> Dict[str, Any]:
+        ok, content = read_file({"path": path})
+        return {"success": ok, "content": content if ok else "", "message": content if not ok else ""}
+
+    def delete_file(self, path: str) -> Dict[str, Any]:
+        ok, msg = delete_file({"path": path})
+        return {"success": ok, "message": msg}
+
+    def create_folder(self, path: str) -> Dict[str, Any]:
+        ok, msg = create_folder({"path": path})
+        return {"success": ok, "message": msg}
+
+    def read_ui_tree(self, window_title: str) -> Dict[str, Any]:
+        ok, msg = read_ui_tree({"window_title": window_title})
+        return {"success": ok, "tree": msg if ok else "", "message": msg if not ok else ""}
+
+    def verify_window(self, window_title: str, expected_text: str = "") -> Dict[str, Any]:
+        ok, msg = verify_window({"window_title": window_title, "expected_text": expected_text})
+        return {"success": ok, "message": msg, "verified": ok}
 
 
 # ---------------------------------------------------------------------------
