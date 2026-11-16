@@ -11,9 +11,12 @@ from core.application_contracts import LanguageMode, VoicePersona
 from core.provider_contracts import AudioChunk, AudioFormat
 
 ROOT=Path(__file__).resolve().parent.parent
-VOICE_MAP={('english','female'):('kokoro','af_nicole'),('english','male'):('kokoro','am_michael'),
-           ('roman_urdu','female'):('piper-female','ur_PK-aegis_female-medium'),
-           ('roman_urdu','male'):('piper-male','ur_PK-fasih-medium')}
+VOICE_MAP = {
+    ('english', 'female'): ('kokoro', 'af_bella'),
+    ('english', 'male'): ('kokoro', 'am_michael'),
+    ('roman_urdu', 'female'): ('kokoro', 'hf_beta'),
+    ('roman_urdu', 'male'): ('kokoro', 'hm_omega'),
+}
 
 
 class VoiceUnavailable(RuntimeError):pass
@@ -79,8 +82,16 @@ class LocalSTT:
                 from faster_whisper import WhisperModel
                 self.model=WhisperModel(str(self.assets.file(self.component,'model.bin').parent),device='cpu',compute_type='int8',cpu_threads=4,num_workers=1,local_files_only=True)
             language={'english':'en','roman_urdu':'ur','auto':None}[LanguageMode(mode).value]
-            segments,info=self.model.transcribe(audio,language=language,task='transcribe',beam_size=5,
-                vad_filter=True,vad_parameters={'min_silence_duration_ms':500},condition_on_previous_text=False)
+            segments, info = self.model.transcribe(
+                audio,
+                language=language,
+                task='transcribe',
+                beam_size=1,
+                vad_filter=True,
+                vad_parameters={'min_silence_duration_ms': 250, 'speech_pad_ms': 150},
+                condition_on_previous_text=False,
+                temperature=0.0,
+            )
             segments=list(segments)
             text=''.join(s.text for s in segments).strip()
             # Never drop uncertain words/segments and execute the remaining fragment.
@@ -115,9 +126,16 @@ class LocalTTS:
                     session=ort.InferenceSession(str(model),sess_options=options,providers=['CPUExecutionProvider'])
                     self.engine=PiperVoice(session=session,config=PiperConfig.from_dict(json.loads(config.read_text(encoding='utf-8'))),use_tashkeel=False)
                 self.engine_key=component
-            if component=='kokoro':
-                audio,rate=self.engine.create(text,voice=identifier,speed=1.0,lang='en-us')
-                blocks=[(np.clip(audio,-1,1)*32767).astype('<i2').tobytes()]
+            if component == 'kokoro':
+                if language == LanguageMode.ROMAN_URDU:
+                    from core.voice_language import roman_to_devanagari_codeswitch
+                    kokoro_text = roman_to_devanagari_codeswitch(text)
+                    lang_code = 'hi'
+                else:
+                    kokoro_text = text
+                    lang_code = 'en-us'
+                audio, rate = self.engine.create(kokoro_text, voice=identifier, speed=1.0, lang=lang_code)
+                blocks = [((rate, (np.clip(audio, -1, 1) * 32767).astype('<i2').tobytes()))]
             else:
                 chunks=self.engine.synthesize(text)
                 blocks=((c.sample_rate,c.audio_int16_bytes) for c in chunks)

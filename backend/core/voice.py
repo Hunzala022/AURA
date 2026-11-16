@@ -13,7 +13,7 @@ import time
 from uuid import uuid4
 
 from core.application_contracts import ApplicationEvent, EventKind, TaskRequest, LanguageMode
-from core.voice_language import LanguageResolver, execution_text, roman_transcript, status_response
+from core.voice_language import LanguageResolver, execution_text, roman_transcript, status_response, summary_response
 from core.voice_presentation import ConservativeDisplay, SCRIPT
 from core.voice_ack import AcknowledgementCache, acknowledgement
 from core.voice_literals import local_filename_review
@@ -287,18 +287,44 @@ class VoiceService:
 
     def _respond_status(self,s):
         last=None
+        start_time=time.monotonic()
+        ack_spoken=False
         while not self.closed and not s.cancel.is_set():
             status=self.backend.task_status(s.task_id)
             state=status.state
-            if state!=last and state in ('QUEUED','PLANNING','RUNNING','WAITING_FOR_APPROVAL','PAUSED','COMPLETED','FAILED','DENIED','CANCELLED'):
-                label=state if state in ('WAITING_FOR_APPROVAL','PAUSED','COMPLETED','FAILED','DENIED','CANCELLED') else 'PROCESSING'
+            now=time.monotonic()
+
+            # Ultra-short natural ack on PROCESSING only if task execution takes > 1.2s
+            if not ack_spoken and (now - start_time) >= 1.2:
+                if state in ('QUEUED', 'PLANNING', 'RUNNING'):
+                    if self.backend.get_settings().speech_acknowledgement and self.backend.get_settings().speech_enabled and not s.speech_cancel.is_set():
+                        ack_resp = acknowledgement(s.language)
+                        s.response = ack_resp.visible
+                        s.speech_text = ack_resp.speech
+                        s.response_state = 'PROCESSING'
+                        s.metrics.setdefault('response_available', time.perf_counter())
+                        s.metrics['acknowledgement_available'] = time.perf_counter()
+                        self._speak(s, ack_resp)
+                    ack_spoken = True
+
+            if state!=last and state in ('WAITING_FOR_APPROVAL','PAUSED','COMPLETED','FAILED','DENIED','CANCELLED'):
+                label=state
                 if label!=last:
-                    if label=='PROCESSING' and not self.backend.get_settings().speech_acknowledgement:
-                        last=label;time.sleep(.05);continue
-                    response=acknowledgement(s.language) if label=='PROCESSING' else status_response(label,s.language)
+                    # On COMPLETED, synthesize a concise 1-2 sentence spoken summary from verified orchestrator output
+                    if label == 'COMPLETED':
+                        raw_output = None
+                        if hasattr(self.backend, 'task_output'):
+                            try:
+                                raw_output = self.backend.task_output(s.task_id)
+                            except Exception:
+                                pass
+                        response = summary_response(raw_output, s.language)
+                    else:
+                        response = status_response(label, s.language)
+
                     s.response=response.visible;s.speech_text=response.speech;s.response_state=label
                     s.metrics.setdefault('response_available',time.perf_counter())
-                    s.metrics['acknowledgement_available' if label=='PROCESSING' else 'final_clause_available']=time.perf_counter()
+                    s.metrics['final_clause_available']=time.perf_counter()
                     if self.backend.get_settings().speech_enabled and not s.speech_cancel.is_set():
                         self._speak(s,response)
                     else:self._emit(s,'MUTED')
@@ -314,8 +340,20 @@ class VoiceService:
             self._record_spoken_response(response.visible)
             s.stream_id=str(uuid4());s.metrics.setdefault('tts_begin',time.perf_counter());self._emit(s,'SPEAKING')
             try:
-                # Sentence synthesis reduces perceived latency without breaking clauses.
-                sentences=re.split(r'(?<=[.!?۔])\s+',response.speech)
+                # Clause-by-clause streaming synthesis: split on . ? ! , or newline for instant playback
+                raw_clauses = re.split(r'(?<=[.!?۔,\n])\s+', response.speech)
+                clauses = []
+                for cl in raw_clauses:
+                    cl = cl.strip()
+                    if not cl:
+                        continue
+                    if clauses and len(cl) <= 2:
+                        clauses[-1] = f"{clauses[-1]} {cl}"
+                    else:
+                        clauses.append(cl)
+                if not clauses:
+                    clauses = [response.speech]
+
                 from core.provider_contracts import AudioChunk,AudioFormat
                 sequence=0;last_format=AudioFormat()
                 settings=self.backend.get_settings()
@@ -328,10 +366,10 @@ class VoiceService:
                         if self.backend.get_settings().voice!=settings.voice:return
                         if self.backend.task_status(s.task_id).state in ('CANCELLING','CANCELLED'):return
                         self.output.play(AudioChunk(s.stream_id,sequence,pcm,fmt));sequence+=1;last_format=fmt
-                    sentences=[]
-                for sentence in sentences:
+                    clauses=[]
+                for clause in clauses:
                     settings=self.backend.get_settings()
-                    with closing(self.tts.synthesize(sentence,response.language,settings.voice,s.stream_id)) as chunks:
+                    with closing(self.tts.synthesize(clause,response.language,settings.voice,s.stream_id)) as chunks:
                         for chunk in chunks:
                             if s.speech_cancel.is_set() or s.cancel.is_set() or self.closed or not self.backend.get_settings().speech_enabled:return
                             if self.backend.task_status(s.task_id).state in ('CANCELLING','CANCELLED'):return

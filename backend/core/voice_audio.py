@@ -66,7 +66,7 @@ def endpoint(device, direction):
 
 
 class LaptopInput:
-    def __init__(self, device=None, *, automatic_endpoint=True, max_seconds=30, silence_timeout=1.8):
+    def __init__(self, device=None, *, automatic_endpoint=True, max_seconds=30, silence_timeout=0.7):
         if type(automatic_endpoint) is not bool or not 1 <= max_seconds <= 30:
             raise ValueError('Invalid capture bounds')
         self.device = device
@@ -76,7 +76,7 @@ class LaptopInput:
         self.ready = threading.Event()
         self.automatic_endpoint = automatic_endpoint
         self.max_seconds = max_seconds
-        self.silence_timeout = max(0.5, float(silence_timeout))
+        self.silence_timeout = max(0.3, float(silence_timeout))
 
     def stop(self, stream_id):
         with self._lock:
@@ -100,7 +100,9 @@ class LaptopInput:
         # Adaptive Noise Floor & VAD Debounce Tracking
         noise_samples = []
         voice_threshold = 120.0
+        ambient = 50.0
         voice_streak = 0
+        trailing_energy = 0.0
 
         # PTT release ends capture; energy endpoint only cuts trailing silence.
         # Authoritative no-speech rejection is Silero VAD in faster-whisper.
@@ -135,11 +137,13 @@ class LaptopInput:
                     pcm = b'\x00' * len(pcm)
                     energy = 0.0
                     voice_streak = 0
+                    trailing_energy = 0.0
                 else:
                     if energy > voice_threshold:
                         voice_streak += 1
                         if voice_streak >= 2:
                             last_voice = now
+                            trailing_energy = energy
                     else:
                         voice_streak = 0
 
@@ -152,8 +156,11 @@ class LaptopInput:
                 sequence += 1
 
                 if self.automatic_endpoint:
-                    # Conversational Silence Hangover: allows natural 1.8s mid-sentence pauses without cutting off
-                    if last_voice is not None and (now - started) >= 2.0 and (now - last_voice) >= self.silence_timeout:
+                    # Adaptive end-of-turn: 0.7s default, extending to 1.4s if speech energy is trailing mid-clause
+                    is_trailing_mid_clause = trailing_energy > max(ambient * 1.5, voice_threshold * 0.65)
+                    active_hangover = 1.4 if is_trailing_mid_clause else self.silence_timeout
+
+                    if last_voice is not None and (now - started) >= 0.8 and (now - last_voice) >= active_hangover:
                         end_reason = 'silence'
                         break
                     if last_voice is None and (now - started) >= 5.0:

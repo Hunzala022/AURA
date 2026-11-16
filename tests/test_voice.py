@@ -111,3 +111,83 @@ def test_voice_service_echo_rejection():
     # User speaks a genuine new command
     assert svc._is_acoustic_echo("Downloads folder mein recent files dikhao") is False
     assert svc._is_acoustic_echo("Delete deprecated archive") is False
+
+
+def test_conversational_replies_and_summary():
+    """Verify natural conversational acks and output summary synthesis."""
+    from core.voice_ack import acknowledgement
+    from core.voice_language import summary_response, status_response
+
+    # A: Natural short acks
+    ack_ur = acknowledgement(LanguageMode.ROMAN_URDU)
+    assert "Haan ji" in ack_ur.visible
+    assert "हाँ जी" in ack_ur.speech
+
+    ack_en = acknowledgement(LanguageMode.ENGLISH)
+    assert "Got it" in ack_en.visible
+
+    # B: Orchestrator Output Summary
+    raw_orchestrator_output = (
+        "<think>Inspected filesystem.</think>\n"
+        "Found 3 files in the downloads directory. summary.pdf, data.csv, and report.docx.\n"
+        "```python\nprint('done')\n```\n* All files are verified."
+    )
+    summary_ur = summary_response(raw_orchestrator_output, LanguageMode.ROMAN_URDU)
+    assert "<think>" not in summary_ur.visible
+    assert "```" not in summary_ur.visible
+    assert len(summary_ur.visible) <= 180
+
+    summary_en = summary_response(raw_orchestrator_output, LanguageMode.ENGLISH)
+    assert "Found 3 files in the downloads directory" in summary_en.visible
+
+
+def test_devanagari_codeswitch_no_nukta():
+    """Verify Devanagari transliteration with Latin inline code-switching and zero nuktas."""
+    from core.voice_language import roman_to_devanagari_codeswitch
+
+    # Case 1: Code-switching with English nouns
+    mixed = "Haan ji, downloads folder dekh raha hoon, do files mili hain."
+    converted = roman_to_devanagari_codeswitch(mixed)
+
+    # Urdu words become Devanagari
+    assert "हाँ" in converted
+    assert "जी" in converted
+    assert "देख" in converted
+    assert "रहा" in converted
+    assert "हूँ" in converted
+
+    # English words remain strictly Latin inline
+    assert "downloads" in converted
+    assert "folder" in converted
+    assert "files" in converted
+
+    # Zero nukta diacritics (U+093C)
+    assert "\u093c" not in converted
+
+    # Case 2: Approval prompt
+    approval_prompt = "Is action ke liye screen par approval button click karein."
+    approval_converted = roman_to_devanagari_codeswitch(approval_prompt)
+    assert "action" in approval_converted
+    assert "screen" in approval_converted
+    assert "approval" in approval_converted
+    assert "button" in approval_converted
+    assert "click" in approval_converted
+    assert "\u093c" not in approval_converted
+
+
+def test_voice_engines_kokoro_voice_map():
+    """Verify Kokoro-82M is primary voice engine for Roman Urdu and English."""
+    from core.voice_engines import VOICE_MAP
+
+    assert VOICE_MAP[('roman_urdu', 'male')] == ('kokoro', 'hm_omega')
+    assert VOICE_MAP[('roman_urdu', 'female')] == ('kokoro', 'hf_beta')
+    assert VOICE_MAP[('english', 'male')][0] == 'kokoro'
+    assert VOICE_MAP[('english', 'female')][0] == 'kokoro'
+
+
+def test_adaptive_vad_silence_timeout():
+    """Verify 0.7s default adaptive silence hangover in LaptopInput."""
+    from core.voice_audio import LaptopInput
+
+    inp = LaptopInput()
+    assert inp.silence_timeout == 0.7

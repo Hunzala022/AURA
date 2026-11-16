@@ -8,8 +8,8 @@ from core.voice_language import ResponseText
 def acknowledgement(language):
     language=LanguageMode(language)
     if language==LanguageMode.ROMAN_URDU:
-        return ResponseText('Theek hai, check kar raha hun.','ٹھیک ہے، چیک کر رہا ہوں۔',language)
-    return ResponseText('One moment.','One moment.',LanguageMode.ENGLISH)
+        return ResponseText('Haan ji, dekh raha hoon.', 'हाँ जी, देख रहा हूँ।', language)
+    return ResponseText('Got it, checking now.', 'Got it, checking now.', LanguageMode.ENGLISH)
 
 
 class AcknowledgementCache:

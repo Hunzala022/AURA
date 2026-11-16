@@ -131,15 +131,115 @@ class LanguageResolver:
         return LanguageDecision(chosen, reason, source if source in ('en', 'ur') else None)
 
 
-# Reviewed paired status messages avoid model-generated claims, secrets or invented success.
+# Standard Devanagari Mappings for Urdu Words (Strictly WITHOUT Nukta Diacritics)
+URDU_TO_DEVANAGARI = {
+    'haan': 'हाँ', 'han': 'हाँ', 'ji': 'जी', 'jee': 'जी', 'dekh': 'देख', 'dekho': 'देखो',
+    'dekhein': 'देखें', 'dekhna': 'देखना', 'raha': 'रहा', 'rahi': 'रही', 'rahe': 'रहे',
+    'hoon': 'हूँ', 'hun': 'हूँ', 'hai': 'है', 'hain': 'हैं', 'ho': 'हो',
+    'gaya': 'गया', 'gayi': 'गई', 'gaye': 'गए', 'kaam': 'काम', 'mukammal': 'मुकम्मल',
+    'karo': 'करो', 'karein': 'करें', 'karna': 'करना', 'karta': 'करता', 'karti': 'करती',
+    'karte': 'करते', 'kardo': 'कर दो', 'krdo': 'कर दो', 'kro': 'करो', 'kar': 'कर',
+    'do': 'दो', 'kholo': 'खोलो', 'khol': 'खोल', 'kholna': 'खोलना', 'batao': 'बताओ',
+    'bata': 'बता', 'dikhao': 'दिखाओ', 'dikhayein': 'दिखाएं', 'chalao': 'चलाओ',
+    'banao': 'बनाओ', 'bhejo': 'भेजो', 'rakho': 'रखो', 'roko': 'रोको', 'rok': 'रोक',
+    'suno': 'सुनो', 'sun': 'सुन', 'samjho': 'समझो', 'samajh': 'समझ', 'theek': 'ठीक',
+    'shukriya': 'शुक्रिया', 'aap': 'आप', 'aapka': 'आपका', 'aapki': 'आपकी', 'aapke': 'आपके',
+    'mera': 'मेरा', 'meri': 'मेरी', 'mere': 'मेरे', 'mujhe': 'मुझे', 'tum': 'तुम',
+    'tumhara': 'तुम्हारा', 'hum': 'हम', 'humein': 'हमें', 'yeh': 'यह', 'ye': 'यह',
+    'woh': 'वह', 'wo': 'वह', 'iss': 'इस', 'is': 'इस', 'uss': 'उस', 'us': 'उस',
+    'inhe': 'इन्हें', 'unhe': 'उन्हें', 'mein': 'में', 'me': 'में', 'se': 'से',
+    'ko': 'को', 'ka': 'का', 'ki': 'की', 'ke': 'के', 'par': 'पर', 'pe': 'पर',
+    'aur': 'और', 'ya': 'या', 'lekin': 'लेकिन', 'magar': 'मगर', 'nahi': 'नहीं',
+    'nahin': 'नहीं', 'nai': 'नहीं', 'mat': 'मत', 'kya': 'क्या', 'kyun': 'क्यों',
+    'kaise': 'कैसे', 'kahan': 'कहाँ', 'kitna': 'कितना', 'kitne': 'कितने', 'kaun': 'कौन',
+    'bhai': 'भाई', 'janab': 'जनाब', 'sir': 'सर', 'sahab': 'साहब', 'ab': 'अब',
+    'abhi': 'अभी', 'pehle': 'पहले', 'baad': 'बाद', 'zara': 'जरा', 'zaruri': 'जरूरी',
+    'zindagi': 'जिंदगी', 'ijazat': 'इजाजत', 'darkhwast': 'दरख्वास्त', 'kharab': 'खराब',
+    'ghalat': 'गलत', 'faisla': 'फैसला', 'wazeh': 'वाजेह', 'bol': 'बोल', 'ja': 'जा',
+    'sakti': 'सकती', 'sakta': 'सकता', 'sakte': 'सकते', 'chahiye': 'चाहिए', 'mili': 'मिली',
+    'mila': 'मिला', 'mile': 'मिले', 'mehfooz': 'महफूज', 'ruka': 'रुका', 'hua': 'हुआ',
+    'hui': 'हुई', 'hue': 'हुए', 'filhal': 'फिलहाल', 'masla': 'मसला', 'diya': 'दिया',
+    'saaf': 'साफ', 'alfaaz': 'अल्फाज', 'naam': 'नाम', 'aik': 'एक', 'ek': 'एक',
+    'teen': 'तीन', 'char': 'चार', 'paanch': 'पाँच', 'karlein': 'कर लें'
+}
+
+ENGLISH_TECH_WORDS = {
+    'downloads', 'folder', 'folders', 'system', 'file', 'files', 'chrome', 'browser',
+    'pdf', 'docx', 'txt', 'csv', 'json', 'py', 'screen', 'button', 'buttons', 'click',
+    'approval', 'approve', 'task', 'tasks', 'completed', 'status', 'window', 'windows',
+    'settings', 'code', 'project', 'projects', 'git', 'daemon', 'check', 'open',
+    'close', 'create', 'delete', 'read', 'write', 'search', 'start', 'stop', 'pause',
+    'resume', 'cancel', 'desktop', 'home', 'page', 'app', 'application', 'details'
+}
+
+
+def roman_to_devanagari_codeswitch(text: str) -> str:
+    """Transliterate ONLY Urdu words to standard Devanagari (WITHOUT nukta diacritics).
+
+    English words and technical terms remain inline in Latin script so Kokoro-82M
+    handles bilingual code-switching natively.
+    """
+    if not text or not text.strip():
+        return text
+
+    tokens = re.split(r'(\s+|[.,!?;:()\[\]"\'`]+)', text)
+    out = []
+    for token in tokens:
+        if not token or not token.strip() or re.match(r'^[.,!?;:()\[\]"\'`]+$', token):
+            out.append(token)
+            continue
+
+        clean = token.lower().strip()
+        if re.search(r'[\u0900-\u097f]', token):
+            out.append(token)
+        elif clean in URDU_TO_DEVANAGARI:
+            out.append(URDU_TO_DEVANAGARI[clean])
+        elif clean in ENGLISH_TECH_WORDS or re.search(r'[a-zA-Z0-9_\-/\\]', token):
+            out.append(token)
+        else:
+            out.append(token)
+
+    res = ''.join(out)
+    return res.replace('\u093c', '')
+
+
+# Conversational natural replies replace rigid IVR-style canned announcements
 MESSAGES = {
-    'PROCESSING': ('I am processing your request.', 'Main aap ki darkhwast par kaam kar raha hoon.', 'میں آپ کی درخواست پر کام کر رہا ہوں۔'),
-    'COMPLETED': ('Your task completed successfully.', 'Aap ka kaam kamyabi se mukammal ho gaya.', 'آپ کا کام کامیابی سے مکمل ہو گیا۔'),
-    'WAITING_FOR_APPROVAL': ('This action needs explicit software approval. Speech cannot approve it.', 'Is kaam ke liye software mein wazeh ijazat dein. Bol kar ijazat nahi di ja sakti.', 'اس کام کے لیے سافٹ ویئر میں واضح اجازت دیں۔ بول کر اجازت نہیں دی جا سکتی۔'),
-    'FAILED': ('The task could not be completed. Please review its status.', 'Kaam mukammal nahi ho saka. Meherbani kar ke us ki halat dekhein.', 'کام مکمل نہیں ہو سکا۔ مہربانی کر کے اس کی حالت دیکھیں۔'),
-    'DENIED': ('The action was not authorized.', 'Is kaam ki ijazat nahi mili.', 'اس کام کی اجازت نہیں ملی۔'),
-    'CANCELLED': ('The task stopped at a safe checkpoint. Earlier completed actions may remain.', 'Kaam mehfooz marhalay par rok diya gaya. Pehle mukammal kaam baqi ho sakte hain.', 'کام محفوظ مرحلے پر روک دیا گیا۔ پہلے مکمل kaam baqi ho sakte hain.'),
-    'PAUSED': ('The task is paused.', 'Kaam filhal ruka hua hai.', 'کام فی الحال رکا ہوا ہے۔'),
+    'PROCESSING': (
+        'Got it, checking now.',
+        'Haan ji, dekh raha hoon.',
+        'हाँ जी, देख रहा हूँ।'
+    ),
+    'COMPLETED': (
+        'Task completed successfully.',
+        'Kaam mukammal ho gaya hai.',
+        'काम मुकम्मल हो गया है।'
+    ),
+    'WAITING_FOR_APPROVAL': (
+        'This action requires approval. Please click approve on the screen.',
+        'Is action ke liye screen par approval button click karein. Bol kar ijazat nahi di ja sakti.',
+        'इस action के लिए screen पर approval button click करें। बोल कर इजाजत नहीं दी जा सकती।'
+    ),
+    'FAILED': (
+        'The task encountered an error. Please check the screen.',
+        'Kaam mein masla aa gaya hai. Screen par details check karlein.',
+        'काम में मसला आ गया है। screen पर details check कर लें।'
+    ),
+    'DENIED': (
+        'Action was not authorized.',
+        'Is action ki ijazat nahi mili.',
+        'इस action की इजाजत नहीं मिली।'
+    ),
+    'CANCELLED': (
+        'Task has been cancelled.',
+        'Kaam rok diya gaya hai.',
+        'काम रोक दिया गया है।'
+    ),
+    'PAUSED': (
+        'Task is currently paused.',
+        'Kaam filhal ruka hua hai.',
+        'काम फिलहाल रुका हुआ है।'
+    ),
 }
 
 
@@ -154,6 +254,44 @@ def status_response(state, language):
     values = MESSAGES.get(state, MESSAGES['PROCESSING'])
     language = LanguageMode(language)
     return ResponseText(values[0], values[0], language) if language == LanguageMode.ENGLISH else ResponseText(values[1], values[2], language)
+
+
+def summary_response(raw_output: str | None, language: LanguageMode) -> ResponseText:
+    """Synthesize a concise 1-2 sentence spoken summary from verified orchestrator output."""
+    language = LanguageMode(language)
+    if not raw_output or not str(raw_output).strip():
+        return status_response('COMPLETED', language)
+
+    text = str(raw_output).strip()
+    text = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL)
+    text = re.sub(r'```[\s\S]*?```', '', text)
+    text = re.sub(r'`[^`]*`', '', text)
+    text = re.sub(r'https?://\S+', '', text)
+    text = re.sub(r'[*_#~>]', '', text)
+    text = re.sub(r'^\s*[-+*•]\s+', '', text, flags=re.MULTILINE)
+    text = re.sub(r'\n+', ' ', text).strip()
+
+    if not text:
+        return status_response('COMPLETED', language)
+
+    sentences = [s.strip() for s in re.split(r'(?<=[.!?۔])\s+', text) if s.strip()]
+    if sentences:
+        candidate = sentences[0]
+        if len(sentences) > 1 and len(candidate) + len(sentences[1]) <= 160:
+            candidate = f"{candidate} {sentences[1]}"
+        elif len(candidate) > 160:
+            candidate = candidate[:157].rsplit(' ', 1)[0] + '...'
+    else:
+        candidate = text[:157].rsplit(' ', 1)[0] + '...'
+
+    candidate = candidate.strip()
+    if not candidate:
+        return status_response('COMPLETED', language)
+
+    if language == LanguageMode.ROMAN_URDU:
+        speech_text = roman_to_devanagari_codeswitch(candidate)
+        return ResponseText(candidate, speech_text, language)
+    return ResponseText(candidate, candidate, language)
 
 
 def execution_text(raw):
