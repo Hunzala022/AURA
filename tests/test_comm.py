@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 from collections import namedtuple
 from agents.comm_agent import (
     TOOL_REGISTRY,
+    CommAgent,
     send_message,
     send_file,
     read_latest_message,
@@ -22,21 +23,72 @@ from agents.comm_agent import (
     WindowGeometry,
     UserFocusPreserver,
     TIMESTAMP_PATTERN,
+    _init_rate_limiter,
 )
+import sys
+from pathlib import Path
+
+# Ensure workspace root is in sys.path for contracts package resolution
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from contracts.interfaces import ICommToolProvider
 
 MockRect = namedtuple("MockRect", ["left", "top", "right", "bottom"])
 
 
 def test_comm_registry():
-    """Confirms all required tools are present in registry."""
+    """Confirms only canonical registered tools are present in registry (no orphan unregistered tools)."""
     assert 'send_message' in TOOL_REGISTRY
-    assert 'send_file' in TOOL_REGISTRY
     assert 'read_latest_message' in TOOL_REGISTRY
-    assert 'read_chat_thread' in TOOL_REGISTRY
+    assert 'send_file' not in TOOL_REGISTRY
+    assert 'read_chat_thread' not in TOOL_REGISTRY
+    assert set(TOOL_REGISTRY.keys()) == {'send_message', 'read_latest_message'}
     assert callable(TOOL_REGISTRY['send_message'])
-    assert callable(TOOL_REGISTRY['send_file'])
     assert callable(TOOL_REGISTRY['read_latest_message'])
-    assert callable(TOOL_REGISTRY['read_chat_thread'])
+
+
+def test_comm_agent_interface_compliance():
+    """Verifies CommAgent conforms strictly to ICommToolProvider interface."""
+    agent = CommAgent()
+    assert isinstance(agent, ICommToolProvider)
+    assert hasattr(agent, 'send_message')
+    assert hasattr(agent, 'read_latest_message')
+    assert hasattr(agent, 'send_file')
+
+
+def test_comm_agent_wrapper_dispatch():
+    """Verifies CommAgent methods wrap tools returning Dict[str, Any]."""
+    agent = CommAgent()
+    # Missing required params should return dict with success=False
+    res = agent.send_message(app_name='', contact='')
+    assert isinstance(res, dict)
+    assert res['success'] is False
+    assert 'message' in res
+
+    # File sending via CommAgent wrapper
+    res_file = agent.send_file(app_name='', contact='', file_path='non_existent.pdf')
+    assert isinstance(res_file, dict)
+    assert res_file['success'] is False
+
+    # Read latest message via CommAgent wrapper
+    res_read = agent.read_latest_message(app_name='')
+    assert isinstance(res_read, dict)
+    assert res_read['success'] is False
+    assert 'output' in res_read
+
+
+def test_rate_limiter_boundary_storage(tmp_path, monkeypatch):
+    """Verifies PersistentRateLimiter is routed strictly to LocalAppData / temp and avoids .aura-private."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    limiter = _init_rate_limiter()
+    assert str(tmp_path) in str(limiter.path)
+    assert ".aura-private" not in str(limiter.path)
+    # Perform a check_limit call to ensure DB is created inside tmp_path, not in workspace
+    ok = limiter.check_limit("test_platform")
+    assert ok is True
+    assert (tmp_path / "AURA" / "telemetry" / "communication_limits.db").exists()
 
 
 def test_normalize_app_name():

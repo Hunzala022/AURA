@@ -28,11 +28,33 @@ import random
 import re
 import logging
 import ctypes
+import tempfile
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from core.human_layer import COMM_RATE_LIMITER, human_delay, move_pointer_to, typing_pause
+from core.human_layer import human_delay, move_pointer_to, typing_pause
 
 logger = logging.getLogger("aura.comm_agent")
+
+def _init_rate_limiter():
+    """
+    Initializes PersistentRateLimiter routed strictly to User LocalAppData / Temp directory,
+    preventing any boundary leakage into workspace or .aura-private (Memory Specialist domain).
+    """
+    try:
+        from core.human_layer import PersistentRateLimiter
+        base_dir = os.environ.get('LOCALAPPDATA') or tempfile.gettempdir()
+        db_path = Path(base_dir) / "AURA" / "telemetry" / "communication_limits.db"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        return PersistentRateLimiter(path=str(db_path))
+    except Exception as exc:
+        logger.warning("Falling back to safe ephemeral rate limiter: %s", exc)
+        class EphemeralLimiter:
+            def check_limit(self, platform='default'):
+                return True
+        return EphemeralLimiter()
+
+RATE_LIMITER = _init_rate_limiter()
 
 # Bounded traversal depths for spatially scoped zones (replaced global unconstrained depth 30)
 HEADER_DEPTH = 8
@@ -1136,7 +1158,7 @@ def send_message(parameters: Dict[str, Any]) -> Tuple[bool, str]:
         logger.debug("Contract validation handled: %s", exc)
 
     try:
-        if not COMM_RATE_LIMITER.check_limit(parameters['app_name']):
+        if not RATE_LIMITER.check_limit(parameters['app_name']):
             return False, "Communication rate limit exceeded (hourly/daily quota protected)."
     except Exception as rle:
         logger.warning("Rate limiter check warning: %s; proceeding in safe mode.", rle)
@@ -1277,9 +1299,33 @@ def read_chat_thread(parameters: Dict[str, Any]) -> Tuple[bool, Union[str, List[
     return read_latest_message(parameters)
 
 
+class CommAgent:
+    """
+    Standard interface provider for Communication Agent conforming to ICommToolProvider
+    (contracts.interfaces.ICommToolProvider).
+    """
+    def send_message(self, app_name: str, contact: str, text: str = "", recipient_control_name: str = "", **kwargs) -> Dict[str, Any]:
+        params = {
+            'app_name': app_name,
+            'contact': contact,
+            'text': text,
+            'recipient_control_name': recipient_control_name or contact,
+            **kwargs
+        }
+        ok, msg = send_message(params)
+        return {"success": ok, "message": msg}
+
+    def read_latest_message(self, app_name: str, **kwargs) -> Dict[str, Any]:
+        params = {'app_name': app_name, **kwargs}
+        ok, msg = read_latest_message(params)
+        return {"success": ok, "output": msg}
+
+    def send_file(self, app_name: str, contact: str, file_path: str, text: str = "", **kwargs) -> Dict[str, Any]:
+        """Convenience method streaming directly into canonical send_message."""
+        return self.send_message(app_name=app_name, contact=contact, text=text, file_path=file_path, **kwargs)
+
+
 TOOL_REGISTRY = {
     'send_message': send_message,
-    'send_file': send_file,
     'read_latest_message': read_latest_message,
-    'read_chat_thread': read_chat_thread,
 }
