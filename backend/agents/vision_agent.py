@@ -32,17 +32,12 @@ def _init_dpi_awareness():
         return
     try:
         import ctypes
-        # Try Per-Monitor V2 (Windows 10 Creators Update 1703+)
-        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
         ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     except Exception:
         try:
-            # Fallback to Per-Monitor V1 (Windows 8.1+)
-            # PROCESS_PER_MONITOR_DPI_AWARE = 2
             ctypes.windll.shcore.SetProcessDpiAwareness(2)
         except Exception:
             try:
-                # Fallback to System DPI (Windows Vista+)
                 ctypes.windll.user32.SetProcessDPIAware()
             except Exception:
                 pass
@@ -76,7 +71,6 @@ def _find_host_monitor(region, monitors):
     w_r = w_l + region.get('width', 0)
     w_b = w_t + region.get('height', 0)
 
-    # monitors[0] is the entire virtual desktop; physical displays are index 1..N
     physical_monitors = list(enumerate(monitors[1:], start=1))
     for idx, mon in physical_monitors:
         m_l, m_t = mon['left'], mon['top']
@@ -137,60 +131,50 @@ def _build_canonical_templates():
     icons = {}
     s = 28
 
-    # 1. Close icon (X)
     img_close = np.zeros((s, s), dtype=np.uint8)
     cv2.line(img_close, (6, 6), (21, 21), 255, 2, cv2.LINE_AA)
     cv2.line(img_close, (6, 21), (21, 6), 255, 2, cv2.LINE_AA)
     icons['close'] = img_close
 
-    # 2. Minimize icon (-)
     img_min = np.zeros((s, s), dtype=np.uint8)
     cv2.line(img_min, (6, 14), (21, 14), 255, 2, cv2.LINE_AA)
     icons['minimize'] = img_min
 
-    # 3. Maximize icon (square outline)
     img_max = np.zeros((s, s), dtype=np.uint8)
     cv2.rectangle(img_max, (6, 6), (21, 21), 255, 2)
     icons['maximize'] = img_max
 
-    # 4. Search icon (magnifier)
     img_search = np.zeros((s, s), dtype=np.uint8)
     cv2.circle(img_search, (11, 11), 7, 255, 2, cv2.LINE_AA)
     cv2.line(img_search, (16, 16), (23, 23), 255, 2, cv2.LINE_AA)
     icons['search'] = img_search
 
-    # 5. Hamburger menu (three parallel horizontal bars)
     img_menu = np.zeros((s, s), dtype=np.uint8)
     cv2.line(img_menu, (5, 7), (22, 7), 255, 2)
     cv2.line(img_menu, (5, 14), (22, 14), 255, 2)
     cv2.line(img_menu, (5, 21), (22, 21), 255, 2)
     icons['hamburger'] = img_menu
 
-    # 6. Chevron Down (V)
     img_chev_d = np.zeros((s, s), dtype=np.uint8)
     pts_d = np.array([[7, 10], [14, 18], [21, 10]], np.int32)
     cv2.polylines(img_chev_d, [pts_d], False, 255, 2, cv2.LINE_AA)
     icons['chevron_down'] = img_chev_d
 
-    # 7. Chevron Up (^)
     img_chev_u = np.zeros((s, s), dtype=np.uint8)
     pts_u = np.array([[7, 18], [14, 10], [21, 18]], np.int32)
     cv2.polylines(img_chev_u, [pts_u], False, 255, 2, cv2.LINE_AA)
     icons['chevron_up'] = img_chev_u
 
-    # 8. Chevron Right (>)
     img_chev_r = np.zeros((s, s), dtype=np.uint8)
     pts_r = np.array([[10, 7], [18, 14], [10, 21]], np.int32)
     cv2.polylines(img_chev_r, [pts_r], False, 255, 2, cv2.LINE_AA)
     icons['chevron_right'] = img_chev_r
 
-    # 9. Chevron Left (<)
     img_chev_l = np.zeros((s, s), dtype=np.uint8)
     pts_l = np.array([[18, 7], [10, 14], [18, 21]], np.int32)
     cv2.polylines(img_chev_l, [pts_l], False, 255, 2, cv2.LINE_AA)
     icons['chevron_left'] = img_chev_l
 
-    # 10. Settings (Gear with radiating teeth)
     img_settings = np.zeros((s, s), dtype=np.uint8)
     cv2.circle(img_settings, (14, 14), 6, 255, 2, cv2.LINE_AA)
     cv2.circle(img_settings, (14, 14), 2, 255, -1)
@@ -203,14 +187,12 @@ def _build_canonical_templates():
         cv2.line(img_settings, (x1, y1), (x2, y2), 255, 2, cv2.LINE_AA)
     icons['settings'] = img_settings
 
-    # 11. Refresh (Circle arrow arc)
     img_refresh = np.zeros((s, s), dtype=np.uint8)
     cv2.ellipse(img_refresh, (14, 14), (8, 8), 0, 0, 270, 255, 2, cv2.LINE_AA)
     cv2.line(img_refresh, (14, 6), (11, 2), 255, 2, cv2.LINE_AA)
     cv2.line(img_refresh, (14, 6), (18, 2), 255, 2, cv2.LINE_AA)
     icons['refresh'] = img_refresh
 
-    # 12. Checkmark
     img_check = np.zeros((s, s), dtype=np.uint8)
     pts_c = np.array([[6, 14], [12, 20], [22, 8]], np.int32)
     cv2.polylines(img_check, [pts_c], False, 255, 2, cv2.LINE_AA)
@@ -269,7 +251,6 @@ def _find_by_template(screenshot_b64: str, element_hint: str):
             img_np = np.array(picture.convert('RGB'))
 
         gray = cv2.cvtColor(img_np, cv2.COLOR_RGB2GRAY)
-        # Invert for light mode matching (dark icons on light bg), and standard for dark mode
         candidates = [255 - gray, gray]
         scales = [1.0, 1.25, 0.85, 1.5, 0.75, 1.75]
 
@@ -296,7 +277,6 @@ def _find_by_template(screenshot_b64: str, element_hint: str):
             if early_exit:
                 break
 
-        # Confidence threshold: 0.70 minimum for template match
         if best_v >= 0.70 and best_loc is not None:
             w_scaled = int(28 * best_scale)
             h_scaled = int(28 * best_scale)
@@ -429,7 +409,6 @@ def _take_screenshot(region=None, monitor_index=None):
             shot = sct.grab(target)
             return base64.b64encode(mss.tools.to_png(shot.rgb, shot.size)).decode()
     except Exception:
-        # Dual-engine fallback: PIL ImageGrab (all_screens=True supports multi-monitor virtual desktop)
         try:
             from PIL import ImageGrab
             if region is not None:
@@ -503,6 +482,169 @@ def _foreground_rectangle(window):
     if not all(type(value) is int for value in region.values()) or region['width'] <= 0 or region['height'] <= 0:
         return None
     return region
+
+
+def _decode_image_payload(payload: str) -> np.ndarray | None:
+    """Decode base64 string or load from file path into numpy BGR array."""
+    if not payload or not isinstance(payload, str):
+        return None
+    try:
+        p = Path(payload)
+        if p.exists() and p.is_file():
+            img = cv2.imread(str(p))
+            if img is not None:
+                return img
+    except Exception:
+        pass
+    try:
+        raw = base64.b64decode(payload, validate=True)
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        return img
+    except Exception:
+        return None
+
+
+def compute_visual_diff(img1: np.ndarray, img2: np.ndarray, region: dict | None = None, min_contour_area: int = 50) -> dict:
+    """
+    Compute Structural Similarity Index (SSIM) and pixel delta between two visual states.
+    Returns delta metrics, bounding boxes of modified regions, and state transition classification.
+    """
+    if img1 is None or img2 is None:
+        raise ValueError('Invalid image array provided for diff')
+
+    if region:
+        h1, w1 = img1.shape[:2]
+        r_x = max(0, min(w1 - 1, region.get('left', 0)))
+        r_y = max(0, min(h1 - 1, region.get('top', 0)))
+        r_w = max(1, min(w1 - r_x, region.get('width', w1 - r_x)))
+        r_h = max(1, min(h1 - r_y, region.get('height', h1 - r_y)))
+        img1 = img1[r_y:r_y + r_h, r_x:r_x + r_w]
+
+        h2, w2 = img2.shape[:2]
+        r_x2 = max(0, min(w2 - 1, region.get('left', 0)))
+        r_y2 = max(0, min(h2 - 1, region.get('top', 0)))
+        r_w2 = max(1, min(w2 - r_x2, region.get('width', w2 - r_x2)))
+        r_h2 = max(1, min(h2 - r_y2, region.get('height', h2 - r_y2)))
+        img2 = img2[r_y2:r_y2 + r_h2, r_x2:r_x2 + r_w2]
+
+    if img1.shape[:2] != img2.shape[:2]:
+        img2 = cv2.resize(img2, (img1.shape[1], img1.shape[0]))
+
+    gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY) if len(img1.shape) == 3 else img1
+    gray2 = cv2.cvtColor(img2, cv2.COLOR_BGR2GRAY) if len(img2.shape) == 3 else img2
+
+    b1 = cv2.GaussianBlur(gray1, (3, 3), 0).astype(np.float32)
+    b2 = cv2.GaussianBlur(gray2, (3, 3), 0).astype(np.float32)
+
+    c1, c2 = 6.5025, 58.5225
+    mu1 = cv2.GaussianBlur(b1, (11, 11), 1.5)
+    mu2 = cv2.GaussianBlur(b2, (11, 11), 1.5)
+    mu1_sq, mu2_sq = mu1 * mu1, mu2 * mu2
+    mu1_mu2 = mu1 * mu2
+    sigma1_sq = cv2.GaussianBlur(b1 * b1, (11, 11), 1.5) - mu1_sq
+    sigma2_sq = cv2.GaussianBlur(b2 * b2, (11, 11), 1.5) - mu2_sq
+    sigma12 = cv2.GaussianBlur(b1 * b2, (11, 11), 1.5) - mu1_mu2
+    ssim_map = ((2 * mu1_mu2 + c1) * (2 * sigma12 + c2)) / ((mu1_sq + mu2_sq + c1) * (sigma1_sq + sigma2_sq + c2))
+    ssim_score = float(np.clip(np.mean(ssim_map), 0.0, 1.0))
+
+    diff = cv2.absdiff(gray1, gray2)
+    _, thresh = cv2.threshold(diff, 20, 255, cv2.THRESH_BINARY)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
+    dilated = cv2.dilate(thresh, kernel, iterations=2)
+
+    total_pixels = gray1.shape[0] * gray1.shape[1]
+    changed_pixels = int(np.count_nonzero(thresh))
+    changed_percentage = (changed_pixels / total_pixels) * 100.0 if total_pixels > 0 else 0.0
+
+    contours, _ = cv2.findContours(dilated, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    boxes = []
+    offset_x = region.get('left', 0) if region else 0
+    offset_y = region.get('top', 0) if region else 0
+
+    for c in contours:
+        if cv2.contourArea(c) >= min_contour_area:
+            bx, by, bw, bh = cv2.boundingRect(c)
+            boxes.append({
+                'x': int(bx + offset_x),
+                'y': int(by + offset_y),
+                'width': int(bw),
+                'height': int(bh),
+                'area': int(bw * bh),
+            })
+
+    boxes.sort(key=lambda b: b['area'], reverse=True)
+
+    if len(boxes) == 0 or changed_percentage < 0.05:
+        change_type = 'NO_CHANGE'
+        changed = False
+    elif changed_percentage < 15.0:
+        change_type = 'LOCAL_CHANGE'
+        changed = True
+    else:
+        change_type = 'MODAL_OR_PAGE_CHANGE'
+        changed = True
+
+    return {
+        'changed': changed,
+        'change_type': change_type,
+        'similarity_score': round(ssim_score, 4),
+        'changed_pixels_count': changed_pixels,
+        'changed_area_percentage': round(changed_percentage, 3),
+        'bounding_boxes': boxes,
+        'boxes_count': len(boxes),
+    }
+
+
+def verify_visual_state(parameters):
+    """
+    Verify visual transition between pre-action and post-action states.
+    Parameters:
+      - pre_screenshot (required): base64 string or file path of pre-action state
+      - post_screenshot (optional): base64 string or file path of post-action state.
+                                   If omitted, a live screenshot of the window/screen is captured.
+      - region (optional): dict {'left', 'top', 'width', 'height'}
+      - expected_change (optional): 'any', 'local', 'modal', 'none'
+    """
+    pre_payload = parameters.get('pre_screenshot')
+    if not pre_payload:
+        return False, 'Missing pre_screenshot parameter'
+
+    img_pre = _decode_image_payload(pre_payload)
+    if img_pre is None:
+        return False, 'Failed to decode pre_screenshot payload'
+
+    post_payload = parameters.get('post_screenshot')
+    region = parameters.get('region')
+
+    if post_payload:
+        img_post = _decode_image_payload(post_payload)
+        if img_post is None:
+            return False, 'Failed to decode post_screenshot payload'
+    else:
+        shot_b64 = _take_screenshot(region=region)
+        if not shot_b64:
+            return False, 'Failed to capture live post_screenshot state'
+        img_post = _decode_image_payload(shot_b64)
+        if img_post is None:
+            return False, 'Failed to process live post_screenshot capture'
+
+    try:
+        diff_result = compute_visual_diff(img_pre, img_post, region=region)
+        expected = parameters.get('expected_change', 'any').lower()
+        if expected == 'none':
+            verified = not diff_result['changed']
+        elif expected == 'local':
+            verified = (diff_result['change_type'] == 'LOCAL_CHANGE')
+        elif expected == 'modal':
+            verified = (diff_result['change_type'] == 'MODAL_OR_PAGE_CHANGE')
+        else:
+            verified = diff_result['changed']
+
+        diff_result['action_verified'] = verified
+        return True, json.dumps(diff_result)
+    except Exception as e:
+        return False, f'Visual diff verification failed: {e}'
 
 
 def vision_locate_element(parameters):
@@ -592,4 +734,5 @@ def capture_screenshot(parameters):
 TOOL_REGISTRY = {
     'vision_locate_element': vision_locate_element,
     'capture_screenshot': capture_screenshot,
+    'verify_visual_state': verify_visual_state,
 }

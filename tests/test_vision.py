@@ -15,6 +15,8 @@ from agents.vision_agent import (
     _match_text_similarity,
     _normalize_text,
     _resolve_template_name,
+    compute_visual_diff,
+    verify_visual_state,
     vision_locate_element,
     capture_screenshot,
 )
@@ -49,9 +51,15 @@ def _generate_icon_canvas_b64(icon_type: str, pos=(400, 150), bg_color=245, fg_c
     return base64.b64encode(png_bytes.tobytes()).decode()
 
 
+def _mat_to_b64(mat: np.ndarray) -> str:
+    _, png_bytes = cv2.imencode('.png', mat)
+    return base64.b64encode(png_bytes.tobytes()).decode()
+
+
 def test_vision_registry():
     assert 'capture_screenshot' in TOOL_REGISTRY
     assert 'vision_locate_element' in TOOL_REGISTRY
+    assert 'verify_visual_state' in TOOL_REGISTRY
 
 
 def test_text_similarity_and_normalization():
@@ -158,9 +166,9 @@ def test_template_no_candidate_description():
 
 def test_find_host_monitor_primary():
     monitors = [
-        {'left': -1920, 'top': 0, 'width': 3840, 'height': 1080},  # Virtual desktop
-        {'left': 0, 'top': 0, 'width': 1920, 'height': 1080},      # Primary monitor
-        {'left': -1920, 'top': 0, 'width': 1920, 'height': 1080}, # Left secondary monitor
+        {'left': -1920, 'top': 0, 'width': 3840, 'height': 1080},
+        {'left': 0, 'top': 0, 'width': 1920, 'height': 1080},
+        {'left': -1920, 'top': 0, 'width': 1920, 'height': 1080},
     ]
     win_rect = {'left': 100, 'top': 150, 'width': 800, 'height': 600}
     idx, mon = _find_host_monitor(win_rect, monitors)
@@ -170,11 +178,10 @@ def test_find_host_monitor_primary():
 
 def test_find_host_monitor_secondary_negative_coords():
     monitors = [
-        {'left': -1920, 'top': 0, 'width': 3840, 'height': 1080},  # Virtual desktop
-        {'left': 0, 'top': 0, 'width': 1920, 'height': 1080},      # Primary monitor
-        {'left': -1920, 'top': 0, 'width': 1920, 'height': 1080}, # Left secondary monitor
+        {'left': -1920, 'top': 0, 'width': 3840, 'height': 1080},
+        {'left': 0, 'top': 0, 'width': 1920, 'height': 1080},
+        {'left': -1920, 'top': 0, 'width': 1920, 'height': 1080},
     ]
-    # Window located on the left secondary monitor
     win_rect = {'left': -1500, 'top': 100, 'width': 800, 'height': 600}
     idx, mon = _find_host_monitor(win_rect, monitors)
     assert idx == 2
@@ -193,8 +200,8 @@ def test_enrich_location_result_math():
     enriched = _enrich_location_result(located, region)
 
     assert enriched['window_origin'] == {'x': -1500, 'y': 100}
-    assert enriched['screen_x'] == -1250  # -1500 + 250
-    assert enriched['screen_y'] == 250    # 100 + 150
+    assert enriched['screen_x'] == -1250
+    assert enriched['screen_y'] == 250
     assert 'monitor_index' in enriched
 
 
@@ -202,6 +209,89 @@ def test_dpi_awareness_init():
     _init_dpi_awareness()
     from agents.vision_agent import _DPI_INITIALIZED
     assert _DPI_INITIALIZED is True
+
+
+def test_visual_diff_identical_canvas():
+    canvas = np.ones((300, 500, 3), dtype=np.uint8) * 235
+    cv2.putText(canvas, 'Dashboard', (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (20, 20, 20), 2)
+    diff = compute_visual_diff(canvas, canvas)
+
+    assert diff['changed'] is False
+    assert diff['change_type'] == 'NO_CHANGE'
+    assert diff['similarity_score'] >= 0.999
+    assert diff['boxes_count'] == 0
+
+
+def test_visual_diff_local_button_change():
+    pre = np.ones((300, 500, 3), dtype=np.uint8) * 235
+    cv2.putText(pre, 'Submit', (100, 100), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (20, 20, 20), 2)
+
+    # Post state has a focus/active highlight box
+    post = pre.copy()
+    cv2.rectangle(post, (90, 70), (220, 120), (0, 160, 255), 3)
+
+    diff = compute_visual_diff(pre, post)
+    assert diff['changed'] is True
+    assert diff['change_type'] == 'LOCAL_CHANGE'
+    assert diff['boxes_count'] >= 1
+    box = diff['bounding_boxes'][0]
+    assert 80 <= box['x'] <= 100
+    assert 60 <= box['y'] <= 80
+
+
+def test_visual_diff_modal_popup():
+    pre = np.ones((400, 600, 3), dtype=np.uint8) * 240
+    cv2.putText(pre, 'Main Screen Content', (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (30, 30, 30), 2)
+
+    # Large modal dialog opens covering 50% of screen
+    post = pre.copy()
+    cv2.rectangle(post, (80, 80), (520, 350), (40, 40, 40), -1)
+    cv2.putText(post, 'Confirm Action Dialog', (120, 150), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (250, 250, 250), 2)
+
+    diff = compute_visual_diff(pre, post)
+    assert diff['changed'] is True
+    assert diff['change_type'] == 'MODAL_OR_PAGE_CHANGE'
+    assert diff['similarity_score'] < 0.90
+    assert diff['changed_area_percentage'] > 15.0
+
+
+def test_verify_visual_state_tool():
+    img_a = np.ones((200, 300, 3), dtype=np.uint8) * 240
+    b64_a = _mat_to_b64(img_a)
+
+    img_b = img_a.copy()
+    cv2.rectangle(img_b, (50, 50), (90, 90), (0, 200, 0), -1)
+    b64_b = _mat_to_b64(img_b)
+
+    # Verify local change expectation
+    success, res_str = verify_visual_state({
+        'pre_screenshot': b64_a,
+        'post_screenshot': b64_b,
+        'expected_change': 'local'
+    })
+    assert success is True
+    res = json.loads(res_str)
+    assert res['changed'] is True
+    assert res['action_verified'] is True
+
+    # Verify none expectation on identical images
+    success, res_none = verify_visual_state({
+        'pre_screenshot': b64_a,
+        'post_screenshot': b64_a,
+        'expected_change': 'none'
+    })
+    assert success is True
+    assert json.loads(res_none)['action_verified'] is True
+
+
+def test_verify_visual_state_validation():
+    success, msg = verify_visual_state({})
+    assert success is False
+    assert 'Missing pre_screenshot parameter' in msg
+
+    success, msg = verify_visual_state({'pre_screenshot': 'corrupt_b64!@#'})
+    assert success is False
+    assert 'Failed to decode pre_screenshot payload' in msg
 
 
 def test_capture_screenshot_validation():
