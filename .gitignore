@@ -24,6 +24,8 @@ venv/
 # Build outputs
 frontend/dist-ssr/
 *.tsbuildinfo
+frontend/vite.config.js
+frontend/vite.config.d.ts
 
 # Logs & temp files
 *.log

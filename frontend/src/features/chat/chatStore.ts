@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { ChatMessage } from '@/types/chat';
 import { AuraBackendAdapter } from '@/types/adapter';
+import { speakAuraResponse, stopAuraSpeech } from '@/utils/speech';
 
 interface ChatState {
   messages: ChatMessage[];
@@ -178,6 +179,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
               : [],
           },
         });
+        speakAuraResponse(outcomeSummary);
         return;
       }
 
@@ -239,6 +241,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
                 })),
               },
             });
+            speakAuraResponse(completionText);
           } else if (updated.state === 'FAILED' || updated.state === 'DENIED') {
             clearInterval(interval);
             const failureText = `Execution stopped: ${updated.error?.message || 'Tool execution rejected or failed.'}`;
@@ -258,6 +261,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
                 specialistRole: task.activeRole,
               },
             });
+            speakAuraResponse(failureText);
           }
         } catch {
           clearInterval(interval);
@@ -312,6 +316,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   stopActiveTask: async (backend) => {
+    stopAuraSpeech();
     try {
       await backend.stop_voice?.();
     } catch {}

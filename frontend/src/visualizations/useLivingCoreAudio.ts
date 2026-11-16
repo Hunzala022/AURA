@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useBackend } from '@/adapters/backendContext';
 import { SpeechLifecycleState } from '@/types/voice';
+import { onAuraSpeechChange } from '@/utils/speech';
 
 export interface UseLivingCoreAudioOptions {
   speechState?: SpeechLifecycleState | null;
@@ -35,8 +36,17 @@ export function useLivingCoreAudio({
 
   // Authoritative real-time state from WebSocket events (0ms latency)
   const [eventSpeechState, setEventSpeechState] = useState<SpeechLifecycleState | null>(null);
+  const [isLocalTtsSpeaking, setIsLocalTtsSpeaking] = useState<boolean>(false);
   const targetTelemetryEnergyRef = useRef<number | null>(null);
   const lastTelemetryTimeRef = useRef<number>(0);
+
+  // Synchronize with local conversational TTS playback
+  useEffect(() => {
+    const unsub = onAuraSpeechChange((speaking) => {
+      setIsLocalTtsSpeaking(speaking);
+    });
+    return () => unsub();
+  }, []);
 
   // Smooth interpolated output values
   const [amplitude, setAmplitude] = useState<number>(0.12);
@@ -84,6 +94,9 @@ export function useLivingCoreAudio({
 
   // Determine effective real-time speech state
   const effectiveSpeechState: SpeechLifecycleState | 'IDLE' = (() => {
+    if (isLocalTtsSpeaking) {
+      return 'SPEAKING';
+    }
     if (isRecording) {
       if (eventSpeechState === 'TRANSCRIBING' || eventSpeechState === 'SPEAKING') {
         return eventSpeechState;
