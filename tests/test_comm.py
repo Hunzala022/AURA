@@ -1,5 +1,6 @@
 import pytest
 from unittest.mock import MagicMock, patch
+from collections import namedtuple
 from agents.comm_agent import (
     TOOL_REGISTRY,
     send_message,
@@ -11,7 +12,11 @@ from agents.comm_agent import (
     composer_value,
     find_message_composer,
     send_and_verify_dispatch,
+    WindowGeometry,
+    UserFocusPreserver,
 )
+
+MockRect = namedtuple("MockRect", ["left", "top", "right", "bottom"])
 
 
 def test_comm_registry():
@@ -35,15 +40,57 @@ def test_set_clipboard_text():
     assert isinstance(res, bool)
 
 
+def test_window_geometry_zones():
+    """Confirms P1 Spatial Scoping accurately classifies window zones."""
+    win_mock = MagicMock()
+    # 1000x1000 window at (0, 0)
+    win_mock.BoundingRectangle = MockRect(left=0, top=0, right=1000, bottom=1000)
+    geom = WindowGeometry(win_mock)
+
+    # 1. Header Zone: Top 22% (top <= 220)
+    header_rect = MockRect(left=300, top=50, right=800, bottom=120)
+    footer_rect = MockRect(left=300, top=850, right=800, bottom=950)
+    assert geom.is_in_header_zone(header_rect) is True
+    assert geom.is_in_header_zone(footer_rect) is False
+
+    # 2. Sidebar Zone: Left 36% (left <= 360)
+    sidebar_rect = MockRect(left=20, top=100, right=300, bottom=600)
+    chat_body_rect = MockRect(left=450, top=200, right=950, bottom=700)
+    assert geom.is_in_sidebar_zone(sidebar_rect) is True
+    assert geom.is_in_sidebar_zone(chat_body_rect) is False
+
+    # 3. Footer Zone: Bottom 30% (bottom >= 700)
+    composer_rect = MockRect(left=350, top=900, right=950, bottom=980)
+    assert geom.is_in_footer_zone(composer_rect) is True
+    assert geom.is_in_footer_zone(header_rect) is False
+
+    # 4. Chat History Zone
+    assert geom.is_in_chat_history_zone(chat_body_rect) is True
+    assert geom.is_in_chat_history_zone(sidebar_rect) is False
+
+
+def test_user_focus_preserver():
+    """Confirms P2 Focus Preserver captures and restores state seamlessly."""
+    with patch("agents.comm_agent.get_current_foreground_window", return_value=12345):
+        with patch("agents.comm_agent.get_cursor_position", return_value=(500, 400)):
+            with patch("agents.comm_agent.restore_foreground_window") as mock_restore_win:
+                with patch("agents.comm_agent.restore_cursor_position") as mock_restore_cursor:
+                    with UserFocusPreserver(restore_cursor=True) as preserver:
+                        assert preserver.prev_hwnd == 12345
+                        assert preserver.prev_cursor == (500, 400)
+
+                    # Verify restoration was invoked upon context exit
+                    mock_restore_win.assert_called_once_with(12345)
+                    mock_restore_cursor.assert_called_once_with(500, 400)
+
+
 def test_is_target_chat_active_with_window_title():
     """Confirms target chat is recognized when contact name is in window title."""
     auto_mock = MagicMock()
     win_mock = MagicMock()
     win_mock.Name = "Ali - Telegram"
 
-    # Active chat matches
     assert is_target_chat_active(auto_mock, win_mock, "Ali") is True
-    # Different contact does not match
     assert is_target_chat_active(auto_mock, win_mock, "Sara") is False
 
 
@@ -83,7 +130,6 @@ def test_enter_message_draft_handling():
     with patch("agents.comm_agent.time.sleep"):
         ok, msg = enter_message_like_human(auto_mock, win_mock, box_mock, "New message", preserve_draft=False)
         assert ok is True
-        # Verify SendKeys('{Ctrl}a{Back}') was called to clear
         auto_mock.SendKeys.assert_any_call('{Ctrl}a{Back}')
 
 
@@ -121,7 +167,6 @@ def test_send_message_auto_fills_recipient_control_name():
     }
     with patch("agents.comm_agent.find_application_window", return_value=None):
         ok, msg = send_message(params)
-        # Should not fail with missing parameter; fails because app window is not open
         assert ok is False
         assert "not found" in msg.lower()
         assert params.get('recipient_control_name') == 'Ali'
@@ -137,7 +182,6 @@ def test_send_message_emoji_and_multiline_support():
     with patch("agents.comm_agent.find_application_window", return_value=None):
         ok, msg = send_message(params)
         assert ok is False
-        # Ensures it didn't fail at parameter parsing or emoji checks
         assert "not found" in msg.lower()
 
 
