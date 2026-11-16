@@ -141,6 +141,15 @@ def _init_win32_clipboard():
     return user32, kernel32, shell32
 
 
+def _safe_open_clipboard(user32, max_retries: int = 5, delay: float = 0.04) -> bool:
+    """Attempts to open clipboard with retry loop to handle Windows clipboard contention."""
+    for _ in range(max_retries):
+        if user32.OpenClipboard(None):
+            return True
+        time.sleep(delay)
+    return False
+
+
 def set_clipboard_files(file_paths: List[str]) -> bool:
     """
     Streams local file paths into the Windows Clipboard as a native CF_HDROP shell object.
@@ -176,7 +185,7 @@ def set_clipboard_files(file_paths: List[str]) -> bool:
         ctypes.memmove(p_mem, payload, len(payload))
         kernel32.GlobalUnlock(h_mem)
 
-        if not user32.OpenClipboard(None):
+        if not _safe_open_clipboard(user32):
             return False
         try:
             user32.EmptyClipboard()
@@ -193,7 +202,7 @@ def get_clipboard_files() -> List[str]:
     """Reads back file paths currently registered on the Windows clipboard (CF_HDROP)."""
     try:
         user32, _, shell32 = _init_win32_clipboard()
-        if not user32.OpenClipboard(None):
+        if not _safe_open_clipboard(user32):
             return []
         try:
             h_drop = user32.GetClipboardData(15)
