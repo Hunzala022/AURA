@@ -90,6 +90,17 @@ def test_policy_risk_evaluation():
     assert evaluate_risk('delete_file', {'path': 'safe_notes.txt'}) == 'HIGH'
     assert evaluate_risk('send_message', {'contact': 'Alice', 'text': 'Hi'}) == 'HIGH'
 
+    # Read-only web inspection tools classified as MEDIUM risk (zero friction for web browsing)
+    assert evaluate_risk('navigate_and_read', {'url': 'https://example.com/docs'}) == 'MEDIUM'
+    assert evaluate_risk('web_search', {'query': 'python release notes'}) == 'MEDIUM'
+    assert evaluate_risk('get_accessibility_snapshot', {'url': 'https://example.com'}) == 'MEDIUM'
+
+    # Mutating / external-action tools remain strictly HIGH risk
+    assert evaluate_risk('browser_click', {'url': 'https://example.com', 'selector': '#submit'}) == 'HIGH'
+    assert evaluate_risk('browser_fill', {'url': 'https://example.com', 'selector': '#user', 'text': 'admin'}) == 'HIGH'
+    assert evaluate_risk('run_system_command', {'command': 'dir'}) == 'HIGH'
+    assert evaluate_risk('overwrite_file', {'path': 'important.txt'}) == 'HIGH'
+
     # Directory copy escalation
     assert evaluate_risk('copy_file', {'source': 'C:\\Windows', 'destination': 'C:\\dest'}) == 'HIGH'
 
