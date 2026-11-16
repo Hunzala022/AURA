@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useBackend } from '@/adapters/backendContext';
 import { useQuery } from '@tanstack/react-query';
 import { AuraLivingCore } from '@/visualizations/AuraLivingCore';
+import { useLivingCoreAudio } from '@/visualizations/useLivingCoreAudio';
 import { useUiStore } from '@/store/uiStore';
 import { useChatStore } from '@/features/chat/chatStore';
 import { Task } from '@/types/task';
@@ -152,6 +153,17 @@ export const HomePage: React.FC = () => {
 
   const activeTask: Task | undefined = inFlightTask ?? recentFinishedTask;
 
+  // Audio-reactive living core dynamics (driven by backend WS telemetry & vocal harmonics)
+  const {
+    amplitude,
+    effectiveSpeechState,
+    waveBars,
+  } = useLivingCoreAudio({
+    speechState: voice?.lifecycleState,
+    isRecording,
+    taskState: activeTask?.state,
+  });
+
   // Elapsed timer
   useEffect(() => {
     if (!activeTask || activeTask.state === 'PAUSED' || activeTask.state === 'COMPLETED') {
@@ -224,12 +236,14 @@ export const HomePage: React.FC = () => {
       <div className="w-full flex flex-col items-center justify-center pt-1">
         <AuraLivingCore
           taskState={activeTask ? activeTask.state : 'IDLE'}
-          speechState={voice?.lifecycleState}
+          speechState={effectiveSpeechState}
           activeRole={activeTask?.activeRole}
           activeToolName={activeTask?.steps[activeTask.currentStepIndex]?.toolName}
           progressPercent={
             activeTask ? Math.round(((activeTask.currentStepIndex + 1) / activeTask.totalSteps) * 100) : 0
           }
+          amplitude={amplitude}
+          waveBars={waveBars}
           onClick={() => {
             if (activeTask) {
               setCurrentRoute('tasks');
