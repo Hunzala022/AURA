@@ -7,6 +7,7 @@ import pytest
 from PIL import Image, ImageDraw
 from agents.vision_agent import (
     TOOL_REGISTRY,
+    VisionAgent,
     _find_by_ocr,
     _find_by_template,
     _find_host_monitor,
@@ -20,6 +21,7 @@ from agents.vision_agent import (
     vision_locate_element,
     capture_screenshot,
 )
+from contracts.interfaces import IVisionToolProvider
 
 
 def _generate_test_image_b64(text: str, pos=(200, 120), size=(600, 300)) -> str:
@@ -59,7 +61,19 @@ def _mat_to_b64(mat: np.ndarray) -> str:
 def test_vision_registry():
     assert 'capture_screenshot' in TOOL_REGISTRY
     assert 'vision_locate_element' in TOOL_REGISTRY
-    assert 'verify_visual_state' in TOOL_REGISTRY
+    assert len(TOOL_REGISTRY) == 2
+    assert 'verify_visual_state' not in TOOL_REGISTRY
+
+
+def test_vision_agent_protocol_conformance():
+    agent = VisionAgent()
+    assert isinstance(agent, IVisionToolProvider)
+    res = agent.vision_locate_element('', '')
+    assert res['found'] is False
+    res_snap = agent.capture_screenshot('')
+    assert res_snap['success'] is False
+    res_diff = agent.verify_visual_state('')
+    assert res_diff['verified'] is False
 
 
 def test_text_similarity_and_normalization():

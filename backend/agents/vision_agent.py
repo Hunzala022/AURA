@@ -3,6 +3,7 @@ import base64
 import difflib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import cv2
@@ -11,8 +12,16 @@ import requests
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, ValidationError
 
-OLLAMA_API = 'http://localhost:11434'
-MODEL_NAME = 'aura-qwen:latest'
+OLLAMA_API = os.getenv('OLLAMA_API', 'http://localhost:11434')
+
+# Unified model tag binding to avoid multi-model VRAM OOM on RTX 3060 (5.2GB cap)
+try:
+    from core.control_plane import MODEL_NAME as UNIFIED_MODEL_NAME
+except Exception:
+    UNIFIED_MODEL_NAME = 'aura-qwen:q4'
+
+MODEL_NAME = os.getenv('AURA_VISION_MODEL', os.getenv('AURA_MODEL_NAME', UNIFIED_MODEL_NAME))
+
 _OCR_ENGINE = None
 _CANONICAL_TEMPLATES = None
 _DPI_INITIALIZED = False
@@ -731,8 +740,46 @@ def capture_screenshot(parameters):
         return False, 'Screenshot save/verification failed'
 
 
+class VisionAgent:
+    """Class wrapper implementing IVisionToolProvider protocol."""
+
+    def vision_locate_element(self, window_title: str, element_description: str) -> dict:
+        """Locate element in window satisfying IVisionToolProvider protocol."""
+        success, output = vision_locate_element({
+            'window_title': window_title,
+            'element_description': element_description,
+        })
+        if success:
+            try:
+                return json.loads(output)
+            except Exception:
+                return {'found': True, 'raw': output}
+        return {'found': False, 'error': output}
+
+    def capture_screenshot(self, output_path: str, **kwargs) -> dict:
+        """Capture screenshot satisfying IVisionToolProvider protocol."""
+        params = {'output_path': output_path}
+        params.update(kwargs)
+        success, output = capture_screenshot(params)
+        return {'success': success, 'message': output, 'output_path': output_path}
+
+    def verify_visual_state(self, pre_screenshot: str, post_screenshot: str | None = None, **kwargs) -> dict:
+        """Verify visual state transition between pre and post action states."""
+        params = {'pre_screenshot': pre_screenshot}
+        if post_screenshot:
+            params['post_screenshot'] = post_screenshot
+        params.update(kwargs)
+        success, output = verify_visual_state(params)
+        if success:
+            try:
+                return json.loads(output)
+            except Exception:
+                return {'verified': True, 'raw': output}
+        return {'verified': False, 'error': output}
+
+
+# Canonical tool registry strictly matching backend/core/tools.py registrations
 TOOL_REGISTRY = {
     'vision_locate_element': vision_locate_element,
     'capture_screenshot': capture_screenshot,
-    'verify_visual_state': verify_visual_state,
 }
