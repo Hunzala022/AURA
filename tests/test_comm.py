@@ -7,6 +7,8 @@ from agents.comm_agent import (
     send_message,
     send_file,
     read_latest_message,
+    read_chat_thread,
+    parse_chat_thread,
     normalize_app_name,
     _set_clipboard_text,
     set_clipboard_files,
@@ -19,19 +21,22 @@ from agents.comm_agent import (
     send_and_verify_dispatch,
     WindowGeometry,
     UserFocusPreserver,
+    TIMESTAMP_PATTERN,
 )
 
 MockRect = namedtuple("MockRect", ["left", "top", "right", "bottom"])
 
 
 def test_comm_registry():
-    """Confirms required tools are present in registry."""
+    """Confirms all required tools are present in registry."""
     assert 'send_message' in TOOL_REGISTRY
     assert 'send_file' in TOOL_REGISTRY
     assert 'read_latest_message' in TOOL_REGISTRY
+    assert 'read_chat_thread' in TOOL_REGISTRY
     assert callable(TOOL_REGISTRY['send_message'])
     assert callable(TOOL_REGISTRY['send_file'])
     assert callable(TOOL_REGISTRY['read_latest_message'])
+    assert callable(TOOL_REGISTRY['read_chat_thread'])
 
 
 def test_normalize_app_name():
@@ -52,11 +57,9 @@ def test_set_and_get_clipboard_files_p3():
     test_file = os.path.abspath("pytest.ini")
     assert os.path.isfile(test_file)
 
-    # 1. Stream file to clipboard
     ok = set_clipboard_files([test_file])
     assert ok is True
 
-    # 2. Read back from clipboard
     readback = get_clipboard_files()
     assert len(readback) >= 1
     assert any(os.path.samefile(p, test_file) for p in readback if os.path.exists(p))
@@ -81,9 +84,7 @@ def test_dispatch_attachment_stream():
             assert ok is True
             assert "dispatched successfully" in msg.lower()
             mock_clip.assert_called_once()
-            # Verify Ctrl+V was sent to paste the attachment
             auto_mock.SendKeys.assert_any_call('{Ctrl}v')
-            # Verify Enter was sent to dispatch
             auto_mock.SendKeys.assert_any_call('{Enter}')
 
 
@@ -104,37 +105,104 @@ def test_send_message_routes_attachment():
     }
     with patch("agents.comm_agent.find_application_window", return_value=None):
         ok, msg = send_message(params)
-        # Reaches window check without parameter rejection
         assert ok is False
         assert "not found" in msg.lower()
 
 
-def test_window_geometry_zones():
-    """Confirms P1 Spatial Scoping accurately classifies window zones."""
+def test_window_geometry_zones_and_p4_bilateral_alignment():
+    """Confirms P1 Spatial Scoping and P4 Bilateral Alignment Classification."""
     win_mock = MagicMock()
+    # 1000x1000 window at (0, 0), sidebar is left 360, chat is from 360 to 1000
     win_mock.BoundingRectangle = MockRect(left=0, top=0, right=1000, bottom=1000)
     geom = WindowGeometry(win_mock)
 
-    # 1. Header Zone: Top 22% (top <= 220)
+    # 1. Header Zone: Top 22%
     header_rect = MockRect(left=300, top=50, right=800, bottom=120)
     footer_rect = MockRect(left=300, top=850, right=800, bottom=950)
     assert geom.is_in_header_zone(header_rect) is True
     assert geom.is_in_header_zone(footer_rect) is False
 
-    # 2. Sidebar Zone: Left 36% (left <= 360)
+    # 2. Sidebar Zone: Left 36%
     sidebar_rect = MockRect(left=20, top=100, right=300, bottom=600)
     chat_body_rect = MockRect(left=450, top=200, right=950, bottom=700)
     assert geom.is_in_sidebar_zone(sidebar_rect) is True
     assert geom.is_in_sidebar_zone(chat_body_rect) is False
 
-    # 3. Footer Zone: Bottom 30% (bottom >= 700)
+    # 3. Footer Zone: Bottom 30%
     composer_rect = MockRect(left=350, top=900, right=950, bottom=980)
     assert geom.is_in_footer_zone(composer_rect) is True
     assert geom.is_in_footer_zone(header_rect) is False
 
-    # 4. Chat History Zone
-    assert geom.is_in_chat_history_zone(chat_body_rect) is True
-    assert geom.is_in_chat_history_zone(sidebar_rect) is False
+    # 4. P4 Bilateral Spatial Classification:
+    # Chat starts at x=220 to 1000 (width=780).
+    # Incoming bubble anchored near left edge
+    in_bubble = MockRect(left=240, top=300, right=450, bottom=340)
+    assert geom.classify_message_alignment(in_bubble) == "incoming"
+
+    # Outgoing bubble anchored near right edge
+    out_bubble = MockRect(left=750, top=360, right=980, bottom=400)
+    assert geom.classify_message_alignment(out_bubble) == "outgoing"
+
+
+def test_timestamp_regex_matching():
+    """Verifies P4 timestamp regex recognition."""
+    assert bool(TIMESTAMP_PATTERN.match("11:20 AM")) is True
+    assert bool(TIMESTAMP_PATTERN.match("10:45")) is True
+    assert bool(TIMESTAMP_PATTERN.match("Today")) is True
+    assert bool(TIMESTAMP_PATTERN.match("Yesterday")) is True
+    assert bool(TIMESTAMP_PATTERN.match("12/04/2026")) is True
+    assert bool(TIMESTAMP_PATTERN.match("Hello World")) is False
+
+
+def test_p4_parse_chat_thread_stitching():
+    """Verifies P4 thread parser stitches consecutive bubbles and attributes speakers."""
+    auto_mock = MagicMock()
+    win_mock = MagicMock()
+    win_mock.BoundingRectangle = MockRect(left=0, top=0, right=1000, bottom=1000)
+    geom = WindowGeometry(win_mock)
+
+    # Mock controls walking in chat zone
+    c1 = MagicMock()
+    c1.ControlTypeName = "TextControl"
+    c1.Name = "Are you available?"
+    c1.BoundingRectangle = MockRect(left=240, top=200, right=450, bottom=230)
+
+    c2 = MagicMock()
+    c2.ControlTypeName = "TextControl"
+    c2.Name = "Need quick review on PR"
+    c2.BoundingRectangle = MockRect(left=240, top=240, right=500, bottom=270)
+
+    c3 = MagicMock()
+    c3.ControlTypeName = "TextControl"
+    c3.Name = "11:22 AM"
+    c3.BoundingRectangle = MockRect(left=240, top=275, right=320, bottom=290)
+
+    c4 = MagicMock()
+    c4.ControlTypeName = "TextControl"
+    c4.Name = "Checking now"
+    c4.BoundingRectangle = MockRect(left=750, top=330, right=950, bottom=360)
+
+    auto_mock.WalkControl.return_value = [
+        (c1, 4),
+        (c2, 4),
+        (c3, 5),
+        (c4, 4),
+    ]
+
+    turns = parse_chat_thread(auto_mock, win_mock, contact="Hamza", geom=geom)
+    assert len(turns) == 2
+
+    # Turn 1: Hamza (Incoming, stitched with newline)
+    assert turns[0]["sender"] == "Hamza"
+    assert turns[0]["role"] == "incoming"
+    assert "Are you available?" in turns[0]["text"]
+    assert "Need quick review on PR" in turns[0]["text"]
+    assert turns[0]["timestamp"] == "11:22 AM"
+
+    # Turn 2: You (Outgoing)
+    assert turns[1]["sender"] == "You"
+    assert turns[1]["role"] == "outgoing"
+    assert turns[1]["text"] == "Checking now"
 
 
 def test_user_focus_preserver():

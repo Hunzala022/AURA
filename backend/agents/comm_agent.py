@@ -3,7 +3,7 @@ A.U.R.A. 1.0 Universal Communication Specialist Agent
 Universal Desktop Communication Engine: Works across ANY application (WhatsApp,
 Telegram, Discord, Slack, Teams, Skype, Messenger, Notepad, etc.) without external APIs.
 
-High-Performance, Stealth & Multi-Modal Architecture:
+High-Performance, Stealth, Multi-Modal & Inbound Thread Intelligence:
 - [P1] Spatial Scoping & Tree Pruning: 10x faster execution by partitioning the UI
   into Header (top 22%), Sidebar (left 35%), and Footer (bottom 25%) bounding zones.
 - [P2] User Focus Preservation: Captures user's active window and mouse coordinates,
@@ -11,6 +11,9 @@ High-Performance, Stealth & Multi-Modal Architecture:
 - [P3] Native File & Image Attachment Streaming: Streams any local file (PDF, images,
   documents, spreadsheets, audio, video) via 64-bit Windows Shell CF_HDROP clipboard
   injection without any third-party cloud API dependencies.
+- [P4] Autonomous Conversational Thread Ingestion: Extracts structured dialogue turns
+  with bilateral spatial alignment (Left = Contact, Right = You), noise/status filtering,
+  timestamp attribution, and rapid-fire multi-bubble stitching.
 - Context-Aware Chat Identification: Verifies active chat, never sends to wrong chat.
 - Safe Contact Search & Disambiguation: Intelligently finds & confirms contact.
 - Natural Human Typing: Variable rhythm, micro-pauses, smooth Bezier mouse trajectories.
@@ -83,6 +86,23 @@ ATTACHMENT_SEND_BUTTONS = [
     "Send 1 file",
 ]
 
+# P4: Regex patterns for timestamp extraction and noise filtering
+TIMESTAMP_PATTERN = re.compile(
+    r'^(?:(?:\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM|am|pm)?)|'
+    r'(?:\d{1,2}/\d{1,2}/\d{2,4})|'
+    r'(?:Yesterday|Today|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday))$',
+    re.IGNORECASE
+)
+
+STATUS_KEYWORDS = {"read", "delivered", "sent", "pending", "viewed", "✓", "✓✓", "seen"}
+
+STATIC_UI_NOISE = {
+    "type a message", "write a message", "message", "search", "send", "menu",
+    "status", "call", "video call", "online", "typing...", "last seen", "mute",
+    "info", "attach", "more options", "emoji", "voice message", "record",
+    "chats", "status", "channels", "communities", "settings", "disappearing messages"
+}
+
 
 # =========================================================================
 # P3: NATIVE FILE & IMAGE ATTACHMENT STREAMING (CF_HDROP 64-BIT SAFE)
@@ -140,12 +160,11 @@ def set_clipboard_files(file_paths: List[str]) -> bool:
         dropfiles.pt_x = 0
         dropfiles.pt_y = 0
         dropfiles.fNC = 0
-        dropfiles.fWide = 1  # UTF-16LE wide character paths
+        dropfiles.fWide = 1
 
         encoded_paths = b"".join(p.encode("utf-16le") + b"\x00\x00" for p in valid_paths) + b"\x00\x00"
         payload = bytes(dropfiles) + encoded_paths
 
-        # GMEM_MOVEABLE (0x0002) | GMEM_ZEROINIT (0x0040)
         h_mem = kernel32.GlobalAlloc(0x0042, len(payload))
         if not h_mem:
             return False
@@ -161,7 +180,6 @@ def set_clipboard_files(file_paths: List[str]) -> bool:
             return False
         try:
             user32.EmptyClipboard()
-            # 15 = CF_HDROP
             res = user32.SetClipboardData(15, h_mem)
             return bool(res)
         finally:
@@ -203,16 +221,13 @@ def dispatch_attachment_stream(auto, win, box, file_paths: List[str], caption: s
     4. Submits attachment via Enter or modal Send button.
     5. Confirms dispatch.
     """
-    # Verify files on disk first
     existing = [p for p in file_paths if os.path.isfile(p)]
     if not existing:
         return False, f"Attachment file(s) not found on disk: {file_paths}"
 
-    # Step 1: Set clipboard files
     if not set_clipboard_files(existing):
         return False, "Failed to stream attachment to Windows Clipboard."
 
-    # Step 2: Focus composer and trigger attachment paste
     if not move_pointer_to(auto, box):
         box.Click()
     else:
@@ -221,15 +236,11 @@ def dispatch_attachment_stream(auto, win, box, file_paths: List[str], caption: s
     box.SetFocus()
     typing_pause()
 
-    # Paste file stream
     auto.SendKeys('{Ctrl}v')
-    # Allow app UI to load preview modal (image rendering, thumbnail extraction)
     human_delay()
 
-    # Step 3: Handle caption if provided
     if caption and caption.strip():
         caption_box = None
-        # Look for caption input control in the modal
         for cand in CAPTION_BOX_CANDIDATES:
             c = win.EditControl(searchDepth=MODAL_DEPTH, Name=cand)
             if c.Exists(0, 0):
@@ -237,7 +248,6 @@ def dispatch_attachment_stream(auto, win, box, file_paths: List[str], caption: s
                 break
 
         if not caption_box:
-            # Fallback: Check for any currently focused EditControl in the preview modal
             try:
                 focused = auto.GetFocusedControl()
                 if focused and focused.ControlTypeName in {"EditControl", "DocumentControl"}:
@@ -249,17 +259,14 @@ def dispatch_attachment_stream(auto, win, box, file_paths: List[str], caption: s
             enter_message_like_human(auto, win, caption_box, caption.strip(), preserve_draft=False)
             typing_pause()
         else:
-            # If no dedicated caption box found, type text directly (many apps take caption from keyboard focus)
             for ch in caption.strip():
                 auto.SendUnicodeChar(ch)
                 time.sleep(random.uniform(0.04, 0.08))
             typing_pause()
 
-    # Step 4: Dispatch attachment modal via Enter or Send Button
     auto.SendKeys('{Enter}')
     human_delay()
 
-    # Check if modal requires explicit Send button click
     send_btn = None
     for cand in ATTACHMENT_SEND_BUTTONS:
         btn = win.ButtonControl(searchDepth=MODAL_DEPTH, Name=cand)
@@ -361,14 +368,14 @@ class UserFocusPreserver:
 
 
 # =========================================================================
-# P1: SPATIAL SCOPING & TREE PRUNING (10X SPEEDUP & ZERO UI FREEZING)
+# P1 & P4: SPATIAL SCOPING & BILATERAL ALIGNMENT CLASSIFIER
 # =========================================================================
 
 class WindowGeometry:
     """
     Calculates spatial boundary zones for desktop messaging windows.
-    Enables rapid coordinate-based filtering to discard 90%+ irrelevant nodes
-    before invoking expensive accessibility property queries.
+    Enables rapid coordinate-based filtering to discard 90%+ irrelevant nodes,
+    and performs Bilateral Spatial Alignment (P4) to classify Incoming vs Outgoing messages.
     """
     def __init__(self, win):
         self.win = win
@@ -435,6 +442,36 @@ class WindowGeometry:
         except Exception:
             return True
 
+    def classify_message_alignment(self, rect) -> str:
+        """
+        [P4] Bilateral Spatial Classification:
+        In 99% of chat apps, Incoming messages dock to the Left and Outgoing dock to the Right.
+        Calculates anchor proximity within the chat pane:
+          - Left margin < Right margin => 'incoming'
+          - Right margin < Left margin => 'outgoing'
+          - Centered badge (dates/notices) => 'center'
+        """
+        try:
+            if not isinstance(getattr(rect, 'left', None), (int, float)):
+                return "unknown"
+
+            chat_left = self.history_left_x
+            chat_right = self.right
+            chat_w = max(1, chat_right - chat_left)
+
+            left_margin = rect.left - chat_left
+            right_margin = chat_right - rect.right
+
+            # Detect centered notices (e.g. date badges, end-to-end encryption labels)
+            if abs(left_margin - right_margin) < 45 and (rect.right - rect.left) < (chat_w * 0.45):
+                return "center"
+
+            if left_margin < right_margin:
+                return "incoming"
+            return "outgoing"
+        except Exception:
+            return "unknown"
+
 
 # =========================================================================
 # UTILITIES & REUSABLE HELPERS
@@ -449,8 +486,7 @@ def _set_clipboard_text(text: str) -> bool:
     except Exception:
         pass
     try:
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
+        user32, kernel32, _ = _init_win32_clipboard()
         CF_UNICODETEXT = 13
         GMEM_MOVEABLE = 0x0002
 
@@ -576,7 +612,7 @@ def get_active_chat_recipient(auto, win, geom: Optional[WindowGeometry] = None) 
             if not name or len(name) > 80:
                 continue
 
-            if name.casefold() in {"call", "video call", "search", "menu", "more options", "attach", "mute", "info"}:
+            if name.casefold() in STATIC_UI_NOISE:
                 continue
 
             ctrl_type = control.ControlTypeName
@@ -877,12 +913,10 @@ def send_and_verify_dispatch(auto, win, box, text: str, geom: Optional[WindowGeo
     box.SendKeys('{Enter}')
     human_delay()
 
-    # Dispatch Verification Check 1: Composer box cleared (Instant 0ms check)
     remaining = composer_value(box)
     if not remaining or remaining.strip() == "":
         return True, "Message dispatched successfully (composer cleared)."
 
-    # If text still in box, check for Send Button strictly in the Footer Zone
     send_btn = None
     for cand_name in ["Send", "Send message", "Send Message"]:
         btn = win.ButtonControl(searchDepth=FOOTER_DEPTH, Name=cand_name)
@@ -922,6 +956,118 @@ def send_and_verify_dispatch(auto, win, box, text: str, geom: Optional[WindowGeo
 
 
 # =========================================================================
+# P4: AUTONOMOUS CONVERSATIONAL THREAD INGESTION ENGINE
+# =========================================================================
+
+def parse_chat_thread(auto, win, contact: str = '', geom: Optional[WindowGeometry] = None, max_turns: int = 10) -> List[Dict[str, Any]]:
+    """
+    [P4] Intelligent Conversational Thread Parser:
+    Extracts structured dialogue turns from the active chat pane.
+    - Scoped strictly to Chat History Zone (P1).
+    - Bilateral Spatial Alignment: Incoming on Left (contact), Outgoing on Right ('You').
+    - Chronological vertical sorting.
+    - Noise, UI controls, and tick badges stripped.
+    - Multi-bubble turn stitching: Combines rapid-fire bubbles into single turns.
+    """
+    if geom is None:
+        geom = WindowGeometry(win)
+
+    target_contact = contact.strip() if contact else get_active_chat_recipient(auto, win, geom)
+    if not target_contact:
+        target_contact = "Contact"
+
+    raw_items: List[Dict[str, Any]] = []
+
+    for ctrl, depth in auto.WalkControl(win, maxDepth=HISTORY_DEPTH):
+        try:
+            r = getattr(ctrl, 'BoundingRectangle', None)
+            if not r or not geom.is_in_chat_history_zone(r):
+                continue
+        except Exception:
+            continue
+
+        c_type = getattr(ctrl, 'ControlTypeName', '')
+        if c_type in {"TextControl", "ListItemControl", "DataItemControl"}:
+            name = (getattr(ctrl, 'Name', '') or "").strip()
+            if not name or len(name) < 1:
+                continue
+
+            name_lower = name.casefold()
+
+            # Skip common static UI noise
+            if name_lower in STATIC_UI_NOISE:
+                continue
+
+            # Classify node type
+            if TIMESTAMP_PATTERN.match(name):
+                raw_items.append({
+                    "top": r.top, "bottom": r.bottom, "left": r.left, "right": r.right,
+                    "text": name, "kind": "timestamp"
+                })
+            elif name_lower in STATUS_KEYWORDS:
+                raw_items.append({
+                    "top": r.top, "bottom": r.bottom, "left": r.left, "right": r.right,
+                    "text": name, "kind": "status"
+                })
+            else:
+                align = geom.classify_message_alignment(r)
+                if align in {"incoming", "outgoing"}:
+                    raw_items.append({
+                        "top": r.top, "bottom": r.bottom, "left": r.left, "right": r.right,
+                        "text": name, "kind": "bubble", "role": align
+                    })
+
+    # Chronological sort: Top-to-bottom, left-to-right
+    raw_items.sort(key=lambda item: (item["top"], item["left"]))
+
+    # Multi-bubble turn stitching
+    turns: List[Dict[str, Any]] = []
+    current_turn: Optional[Dict[str, Any]] = None
+
+    for item in raw_items:
+        if item["kind"] == "timestamp":
+            if current_turn and not current_turn.get("timestamp"):
+                current_turn["timestamp"] = item["text"]
+            continue
+
+        if item["kind"] == "status":
+            if current_turn and current_turn.get("role") == "outgoing":
+                current_turn["status"] = item["text"]
+            continue
+
+        if item["kind"] == "bubble":
+            role = item["role"]
+            sender = target_contact if role == "incoming" else "You"
+            text = item["text"]
+
+            # Stitch with current turn if from same sender in close vertical proximity (<120px)
+            if (
+                current_turn and
+                current_turn["role"] == role and
+                (item["top"] - current_turn.get("_last_bottom", item["top"])) < 120
+            ):
+                current_turn["text"] += "\n" + text
+                current_turn["_last_bottom"] = item["bottom"]
+            else:
+                current_turn = {
+                    "sender": sender,
+                    "role": role,
+                    "text": text,
+                    "timestamp": "",
+                    "status": "",
+                    "_last_bottom": item["bottom"]
+                }
+                turns.append(current_turn)
+
+    # Return latest max_turns turns
+    recent_turns = turns[-max_turns:]
+    for t in recent_turns:
+        t.pop("_last_bottom", None)
+
+    return recent_turns
+
+
+# =========================================================================
 # PUBLIC AGENT TOOLS (TOOL_REGISTRY)
 # =========================================================================
 
@@ -944,7 +1090,6 @@ def send_message(parameters: Dict[str, Any]) -> Tuple[bool, str]:
       - message_box_name: Optional message box name (defaults to 'Type a message')
       - preserve_draft: Optional boolean; if False (default), clears any old draft cleanly
     """
-    # 1. Extract P3 Attachment parameters before strict schema validation
     file_path = parameters.pop('file_path', None) or parameters.pop('attachment_path', None)
     file_paths = parameters.pop('file_paths', None)
     all_attachments: List[str] = []
@@ -953,11 +1098,9 @@ def send_message(parameters: Dict[str, Any]) -> Tuple[bool, str]:
     if file_paths and isinstance(file_paths, list):
         all_attachments.extend(str(p) for p in file_paths)
 
-    # 2. Parameter normalization & defaults
     if not parameters.get('app_name') or not parameters.get('contact'):
         return False, "Missing mandatory parameters: app_name and contact are required."
 
-    # If text is omitted but attachment is present, default caption to empty
     if not parameters.get('text'):
         if all_attachments:
             parameters['text'] = ''
@@ -967,7 +1110,6 @@ def send_message(parameters: Dict[str, Any]) -> Tuple[bool, str]:
     if not parameters.get('recipient_control_name'):
         parameters['recipient_control_name'] = parameters['contact']
 
-    # 3. Contract validation
     try:
         from core.tools import validate_parameters
         parameters = validate_parameters('send_message', parameters)
@@ -984,56 +1126,45 @@ def send_message(parameters: Dict[str, Any]) -> Tuple[bool, str]:
     except Exception as exc:
         logger.debug("Contract validation handled: %s", exc)
 
-    # 4. Persistent Rate Limiter Check
     try:
         if not COMM_RATE_LIMITER.check_limit(parameters['app_name']):
             return False, "Communication rate limit exceeded (hourly/daily quota protected)."
     except Exception as rle:
         logger.warning("Rate limiter check warning: %s; proceeding in safe mode.", rle)
 
-    # 5. Universal Windows UI Automation
     try:
         import uiautomation as auto
     except ImportError:
         return False, "uiautomation library is not available in the current environment."
 
-    # P2: Wrap execution in UserFocusPreserver so user's active window/cursor are never hijacked!
     with UserFocusPreserver(restore_cursor=True):
         try:
-            # Step A: Locate and activate the application window across ANY software
             win = find_application_window(auto, parameters['app_name'], timeout=4.0)
             if not win:
                 return False, f"Application window matching '{parameters['app_name']}' not found. Please ensure the app is open."
 
-            # Calculate spatial geometry once for the window
             geom = WindowGeometry(win)
 
-            # Step B: Identify & Navigate to Contact Chat (With strict anti-wrong-chat protection)
             contact_name = parameters['contact']
             search_bar = parameters.get('search_bar_name', 'Search')
             chat_ok, chat_msg = select_contact_chat(auto, win, contact_name, search_bar, geom=geom)
             if not chat_ok:
                 return False, chat_msg
 
-            # Step C: Locate Message Composer (P1 Scoped to Footer Zone)
             box_name = parameters.get('message_box_name', 'Type a message')
             box = find_message_composer(auto, win, box_name, geom=geom)
             if not box:
                 return False, f"Message composer input not found in '{parameters['app_name']}'. Please check chat window."
 
-            # Step D: Route to Attachment Stream or Text Message
             if all_attachments:
-                # [P3] Native Attachment Streaming Flow
                 caption = parameters.get('text', '')
                 return dispatch_attachment_stream(auto, win, box, all_attachments, caption=caption)
 
-            # Normal Text Message Flow
             preserve_draft = parameters.get('preserve_draft', False)
             type_ok, type_msg = enter_message_like_human(auto, win, box, parameters['text'], preserve_draft=preserve_draft)
             if not type_ok:
                 return False, type_msg
 
-            # Step E: Dispatch & Verify Message (P1 Scoped)
             send_ok, send_msg = send_and_verify_dispatch(auto, win, box, parameters['text'], geom=geom)
             return send_ok, send_msg
 
@@ -1059,18 +1190,34 @@ def send_file(parameters: Dict[str, Any]) -> Tuple[bool, str]:
     if not file_path and not file_paths:
         return False, "Missing mandatory parameter: file_path or file_paths is required."
 
-    # Delegate to send_message which encapsulates P1, P2, and P3 pipelines
     return send_message(parameters)
 
 
 def read_latest_message(parameters: Dict[str, Any]) -> Tuple[bool, str]:
     """
-    Universal Read Latest Message Tool:
-    Reads visible incoming and outgoing messages from any chat application window.
-    Enhanced with P1 Spatial Scoping and P2 User Focus Preservation.
+    Universal Inbound Dialogue Reader:
+    Reads and structures conversation turns from any chat application window.
+    Enhanced with:
+      - [P1] Spatial Scoping & Tree Pruning
+      - [P2] User Focus Preservation
+      - [P4] Bilateral Spatial Alignment & Turn Stitching (Incoming vs Outgoing)
+    Parameters:
+      - app_name: Name of the target application (required)
+      - contact: Optional recipient to verify/open before reading
+      - max_turns: Optional maximum conversation turns to return (default 7)
     """
     if not parameters.get('app_name'):
         return False, "Missing mandatory parameter: app_name."
+
+    # Pop non-strict schema parameters before validation
+    contact = parameters.pop('contact', None)
+    max_turns = int(parameters.pop('max_turns', 7))
+
+    try:
+        from core.tools import validate_parameters
+        parameters = validate_parameters('read_latest_message', parameters)
+    except Exception as exc:
+        logger.debug("read_latest_message validation notice: %s", exc)
 
     try:
         import uiautomation as auto
@@ -1085,33 +1232,45 @@ def read_latest_message(parameters: Dict[str, Any]) -> Tuple[bool, str]:
 
             geom = WindowGeometry(win)
 
-            texts = []
-            for ctrl, depth in auto.WalkControl(win, maxDepth=HISTORY_DEPTH):
-                try:
-                    r = ctrl.BoundingRectangle
-                    if not geom.is_in_chat_history_zone(r) and not geom.is_in_footer_zone(r):
-                        continue
-                except Exception:
-                    continue
+            # If contact specified, ensure their chat is open and verified first
+            if contact:
+                search_bar = parameters.get('search_bar_name', 'Search')
+                chat_ok, chat_msg = select_contact_chat(auto, win, contact, search_bar, geom=geom)
+                if not chat_ok:
+                    return False, f"Could not navigate to contact '{contact}': {chat_msg}"
 
-                if ctrl.ControlTypeName in {"TextControl", "ListItemControl"}:
-                    name = (ctrl.Name or "").strip()
-                    if name and len(name) > 1:
-                        if name.casefold() not in {"type a message", "search", "send", "menu", "status"}:
-                            texts.append(name)
+            target_contact = contact or get_active_chat_recipient(auto, win, geom) or "Contact"
 
-            if not texts:
-                return False, f"No readable conversation text found in '{parameters['app_name']}'."
+            # Parse conversational turns using P4 engine
+            turns = parse_chat_thread(auto, win, contact=target_contact, geom=geom, max_turns=max_turns)
 
-            recent = texts[-7:]
-            return True, "Recent conversation text:\n" + "\n".join(f"- {t}" for t in recent)
+            if not turns:
+                return False, f"No readable conversation turns found in '{parameters['app_name']}'."
+
+            # Format structured human-readable transcript
+            lines = [f"Chat Thread with [{target_contact}] ({len(turns)} recent turns):", "-" * 50]
+            for t in turns:
+                ts = f" - {t['timestamp']}" if t.get('timestamp') else ""
+                lines.append(f"[{t['sender']}{ts}]: {t['text']}")
+
+            return True, "\n".join(lines)
 
         except Exception as error:
+            logger.error("read_latest_message failure: %s", error, exc_info=True)
             return False, f"Communication read failed: {type(error).__name__} - {str(error)}"
+
+
+def read_chat_thread(parameters: Dict[str, Any]) -> Tuple[bool, Union[str, List[Dict[str, Any]]]]:
+    """
+    Dedicated Chat Thread Ingestion Tool:
+    Returns structured dialogue turn dictionaries for Brain reasoning.
+    """
+    return read_latest_message(parameters)
 
 
 TOOL_REGISTRY = {
     'send_message': send_message,
     'send_file': send_file,
     'read_latest_message': read_latest_message,
+    'read_chat_thread': read_chat_thread,
 }
