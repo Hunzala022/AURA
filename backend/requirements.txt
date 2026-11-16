@@ -12,3 +12,12 @@ Pillow>=10.0
 psutil>=6.0
 pywinauto>=0.6.8
 pyautogui>=0.9.54
+onnxruntime>=1.17.0
+
+# Voice Engine & Audio Subsystem
+sounddevice>=0.4.6
+numpy>=1.24.0
+faster-whisper>=1.0.0
+ctranslate2>=4.0.0
+piper-tts>=1.2.0
+kokoro-onnx>=0.4.0
