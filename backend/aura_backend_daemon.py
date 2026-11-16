@@ -117,6 +117,36 @@ class AuraBackendServer:
         if method == "history":
             return web.json_response(self._handle_history(payload))
 
+        if method == "start_voice":
+            try:
+                sid = self.app_service.start_voice()
+                return web.json_response({"ok": True, "result": {"session_id": sid, "state": "LISTENING"}})
+            except Exception as e:
+                logger.warning(f"start_voice error: {e}")
+                return web.json_response({"ok": False, "error": {"code": "voice_start_failed", "message": str(e)}}, status=500)
+
+        if method in ("stop_voice", "release_voice"):
+            try:
+                sid = payload.get("session_id")
+                if sid:
+                    self.app_service.release_voice(sid)
+                else:
+                    self.app_service.stop_speech()
+                return web.json_response({"ok": True, "result": {"success": True}})
+            except Exception as e:
+                return web.json_response({"ok": False, "error": {"code": "voice_stop_failed", "message": str(e)}}, status=500)
+
+        if method == "cancel_voice":
+            try:
+                sid = payload.get("session_id")
+                if sid:
+                    self.app_service.cancel_voice(sid)
+                else:
+                    self.app_service.stop_speech()
+                return web.json_response({"ok": True, "result": {"success": True}})
+            except Exception as e:
+                return web.json_response({"ok": False, "error": {"code": "voice_cancel_failed", "message": str(e)}}, status=500)
+
         # Standard ApplicationAPI Call
         try:
             result = self.api.call(method, payload)
@@ -172,8 +202,34 @@ class AuraBackendServer:
             f"<|im_start|>user\n{prompt}<|im_end|>\n"
             f"<|im_start|>assistant\n<think>\n</think>\n"
         )
+        inf_url = os.environ.get("AURA_INFERENCE_URL", "http://127.0.0.1:8080").rstrip("/")
+        if ":8080" in inf_url or "/v1" in inf_url:
+            req = urllib.request.Request(
+                f"{inf_url}/v1/chat/completions",
+                data=json.dumps({
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": prompt}
+                    ],
+                    "temperature": 0.25,
+                    "max_tokens": 40,
+                    "stream": False
+                }).encode(),
+                headers={"Content-Type": "application/json"}
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    data = json.loads(resp.read().decode())
+                    raw = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                    clean = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+                    clean = re.sub(r"^(?:Thinking Process:.*?\n\n|(?:\d+\.\s+)?\*\*Analyze.*?\n\n|\*\*.*?\*\*\n*)", "", clean, flags=re.DOTALL).strip()
+                    return clean or "Ji bilkul, main aapki baat sun sakta hoon. Boliye main aapki kya madad karoon?"
+            except Exception as e:
+                logger.warning(f"llama-server conversational generation fallback: {e}")
+                return "Ji bilkul, main aapko sun sakta hoon. A.U.R.A. is online and ready."
+
         req = urllib.request.Request(
-            "http://127.0.0.1:11434/api/generate",
+            f"{inf_url}/api/generate",
             data=json.dumps({
                 "model": "aura-qwen:q4",
                 "prompt": chatml_prompt,
@@ -277,6 +333,14 @@ class AuraBackendServer:
             status = self.app_service.submit_task(req)
             self._task_texts[status.task_id] = text
             res = _value(status)
+
+            # Bind typed task submission to Voice Service status presentation channel
+            try:
+                voice_session_id = self.app_service.voice().present_task(status.task_id, text)
+                res['voice_session_id'] = voice_session_id
+            except Exception as e:
+                logger.debug(f"Voice presentation skipped for task {status.task_id}: {e}")
+                res['voice_session_id'] = None
             asyncio.create_task(self.broadcast_event({
                 "id": f"ev-{secrets.token_hex(4)}",
                 "category": "task.state",
@@ -419,6 +483,42 @@ class AuraBackendServer:
                             self.last_seen_sequences[task_id] = batch.cursor
                         except Exception:
                             pass
+
+                # Voice Service Session & Transcript Event Monitoring
+                try:
+                    voice_svc = getattr(self.app_service, '_voice', None)
+                    if voice_svc and not voice_svc.closed:
+                        with voice_svc.lock:
+                            sessions_snapshot = list(voice_svc.sessions.items())
+                        for sid, sess in sessions_snapshot:
+                            last_vseq = self.last_seen_sequences.get(f"voice-{sid}", 0)
+                            if sess.sequence > last_vseq:
+                                try:
+                                    v_events = voice_svc.events(sid, after_sequence=last_vseq)
+                                    for ev in v_events.get('events', ()):
+                                        await self.broadcast_event({
+                                            "id": f"ev-voice-{sid}-{ev.sequence}",
+                                            "category": "speech.state",
+                                            "type": "SPEECH_STATE",
+                                            "state": ev.state,
+                                            "sessionId": sid,
+                                            "taskId": sess.task_id,
+                                            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                                        })
+                                        if sess.raw or sess.visible:
+                                            await self.broadcast_event({
+                                                "id": f"ev-trans-{sid}-{ev.sequence}",
+                                                "category": "voice.transcript",
+                                                "type": "VOICE_TRANSCRIPT",
+                                                "text": sess.visible or sess.raw,
+                                                "sessionId": sid,
+                                                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                                            })
+                                    self.last_seen_sequences[f"voice-{sid}"] = v_events.get('cursor', sess.sequence)
+                                except Exception:
+                                    pass
+                except Exception:
+                    pass
             except asyncio.CancelledError:
                 break
             except Exception as e:

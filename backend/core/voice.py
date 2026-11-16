@@ -57,6 +57,26 @@ class VoiceService:
         self.ack_cache=AcknowledgementCache();self._warm_lock=threading.Lock()
         self._settings_key=None
         self._presentation_slot=threading.Lock()
+        self.recent_spoken_responses=deque(maxlen=8)
+
+    def _record_spoken_response(self,text):
+        if text and text.strip():
+            with self.lock:
+                self.recent_spoken_responses.append(text.strip().casefold())
+
+    def _is_acoustic_echo(self,transcript_text):
+        from difflib import SequenceMatcher
+        heard=transcript_text.strip().casefold().strip('.!?,؟')
+        if not heard or len(heard)<3:return False
+        with self.lock:
+            candidates=list(self.recent_spoken_responses)
+        for spoken in candidates:
+            sp=spoken.strip().casefold().strip('.!?,؟')
+            if not sp:continue
+            ratio=SequenceMatcher(None,heard,sp).ratio()
+            if ratio>=0.70 or (len(heard)>=8 and heard in sp) or (len(sp)>=8 and sp in heard):
+                return True
+        return False
 
     def _emit(self,session,state):
         with self.lock:
@@ -178,6 +198,13 @@ class VoiceService:
                              transcript_length=len(transcript.raw))
             if s.cancel.is_set() or not self.backend.get_settings().speech_enabled:return
             s.raw=transcript.raw
+            if not transcript.raw.strip():
+                self._emit(s,'IDLE')
+                return
+            if self._is_acoustic_echo(transcript.raw):
+                s.error='acoustic_echo_suppressed'
+                self._emit(s,'IDLE')
+                return
             s.visible=self.renderer.fallback('pending').display_text if SCRIPT.search(transcript.raw) else transcript.raw
             s.metrics['normalization_start']=time.perf_counter()
             text=execution_text(transcript.raw)
@@ -283,6 +310,8 @@ class VoiceService:
         import re
         with self.synthesis_lock:
             if s.speech_cancel.is_set() or self.closed:return
+            self._record_spoken_response(response.speech)
+            self._record_spoken_response(response.visible)
             s.stream_id=str(uuid4());s.metrics.setdefault('tts_begin',time.perf_counter());self._emit(s,'SPEAKING')
             try:
                 # Sentence synthesis reduces perceived latency without breaking clauses.

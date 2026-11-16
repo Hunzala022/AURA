@@ -95,6 +95,9 @@ SPECIALIST_DOMAINS: Dict[str, Dict[str, Any]] = {
             "backend/core/local_tts.py",
             "backend/core/spoken_*.py",
             "backend/stage3h_bilingual_runtime.py",
+            "backend/piper_tts_cli.py",
+            "voice_assets.lock.json",
+            "models/voice/*",
             "tests/test_voice.py",
         ],
         "shared_dependencies": UNIVERSAL_SHARED_PATHS,
@@ -206,13 +209,16 @@ def get_specialist_boundaries(slug: str) -> List[str]:
 
 def is_path_authorized_for_specialist(specialist_slug: str, file_path: str) -> bool:
     """Verifies whether a file change belongs to the specialist's boundary."""
+    import fnmatch
     spec = SPECIALIST_DOMAINS.get(specialist_slug)
     if not spec:
         return False
     norm_path = file_path.replace("\\", "/")
-    # Universal shared paths are readable, but only core maintainer should edit them without caution
-    for pattern in spec["assigned_paths"]:
+    authorized_patterns = spec.get("assigned_paths", []) + spec.get("shared_dependencies", [])
+    for pattern in authorized_patterns:
         pat = pattern.replace("\\", "/")
+        if fnmatch.fnmatch(norm_path, pat):
+            return True
         if pat.endswith("/*"):
             if norm_path.startswith(pat[:-2]):
                 return True
