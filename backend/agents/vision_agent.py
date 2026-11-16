@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import re
+import cv2
 import numpy as np
 import requests
 from PIL import Image
@@ -13,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, ValidationErr
 OLLAMA_API = 'http://localhost:11434'
 MODEL_NAME = 'aura-qwen:latest'
 _OCR_ENGINE = None
+_CANONICAL_TEMPLATES = None
 
 
 class VisionResult(BaseModel):
@@ -31,6 +33,201 @@ def _get_ocr_engine():
         except Exception:
             _OCR_ENGINE = False
     return _OCR_ENGINE if _OCR_ENGINE is not False else None
+
+
+def _build_canonical_templates():
+    """Synthesize clean, procedural binary templates (28x28) for standard desktop UI icons."""
+    icons = {}
+    s = 28
+
+    # 1. Close icon (X)
+    img_close = np.zeros((s, s), dtype=np.uint8)
+    cv2.line(img_close, (6, 6), (21, 21), 255, 2, cv2.LINE_AA)
+    cv2.line(img_close, (6, 21), (21, 6), 255, 2, cv2.LINE_AA)
+    icons['close'] = img_close
+
+    # 2. Minimize icon (-)
+    img_min = np.zeros((s, s), dtype=np.uint8)
+    cv2.line(img_min, (6, 14), (21, 14), 255, 2, cv2.LINE_AA)
+    icons['minimize'] = img_min
+
+    # 3. Maximize icon (square outline)
+    img_max = np.zeros((s, s), dtype=np.uint8)
+    cv2.rectangle(img_max, (6, 6), (21, 21), 255, 2)
+    icons['maximize'] = img_max
+
+    # 4. Search icon (magnifier)
+    img_search = np.zeros((s, s), dtype=np.uint8)
+    cv2.circle(img_search, (11, 11), 7, 255, 2, cv2.LINE_AA)
+    cv2.line(img_search, (16, 16), (23, 23), 255, 2, cv2.LINE_AA)
+    icons['search'] = img_search
+
+    # 5. Hamburger menu (three parallel horizontal bars)
+    img_menu = np.zeros((s, s), dtype=np.uint8)
+    cv2.line(img_menu, (5, 7), (22, 7), 255, 2)
+    cv2.line(img_menu, (5, 14), (22, 14), 255, 2)
+    cv2.line(img_menu, (5, 21), (22, 21), 255, 2)
+    icons['hamburger'] = img_menu
+
+    # 6. Chevron Down (V)
+    img_chev_d = np.zeros((s, s), dtype=np.uint8)
+    pts_d = np.array([[7, 10], [14, 18], [21, 10]], np.int32)
+    cv2.polylines(img_chev_d, [pts_d], False, 255, 2, cv2.LINE_AA)
+    icons['chevron_down'] = img_chev_d
+
+    # 7. Chevron Up (^)
+    img_chev_u = np.zeros((s, s), dtype=np.uint8)
+    pts_u = np.array([[7, 18], [14, 10], [21, 18]], np.int32)
+    cv2.polylines(img_chev_u, [pts_u], False, 255, 2, cv2.LINE_AA)
+    icons['chevron_up'] = img_chev_u
+
+    # 8. Chevron Right (>)
+    img_chev_r = np.zeros((s, s), dtype=np.uint8)
+    pts_r = np.array([[10, 7], [18, 14], [10, 21]], np.int32)
+    cv2.polylines(img_chev_r, [pts_r], False, 255, 2, cv2.LINE_AA)
+    icons['chevron_right'] = img_chev_r
+
+    # 9. Chevron Left (<)
+    img_chev_l = np.zeros((s, s), dtype=np.uint8)
+    pts_l = np.array([[18, 7], [10, 14], [18, 21]], np.int32)
+    cv2.polylines(img_chev_l, [pts_l], False, 255, 2, cv2.LINE_AA)
+    icons['chevron_left'] = img_chev_l
+
+    # 10. Settings (Gear with radiating teeth)
+    img_settings = np.zeros((s, s), dtype=np.uint8)
+    cv2.circle(img_settings, (14, 14), 6, 255, 2, cv2.LINE_AA)
+    cv2.circle(img_settings, (14, 14), 2, 255, -1)
+    for angle in [0, 45, 90, 135, 180, 225, 270, 315]:
+        rad = np.deg2rad(angle)
+        x1 = int(14 + 6 * np.cos(rad))
+        y1 = int(14 + 6 * np.sin(rad))
+        x2 = int(14 + 10 * np.cos(rad))
+        y2 = int(14 + 10 * np.sin(rad))
+        cv2.line(img_settings, (x1, y1), (x2, y2), 255, 2, cv2.LINE_AA)
+    icons['settings'] = img_settings
+
+    # 11. Refresh (Circle arrow arc)
+    img_refresh = np.zeros((s, s), dtype=np.uint8)
+    cv2.ellipse(img_refresh, (14, 14), (8, 8), 0, 0, 270, 255, 2, cv2.LINE_AA)
+    cv2.line(img_refresh, (14, 6), (11, 2), 255, 2, cv2.LINE_AA)
+    cv2.line(img_refresh, (14, 6), (18, 2), 255, 2, cv2.LINE_AA)
+    icons['refresh'] = img_refresh
+
+    # 12. Checkmark
+    img_check = np.zeros((s, s), dtype=np.uint8)
+    pts_c = np.array([[6, 14], [12, 20], [22, 8]], np.int32)
+    cv2.polylines(img_check, [pts_c], False, 255, 2, cv2.LINE_AA)
+    icons['checkmark'] = img_check
+
+    return icons
+
+
+def _get_canonical_templates():
+    global _CANONICAL_TEMPLATES
+    if _CANONICAL_TEMPLATES is None:
+        _CANONICAL_TEMPLATES = _build_canonical_templates()
+    return _CANONICAL_TEMPLATES
+
+
+ICON_QUERY_MAP = {
+    'close': ['close', 'cross', 'exit', 'dismiss', 'x button', 'close button', 'close window', 'close icon'],
+    'minimize': ['minimize', 'minimize button', 'minimize window', 'dash icon', 'minimize icon'],
+    'maximize': ['maximize', 'maximize button', 'maximize window', 'restore button', 'window box'],
+    'search': ['search', 'search icon', 'search button', 'magnifying glass', 'find icon', 'search bar icon'],
+    'hamburger': ['hamburger', 'menu icon', 'menu button', 'hamburger menu', 'navigation menu', 'three bars', 'nav icon'],
+    'chevron_down': ['chevron down', 'arrow down', 'dropdown', 'drop down', 'expand arrow', 'down arrow', 'dropdown arrow'],
+    'chevron_up': ['chevron up', 'arrow up', 'collapse arrow', 'up arrow'],
+    'chevron_right': ['chevron right', 'arrow right', 'forward arrow', 'right arrow', 'next arrow'],
+    'chevron_left': ['chevron left', 'arrow left', 'back arrow', 'left arrow', 'previous arrow', 'back button'],
+    'settings': ['settings', 'gear', 'gear icon', 'cog', 'preferences', 'settings icon', 'options icon'],
+    'refresh': ['refresh', 'reload', 'sync', 'refresh button', 'reload button', 'update icon'],
+    'checkmark': ['check', 'checkmark', 'check mark', 'tick', 'checked box', 'checkbox'],
+}
+
+
+def _resolve_template_name(description: str) -> str | None:
+    clean = re.sub(r'[\&\_]', '', description).strip().lower()
+    for name, aliases in ICON_QUERY_MAP.items():
+        for alias in aliases:
+            if alias in clean or clean in alias:
+                return name
+    return None
+
+
+def _find_by_template(screenshot_b64: str, element_hint: str):
+    """Scan screenshot for standard UI icon template using multi-scale normalized cross-correlation."""
+    tmpl_name = _resolve_template_name(element_hint)
+    if not tmpl_name:
+        return False, 'No template match candidate for description'
+
+    templates = _get_canonical_templates()
+    tmpl = templates.get(tmpl_name)
+    if tmpl is None:
+        return False, f'Template {tmpl_name} not available in catalog'
+
+    try:
+        raw_bytes = base64.b64decode(screenshot_b64, validate=True)
+        with Image.open(io.BytesIO(raw_bytes)) as picture:
+            width, height = picture.size
+            img_np = np.array(picture.convert('RGB'))
+
+        gray = cv2.cvtColor(img_np, cv2.COLOR_RGB2GRAY)
+        # Invert for light mode matching (dark icons on light bg), and standard for dark mode
+        candidates = [255 - gray, gray]
+        scales = [1.0, 1.25, 0.85, 1.5, 0.75, 1.75]
+
+        best_v = -1.0
+        best_loc = None
+        best_scale = 1.0
+        early_exit = False
+
+        for cand in candidates:
+            for s in scales:
+                w, h = int(28 * s), int(28 * s)
+                if w >= width or h >= height or w < 8 or h < 8:
+                    continue
+                resz = cv2.resize(tmpl, (w, h), interpolation=cv2.INTER_LINEAR)
+                res = cv2.matchTemplate(cand, resz, cv2.TM_CCOEFF_NORMED)
+                _, mv, _, ml = cv2.minMaxLoc(res)
+                if mv > best_v:
+                    best_v = mv
+                    best_loc = ml
+                    best_scale = s
+                if best_v >= 0.85:
+                    early_exit = True
+                    break
+            if early_exit:
+                break
+
+        # Confidence threshold: 0.70 minimum for template match
+        if best_v >= 0.70 and best_loc is not None:
+            w_scaled = int(28 * best_scale)
+            h_scaled = int(28 * best_scale)
+            center_x = best_loc[0] + round(w_scaled / 2)
+            center_y = best_loc[1] + round(h_scaled / 2)
+            center_x = max(0, min(width - 1, center_x))
+            center_y = max(0, min(height - 1, center_y))
+
+            match_data = {
+                'backend': 'template',
+                'found': True,
+                'x': center_x,
+                'y': center_y,
+                'coordinate_space': 'image_pixels',
+                'template_matched': tmpl_name,
+                'confidence': round(float(best_v), 3),
+                'scale': round(float(best_scale), 2),
+                'action_executed': False,
+            }
+            return True, json.dumps(match_data)
+
+        return False, f'Template {tmpl_name} not detected with high confidence (max score: {best_v:.2f})'
+    except Exception as e:
+        return False, f'Template matching processing error: {e}'
+
+
+def _find_by_color_heuristic(screenshot_b64, element_hint):
+    return _find_by_template(screenshot_b64, element_hint)
 
 
 def _normalize_text(text: str) -> str:
@@ -168,10 +365,6 @@ def test_model_vision(screenshot_b64, element_description):
         return False, 'Invalid vision response or image'
 
 
-def _find_by_color_heuristic(screenshot_b64, element_hint):
-    return False, 'Template matching is not implemented; no location claimed'
-
-
 def _is_foreground(handle):
     import ctypes
     from ctypes import wintypes
@@ -230,7 +423,18 @@ def vision_locate_element(parameters):
         )
         return True, json.dumps(located)
 
-    # Tier 3: Multimodal VLM Grounding Fallback
+    # Tier 3: Template & Icon Matcher (Fast multi-scale OpenCV matcher)
+    tmpl_success, tmpl_output = _find_by_template(screenshot, description)
+    if tmpl_success:
+        located = json.loads(tmpl_output)
+        located.update(
+            window_origin={'x': region['left'], 'y': region['top']},
+            screen_x=region['left'] + located['x'],
+            screen_y=region['top'] + located['y']
+        )
+        return True, json.dumps(located)
+
+    # Tier 4: Multimodal VLM Grounding Fallback
     success, output = test_model_vision(screenshot, description)
     if success:
         located = json.loads(output)
