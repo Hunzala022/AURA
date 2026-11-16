@@ -143,7 +143,7 @@ def test_conversational_replies_and_summary():
 
 def test_devanagari_codeswitch_no_nukta():
     """Verify Devanagari transliteration with Latin inline code-switching and zero nuktas."""
-    from core.voice_language import roman_to_devanagari_codeswitch
+    from core.voice_language import roman_to_devanagari_codeswitch, phonetic_roman_to_devanagari
 
     # Case 1: Code-switching with English nouns
     mixed = "Haan ji, downloads folder dekh raha hoon, do files mili hain."
@@ -173,6 +173,39 @@ def test_devanagari_codeswitch_no_nukta():
     assert "button" in approval_converted
     assert "click" in approval_converted
     assert "\u093c" not in approval_converted
+
+    # Case 3: Unseen Roman Urdu words fallback
+    unseen_sentence = "samjhao aur bhejdo phir nikal kar batana jab pohnch jao"
+    unseen_converted = roman_to_devanagari_codeswitch(unseen_sentence)
+    # None of these unseen words should remain in Latin script!
+    assert "samjhao" not in unseen_converted
+    assert "bhejdo" not in unseen_converted
+    assert "nikal" not in unseen_converted
+    assert "batana" not in unseen_converted
+    assert "pohnch" not in unseen_converted
+    assert "\u093c" not in unseen_converted
+
+
+def test_voice_service_present_task_result_handoff():
+    """Verify pre-summarized speech handoff from orchestration."""
+    from core.voice import VoiceService
+    from types import SimpleNamespace
+
+    mock_backend = SimpleNamespace(
+        get_settings=lambda: SimpleNamespace(speech_enabled=False, language=LanguageMode.ROMAN_URDU, voice='female', input_device=None, output_device=None),
+        language_preference=lambda: 'roman_urdu',
+        task_status=lambda tid: SimpleNamespace(state='COMPLETED'),
+        task_output=lambda tid: "Raw orchestrator completed text"
+    )
+    svc = VoiceService(mock_backend)
+
+    # Pre-summarized handoff
+    sid = svc.present_task_result("task-123", "Main ne downloads check kar liya hai.")
+    assert sid in svc.sessions
+    assert svc.sessions[sid].response_state == 'COMPLETED'
+    assert "downloads" in svc.sessions[sid].response
+    assert "downloads" in svc.sessions[sid].speech_text
+    assert "\u093c" not in svc.sessions[sid].speech_text
 
 
 def test_voice_engines_kokoro_voice_map():

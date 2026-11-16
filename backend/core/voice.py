@@ -266,17 +266,80 @@ class VoiceService:
         except Exception:
             s.presentation_reason='rendering_unavailable'
 
-    def present_task(self,task_id,text):
+    def present_task(self,task_id,text,*,summary=None):
         """Trusted host binds typed submission to the same status response channel."""
         if self.backend.get_settings().speech_enabled:self._prepare_audio()
         decision=self.resolver.resolve(text,self.backend.get_settings().language,recent=self.recent,habit=self.backend.language_preference())
         s=_Session(str(uuid4()),task_id=task_id,language=decision.language.value,decision_reason=decision.reason)
+        if summary:
+            s.response=summary
+            s.speech_text=summary
+            s.response_state='COMPLETED'
         self.recent=s.language
         try:self.backend.remember_language(s.language)
         except Exception:pass
         with self.lock:self.sessions[s.id]=s
         worker=threading.Thread(target=self._respond,args=(s,),daemon=False);self.threads.append(worker);worker.start()
         return s.id
+
+    def present_task_result(self, task_id: str, spoken_summary: str | None = None) -> str | None:
+        """Expose clean pre-summarized natural reply handoff from Orchestration.
+
+        If spoken_summary is provided, it is sanitized and directly spoken.
+        If omitted, summary_response() automatically cleans and summarizes raw task output.
+        """
+        with self.lock:
+            target_session = None
+            for s in reversed(list(self.sessions.values())):
+                if s.task_id == task_id:
+                    target_session = s
+                    break
+
+        if not target_session:
+            settings = self.backend.get_settings()
+            if settings.speech_enabled:
+                self._prepare_audio()
+            lang = getattr(self, 'recent', None) or 'roman_urdu'
+            target_session = _Session(str(uuid4()), task_id=task_id, language=lang)
+            with self.lock:
+                self.sessions[target_session.id] = target_session
+
+        lang_mode = LanguageMode(target_session.language)
+        if spoken_summary and spoken_summary.strip():
+            cleaned = re.sub(r'<think>.*?</think>', '', spoken_summary, flags=re.DOTALL)
+            cleaned = re.sub(r'[*_#`~]', '', cleaned).strip()
+            if len(cleaned) > 160:
+                cleaned = cleaned[:157].rsplit(' ', 1)[0] + '...'
+            if lang_mode == LanguageMode.ROMAN_URDU:
+                from core.voice_language import roman_to_devanagari_codeswitch, ResponseText
+                speech_text = roman_to_devanagari_codeswitch(cleaned)
+                resp = ResponseText(cleaned, speech_text, lang_mode)
+            else:
+                from core.voice_language import ResponseText
+                resp = ResponseText(cleaned, cleaned, lang_mode)
+        else:
+            raw_output = None
+            if hasattr(self.backend, 'task_output'):
+                try:
+                    raw_output = self.backend.task_output(task_id)
+                except Exception:
+                    pass
+            resp = summary_response(raw_output, lang_mode)
+
+        target_session.response = resp.visible
+        target_session.speech_text = resp.speech
+        target_session.response_state = 'COMPLETED'
+        target_session.metrics.setdefault('response_available', time.perf_counter())
+        target_session.metrics['final_clause_available'] = time.perf_counter()
+
+        if self.backend.get_settings().speech_enabled and not target_session.speech_cancel.is_set():
+            worker = threading.Thread(target=self._speak, args=(target_session, resp), name='aura-pre-summarized-voice', daemon=False)
+            self.threads.append(worker)
+            worker.start()
+        else:
+            self._emit(target_session, 'MUTED')
+
+        return target_session.id
 
     def _respond(self,s):
         try:
@@ -312,6 +375,9 @@ class VoiceService:
                 if label!=last:
                     # On COMPLETED, synthesize a concise 1-2 sentence spoken summary from verified orchestrator output
                     if label == 'COMPLETED':
+                        if s.response_state == 'COMPLETED' and s.speech_text:
+                            last = label
+                            return
                         raw_output = None
                         if hasattr(self.backend, 'task_output'):
                             try:

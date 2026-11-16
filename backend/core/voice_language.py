@@ -160,24 +160,133 @@ URDU_TO_DEVANAGARI = {
     'mila': 'मिला', 'mile': 'मिले', 'mehfooz': 'महफूज', 'ruka': 'रुका', 'hua': 'हुआ',
     'hui': 'हुई', 'hue': 'हुए', 'filhal': 'फिलहाल', 'masla': 'मसला', 'diya': 'दिया',
     'saaf': 'साफ', 'alfaaz': 'अल्फाज', 'naam': 'नाम', 'aik': 'एक', 'ek': 'एक',
-    'teen': 'तीन', 'char': 'चार', 'paanch': 'पाँच', 'karlein': 'कर लें'
+    'teen': 'तीन', 'char': 'चार', 'paanch': 'पाँच', 'karlein': 'कर लें',
+    'ne': 'ने', 'liya': 'लिया', 'diya': 'दिया', 'liye': 'लिए', 'diye': 'दिए',
+    'nikal': 'निकल', 'nikalo': 'निकालो', 'nikalein': 'निकालें', 'bhejdo': 'भेजदो',
+    'samjhao': 'समझाओ', 'samjha': 'समझा', 'batana': 'बताना', 'batayein': 'बताएं',
+    'pohnch': 'पहुंच', 'pahunch': 'पहुंच', 'karwao': 'करवाओ', 'dhundo': 'ढूंढो',
+    'rakhdo': 'रखदो', 'kardo': 'कर दो', 'krdo': 'कर दो', 'chahiye': 'चाहिए'
 }
 
-ENGLISH_TECH_WORDS = {
+ENGLISH_COMMON_AND_TECH = {
+    # System / OS / Dev / Tech
     'downloads', 'folder', 'folders', 'system', 'file', 'files', 'chrome', 'browser',
     'pdf', 'docx', 'txt', 'csv', 'json', 'py', 'screen', 'button', 'buttons', 'click',
-    'approval', 'approve', 'task', 'tasks', 'completed', 'status', 'window', 'windows',
+    'action', 'actions', 'approval', 'approve', 'task', 'tasks', 'completed', 'status', 'window', 'windows',
     'settings', 'code', 'project', 'projects', 'git', 'daemon', 'check', 'open',
     'close', 'create', 'delete', 'read', 'write', 'search', 'start', 'stop', 'pause',
-    'resume', 'cancel', 'desktop', 'home', 'page', 'app', 'application', 'details'
+    'resume', 'cancel', 'desktop', 'home', 'page', 'app', 'application', 'details',
+    'zero', 'error', 'errors', 'build', 'finished', 'with', 'your', 'and', 'or', 'in',
+    'on', 'at', 'to', 'for', 'from', 'by', 'about', 'the', 'a', 'an', 'is', 'are',
+    'was', 'were', 'will', 'would', 'can', 'could', 'please', 'my', 'his', 'her', 'our',
+    'their', 'this', 'that', 'these', 'those', 'what', 'where', 'when', 'why', 'how',
+    'who', 'which', 'there', 'here', 'but', 'not', 'done', 'hello', 'hi', 'thanks', 'you'
 }
+
+_CONSONANTS_MULTI = [
+    ('chh', 'छ'), ('kh', 'ख'), ('gh', 'ग'), ('ch', 'च'), ('jh', 'झ'),
+    ('th', 'थ'), ('dh', 'ध'), ('ph', 'फ'), ('bh', 'भ'), ('sh', 'श'),
+    ('zh', 'ज'), ('ng', 'ंग')
+]
+
+_CONSONANTS_SINGLE = {
+    'k': 'क', 'q': 'क', 'g': 'ग', 'c': 'क', 'j': 'ज', 'z': 'ज',
+    't': 'त', 'd': 'द', 'n': 'न', 'p': 'प', 'f': 'फ', 'b': 'ब',
+    'm': 'म', 'y': 'य', 'r': 'र', 'l': 'ल', 'v': 'व', 'w': 'व',
+    's': 'स', 'h': 'ह', 'x': 'क्स'
+}
+
+_INITIAL_VOWELS = [
+    ('aan', 'आँ'), ('ain', 'ऐं'), ('oon', 'ऊँ'), ('un', 'उं'),
+    ('aa', 'आ'), ('ee', 'ई'), ('oo', 'ऊ'), ('ai', 'ऐ'), ('au', 'औ'),
+    ('a', 'अ'), ('i', 'इ'), ('u', 'उ'), ('e', 'ए'), ('o', 'ओ')
+]
+
+_MATRAS = [
+    ('aao', 'ाओ'), ('ao', 'ाओ'), ('iye', 'िए'), ('ein', 'ें'), ('ain', 'ें'),
+    ('aan', 'ाँ'), ('oon', 'ूँ'), ('on', 'ों'), ('en', 'ें'), ('un', 'ूँ'),
+    ('aa', 'ा'), ('ee', 'ी'), ('oo', 'ू'), ('ai', 'ै'), ('au', 'ौ'),
+    ('i', 'ि'), ('u', 'ु'), ('e', 'े'), ('o', 'ो')
+]
+
+
+def phonetic_roman_to_devanagari(token: str) -> str:
+    """Fast rule-based phonetic Roman-to-Devanagari mapper for unseen Urdu words."""
+    token = token.lower().strip()
+    if not token:
+        return ''
+
+    irregulars = {
+        'pohnch': 'पहुंच', 'pahunch': 'पहुंच', 'samjhao': 'समझाओ', 'samjha': 'समझा',
+        'bhejdo': 'भेजदो', 'nikal': 'निकल', 'batana': 'बताना', 'batayein': 'बताएं',
+        'chahiye': 'चाहिए', 'bhejiye': 'भेजिए', 'kahiye': 'कहिए'
+    }
+    if token in irregulars:
+        return irregulars[token]
+
+    i = 0
+    n = len(token)
+    res = []
+    prev_was_consonant = False
+
+    while i < n:
+        if not prev_was_consonant:
+            v_match = None
+            for v_str, v_char in _INITIAL_VOWELS:
+                if token.startswith(v_str, i):
+                    v_match = (v_str, v_char)
+                    break
+            if v_match:
+                res.append(v_match[1])
+                i += len(v_match[0])
+                prev_was_consonant = False
+                continue
+
+        c_match = None
+        for c_str, c_char in _CONSONANTS_MULTI:
+            if token.startswith(c_str, i):
+                c_match = (c_str, c_char)
+                break
+        if not c_match and token[i] in _CONSONANTS_SINGLE:
+            c_match = (token[i], _CONSONANTS_SINGLE[token[i]])
+
+        if c_match:
+            c_str, c_char = c_match
+            i += len(c_str)
+            m_match = None
+            for m_str, m_char in _MATRAS:
+                if token.startswith(m_str, i):
+                    m_match = (m_str, m_char)
+                    break
+            if m_match:
+                m_str, m_char = m_match
+                res.append(c_char + m_char)
+                i += len(m_str)
+                prev_was_consonant = False
+            elif token.startswith('a', i):
+                if i + 1 == n or (i + 2 < n and token[i+1] in ('h', 'n') and i + 2 == n):
+                    res.append(c_char + 'ा')
+                else:
+                    res.append(c_char)
+                i += 1
+                prev_was_consonant = False
+            else:
+                res.append(c_char)
+                prev_was_consonant = True
+        else:
+            res.append(token[i])
+            i += 1
+            prev_was_consonant = False
+
+    return ''.join(res).replace('\u093c', '')
 
 
 def roman_to_devanagari_codeswitch(text: str) -> str:
     """Transliterate ONLY Urdu words to standard Devanagari (WITHOUT nukta diacritics).
 
-    English words and technical terms remain inline in Latin script so Kokoro-82M
-    handles bilingual code-switching natively.
+    Known English words and technical terms remain inline in Latin script so Kokoro-82M
+    handles bilingual code-switching natively. Unknown non-English tokens are routed
+    through a fast phonetic Roman-to-Devanagari mapper.
     """
     if not text or not text.strip():
         return text
@@ -190,12 +299,18 @@ def roman_to_devanagari_codeswitch(text: str) -> str:
             continue
 
         clean = token.lower().strip()
-        if re.search(r'[\u0900-\u097f]', token):
+        # 1. Existing Devanagari or Perso-Arabic script
+        if re.search(r'[\u0900-\u097f\u0600-\u06ff]', token):
             out.append(token)
+        # 2. Known static Urdu lexicon
         elif clean in URDU_TO_DEVANAGARI:
             out.append(URDU_TO_DEVANAGARI[clean])
-        elif clean in ENGLISH_TECH_WORDS or re.search(r'[a-zA-Z0-9_\-/\\]', token):
+        # 3. Known English words, file paths, extensions, code literals
+        elif clean in ENGLISH_COMMON_AND_TECH or re.search(r'[:\\/.]|\b[0-9a-fA-F]{8,}\b|\d', token):
             out.append(token)
+        # 4. Unseen Roman Urdu word fallback -> phonetic mapper
+        elif re.fullmatch(r'[a-zA-Z]+', token):
+            out.append(phonetic_roman_to_devanagari(clean))
         else:
             out.append(token)
 

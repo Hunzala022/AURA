@@ -23,18 +23,18 @@ class VoiceUnavailable(RuntimeError):pass
 
 
 class _KokoroSession:
-    """kokoro-onnx 0.4.7 sends int32 speed to this float-speed v1 export.
-
-    Adapt the caller value to the model's declared type; do not patch weights.
-    """
-    def __init__(self,session):self.session=session;self._model_path=session._model_path
-    def get_inputs(self):return self.session.get_inputs()
-    def run(self,outputs,inputs):
+    """kokoro-onnx speed tensor adaptor and transparent attribute proxy."""
+    def __init__(self, session):
+        self.session = session
+        self._model_path = getattr(session, '_model_path', '')
+    def __getattr__(self, name):
+        return getattr(self.session, name)
+    def run(self, outputs, inputs):
         import numpy as np
-        values=dict(inputs)
-        if any(i.name=='speed' and i.type=='tensor(float)' for i in self.get_inputs()):
-            values['speed']=np.asarray(values['speed'],dtype=np.float32)
-        return self.session.run(outputs,values)
+        values = dict(inputs)
+        if any(i.name == 'speed' and i.type == 'tensor(float)' for i in self.session.get_inputs()):
+            values['speed'] = np.asarray(values['speed'], dtype=np.float32)
+        return self.session.run(outputs, values)
 
 
 class Assets:
