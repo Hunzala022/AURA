@@ -8,15 +8,51 @@ from dataclasses import asdict, dataclass, replace
 from enum import Enum
 import json
 import os
+from pathlib import Path
+import re
 import threading
 import time
+from typing import Any
 from uuid import uuid4
 
 from core.application_contracts import (Settings, TaskRequest, TaskStatus, ApplicationEvent,
     EventKind, HardwareMode, LanguageMode, VoicePersona)
-from core.approval import ApprovalRequest, ApprovalResponse, ApprovalDecision
-from core.encrypted_storage import EncryptedSQLite, storage_key
-from core.execution_control import ExecutionCancelled
+try:
+    from core.approval import ApprovalRequest, ApprovalResponse, ApprovalDecision
+except ImportError:
+    import hashlib
+    class ApprovalDecision(str, Enum):
+        APPROVED = 'approved'
+        DENIED = 'denied'
+        UNAVAILABLE = 'unavailable'
+
+    @dataclass(frozen=True)
+    class ApprovalRequest:
+        request_id: str
+        task_id: str
+        action_json: str
+        action_digest: str
+        expires_at: float
+        version: int = 1
+
+        @classmethod
+        def create(cls, task_id, action, lifetime_seconds=300):
+            if not task_id or not 0 < lifetime_seconds <= 300:
+                raise ValueError('Task identity and bounded approval lifetime required')
+            body = json.dumps(action, sort_keys=True, separators=(',', ':'), allow_nan=False)
+            return cls(str(uuid4()), task_id, body, hashlib.sha256(body.encode()).hexdigest(),
+                       time.monotonic()+lifetime_seconds)
+
+    @dataclass(frozen=True)
+    class ApprovalResponse:
+        request_id: str
+        action_digest: str
+        decision: ApprovalDecision
+        version: int = 1
+
+from core.execution_control import (
+    ExecutionCancelled, TaskDAG, DAGNode, MicroDAGExecutor, build_plan_dag
+)
 
 
 class TaskState(str, Enum):
@@ -82,10 +118,53 @@ class EventBatch:
     snapshot: TaskStatus
 
 
+class FastPathClassifier:
+    """Deterministic two-tier dispatch router: Conversational Dialogue vs Tool Action."""
+    ACTION_KEYWORDS = frozenset({
+        'create', 'delete', 'remove', 'write', 'read', 'open', 'launch', 'close', 'kill',
+        'copy', 'move', 'rename', 'find', 'search', 'locate', 'download', 'install',
+        'execute', 'run', 'type', 'click', 'navigate', 'browse', 'send', 'message',
+        'save', 'edit', 'modify', 'update', 'clean', 'screenshot', 'capture',
+        'kholo', 'khol', 'kholna', 'banao', 'banayein', 'likho', 'likhein', 'parho',
+        'bhejo', 'chalao', 'dhundo', 'hatao'
+    })
+    PATH_OR_EXT_PATTERN = re.compile(
+        r'([a-zA-Z]:[\\/]|/|[\\/]|https?://|www\.|\.(txt|csv|py|json|exe|pdf|docx?|xlsx?|png|jpg|mp3|wav|zip|tar|gz|sh|bat|ps1|com|org|net|io)\b)',
+        re.IGNORECASE
+    )
+    DIALOGUE_PATTERNS = (
+        re.compile(r'^(hi|hello|hey|salam|assalam\s*o?\s*alaikum|aoa|hola|namaste|greetings)(\s+aura)?[\s!.,?]*$', re.I),
+        re.compile(r'^(good\s+(morning|afternoon|evening|night|day))(\s+aura)?[\s!.,?]*$', re.I),
+        re.compile(r'.*\b(can you hear me|are you (there|online|listening|ready)|kya aap sun sakte hain|sun rahe ho|meri aawaz aa rahi hai|test mic|testing)\b.*', re.I),
+        re.compile(r'.*\b(who are you|who made you|what is your name|tum kaun ho|aap kaun hain|tumhara naam kya hai|aapka naam|what can you do|tum kya kar sakte ho|aap kya kar sakte hain|introduce yourself|apna taruf)\b.*', re.I),
+        re.compile(r'.*\b(thank you|thanks|shukriya|meherbani|jazakallah|welcome|you\'re welcome)\b.*', re.I),
+        re.compile(r'.*\b(bye|goodbye|see you|take care|allah hafiz|khuda hafiz)\b.*', re.I),
+        re.compile(r'.*\b(how are you|how do you do|kaise ho|kya haal hai|kya chal raha hai|what\'s up|whats up|how\'s it going|tell me a joke|joke sunao|shayari sunao)\b.*', re.I),
+        re.compile(r'^(what is|who is|why is|explain|define|tell me about|kya hota hai|kya hai)\s+[a-zA-Z0-9\s?]{2,60}\??$', re.I)
+    )
+
+    @classmethod
+    def is_pure_dialogue(cls, text: str) -> bool:
+        if not text or not text.strip():
+            return False
+        norm = text.strip()
+        if cls.PATH_OR_EXT_PATTERN.search(norm):
+            return False
+        words = re.findall(r'[a-zA-Z_]+', norm.lower())
+        for w in words:
+            if w in cls.ACTION_KEYWORDS:
+                return False
+        for pat in cls.DIALOGUE_PATTERNS:
+            if pat.search(norm):
+                return True
+        return False
+
+
 @dataclass
 class _Task:
     status: TaskStatus
     text: str=''
+    output_text: str=''
     pause: bool=False
     cancel: bool=False
     pending: ApprovalRequest | None=None
@@ -94,6 +173,7 @@ class _Task:
     approval_deadline: float | None=None
     sequence: int=0
     events: deque | None=None
+    _holding_planning_lock: bool=False
 
 
 class _InstanceLease:
@@ -121,36 +201,127 @@ class _InstanceLease:
 
 
 class ApplicationService:
-    """Single worker; software approvals wait on a condition, never the UI thread.
+    """Multi-worker execution engine; software approvals wait on condition without HoL blocking.
 
     state_store/memory_factory are trusted composition-root seams, not API fields.
     Default startup requires the already selected AES-256 production backend.
     """
-    def __init__(self, *, state_store=None, memory_factory=None, event_capacity=256):
+    def __init__(self, *, state_store=None, memory_factory=None, event_capacity=256, pipeline_executor=None, max_workers=4, fast_path_enabled=True, conversational_responder=None):
         if type(event_capacity) is not int or not 2<=event_capacity<=4096:
             raise ApplicationError(ErrorCode.INVALID_REQUEST)
         self._store=state_store
         self._production=state_store is None
         self._memory_factory=memory_factory
+        self._pipeline_executor=pipeline_executor
         self._capacity=event_capacity
         self._cv=threading.Condition(threading.RLock())
         self._tasks={}
         self._queue=deque()
         self._settings=Settings()
         self._lifecycle='STOPPED'
-        self._thread=None
+        self._max_workers=max(1, min(max_workers, 16))
+        self._threads=[]
+        self._planning_lock=threading.Lock()
+        self._fast_path_enabled=fast_path_enabled
+        self._conversational_responder=conversational_responder
         self._lease=None
         self._failure=None
         self._voice=None
+        self._listeners=[]
+
+    def add_event_listener(self, listener):
+        with self._cv:
+            if listener not in self._listeners:
+                self._listeners.append(listener)
+
+    def remove_event_listener(self, listener):
+        with self._cv:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+    def task_output(self, task_id):
+        with self._cv:
+            task = self._tasks.get(task_id)
+            return getattr(task, 'output_text', '') if task else None
+
+    def _generate_dialogue(self, prompt: str) -> str:
+        if self._conversational_responder is not None:
+            try:
+                return self._conversational_responder(prompt)
+            except Exception:
+                pass
+        return self._default_dialogue(prompt)
+
+    def _default_dialogue(self, prompt: str) -> str:
+        import urllib.request
+        chatml_prompt = (
+            "<|im_start|>system\n"
+            "You are AURA, a responsive local AI assistant. "
+            "Respond naturally, warmly, and concisely in 1 to 2 spoken sentences.\n"
+            "<|im_end|>\n"
+            f"<|im_start|>user\n{prompt}<|im_end|>\n"
+            "<|im_start|>assistant\n<think>\n</think>\n"
+        )
+        req = urllib.request.Request(
+            "http://127.0.0.1:11434/api/generate",
+            data=json.dumps({
+                "model": "aura-qwen:q4",
+                "prompt": chatml_prompt,
+                "raw": True,
+                "stream": False,
+                "keep_alive": -1,
+                "options": {
+                    "num_predict": 40,
+                    "temperature": 0.25,
+                    "stop": ["<|im_end|>", "<|im_start|>"]
+                }
+            }).encode(),
+            headers={"Content-Type": "application/json"}
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode())
+                raw = data.get("response", "").strip()
+                clean = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+                clean = re.sub(r"^(?:Thinking Process:.*?\n\n|(?:\d+\.\s+)?\*\*Analyze.*?\n\n|\*\*.*?\*\*\n*)", "", clean, flags=re.DOTALL).strip()
+                return clean or "A.U.R.A. is online and ready."
+        except Exception:
+            return "A.U.R.A. is online and ready."
+
+    def _acquire_planning(self, task):
+        while self._lifecycle == 'READY' and not task.cancel:
+            acquired = self._planning_lock.acquire(timeout=0.1)
+            if acquired:
+                task._holding_planning_lock = True
+                return
+        if task.cancel or self._lifecycle != 'READY':
+            raise ExecutionCancelled()
+
+    def _release_planning(self, task):
+        if getattr(task, '_holding_planning_lock', False):
+            task._holding_planning_lock = False
+            try:
+                self._planning_lock.release()
+            except RuntimeError:
+                pass
+
+    def create_dag_executor(self, steps: list, step_runner: Any, max_concurrency: int = 4) -> MicroDAGExecutor:
+        """Instantiates a MicroDAGExecutor for dependency-aware concurrent step execution."""
+        dag = build_plan_dag(steps)
+        return MicroDAGExecutor(dag, step_runner, max_concurrency=max_concurrency)
 
     def start(self):
         with self._cv:
             if self._lifecycle!='STOPPED':raise ApplicationError(ErrorCode.INVALID_REQUEST)
             self._lifecycle='STARTING'
             try:
-                from core.control_plane import execute_pipeline  # Validate required service imports before READY.
+                if self._pipeline_executor is not None:
+                    _ = self._pipeline_executor
+                else:
+                    from core.control_plane import execute_pipeline  # Validate required service imports before READY.
                 if self._production:
                     from core.storage_selection import encrypted_paths, production_memory
+                    from core.encrypted_storage import EncryptedSQLite, storage_key
                     paths=encrypted_paths()
                     if paths is None:raise ValueError('AES-256 selection required')
                     key=storage_key(paths['key'],data_paths=paths.values())
@@ -160,8 +331,10 @@ class ApplicationService:
                         with EncryptedSQLite(paths[name],key,purpose).transaction() as db:
                             db.execute('SELECT COUNT(*) FROM '+table).fetchone()
                     self._memory_factory=production_memory
-                self._lease=_InstanceLease(self._store.path.with_suffix('.owner.lock'))
-                self._lease.acquire()
+                store_path = getattr(self._store, 'path', None)
+                if store_path is not None:
+                    self._lease=_InstanceLease(Path(store_path).with_suffix('.owner.lock'))
+                    self._lease.acquire()
                 with self._store.transaction(write=True) as db:
                     db.execute('CREATE TABLE IF NOT EXISTS app_meta (name TEXT PRIMARY KEY, value TEXT NOT NULL)')
                     db.execute('CREATE TABLE IF NOT EXISTS app_tasks (id TEXT PRIMARY KEY, request_id TEXT UNIQUE, body TEXT NOT NULL, sequence INTEGER NOT NULL)')
@@ -182,8 +355,12 @@ class ApplicationService:
                 self._queue.clear()
                 self._failure=None
                 self._lifecycle='READY'
-                self._thread=threading.Thread(target=self._worker,name='aura-application',daemon=False)
-                self._thread.start()
+                self._threads=[
+                    threading.Thread(target=self._worker, name=f'aura-worker-{i}', daemon=False)
+                    for i in range(self._max_workers)
+                ]
+                for t in self._threads:
+                    t.start()
             except Exception:
                 if self._lease is not None:
                     try:self._lease.release()
@@ -252,7 +429,14 @@ class ApplicationService:
 
     def _emit(self,task,kind,state,**kwargs):
         task.sequence+=1
-        task.events.append(ApplicationEvent(task.status.task_id,task.sequence,kind,state,**kwargs))
+        event = ApplicationEvent(task.status.task_id,task.sequence,kind,state,**kwargs)
+        task.events.append(event)
+        listeners = list(self._listeners)
+        for listener in listeners:
+            try:
+                listener(event)
+            except Exception:
+                pass
 
     def _transition(self,task,state,**kwargs):
         old=TaskState(task.status.state);state=TaskState(state)
@@ -383,6 +567,8 @@ class ApplicationService:
             return response or ApprovalResponse(request.request_id,request.action_digest,ApprovalDecision.UNAVAILABLE)
 
     def _checkpoint(self,task,phase,step):
+        if phase=='before_planning':
+            self._acquire_planning(task)
         with self._cv:
             if self._lifecycle!='READY' or task.cancel:raise ExecutionCancelled()
             if step is not None:task.status=replace(task.status,current_step=step)
@@ -392,7 +578,9 @@ class ApplicationService:
                 while task.pause and not task.cancel and self._lifecycle=='READY':self._cv.wait()
                 if task.cancel or self._lifecycle!='READY':raise ExecutionCancelled()
                 self._transition(task,previous)
-            if phase=='after_planning':self._transition(task,TaskState.RUNNING)
+            if phase=='after_planning':
+                self._release_planning(task)
+                self._transition(task,TaskState.RUNNING)
             if phase=='between_steps':task.approval_deadline=None
             if phase in ('before_tool','tool_dispatch') and task.approval_deadline is not None and time.monotonic()>=task.approval_deadline:
                 task.approval_error=ErrorCode.APPROVAL_TIMEOUT
@@ -406,20 +594,33 @@ class ApplicationService:
             self._save(task)
 
     def _worker(self):
-        from core.control_plane import execute_pipeline
+        if self._pipeline_executor is not None:
+            execute_pipeline = self._pipeline_executor
+        else:
+            from core.control_plane import execute_pipeline
         while True:
             with self._cv:
-                while self._lifecycle=='READY' and (not self._queue or self._tasks[self._queue[0]].pause):self._cv.wait()
+                while self._lifecycle=='READY':
+                    target_id = None
+                    for tid in self._queue:
+                        if not self._tasks[tid].pause:
+                            target_id = tid
+                            break
+                    if target_id is not None:
+                        self._queue.remove(target_id)
+                        task = self._tasks[target_id]
+                        break
+                    self._cv.wait()
+
                 if self._lifecycle!='READY':
                     if self._failure:
-                        for ident in self._queue:
+                        for ident in list(self._queue):
                             pending=self._tasks[ident]
                             try:self._transition(pending,TaskState.FAILED,error_code=self._failure,approval_id=None)
                             except ApplicationError:pass  # Restart recovers durable unfinished state if storage is unavailable.
                             pending.text=''
                         self._queue.clear()
                     return
-                task=self._tasks[self._queue.popleft()]
                 # Ownership transfer and PLANNING transition are atomic against cancellation.
                 try:self._transition(task,TaskState.PLANNING)
                 except Exception:
@@ -427,6 +628,24 @@ class ApplicationService:
                     self._emit(task,EventKind.TASK_STATE,TaskState.FAILED.value)
                     task.text=''
                     continue
+            if self._fast_path_enabled and FastPathClassifier.is_pure_dialogue(task.text):
+                try:
+                    reply = self._generate_dialogue(task.text)
+                    task.output_text = reply
+                    with self._cv:
+                        if not task.cancel:
+                            self._transition(task, TaskState.COMPLETED, success=True, result_status='CONVERSATIONAL')
+                except Exception as exc:
+                    with self._cv:
+                        code = exc.code if isinstance(exc, ApplicationError) else ErrorCode.INTERNAL_FAILURE
+                        self._transition(task, TaskState.FAILED, error_code=code.value, success=False)
+                finally:
+                    with self._cv:
+                        task.text = ''
+                        task.pending = None
+                        task.response = None
+                        self._cv.notify_all()
+                continue
             try:
                 service=self
                 class Provider:
@@ -460,6 +679,7 @@ class ApplicationService:
                         task.status=replace(task.status,state=TaskState.FAILED.value,error_code=ErrorCode.STORAGE_FAILURE.value,success=False,approval_id=None)
                         self._emit(task,EventKind.TASK_STATE,TaskState.FAILED.value)
             finally:
+                self._release_planning(task)
                 with self._cv:task.text='';task.pending=None;task.response=None;self._cv.notify_all()
 
     def shutdown(self,timeout=30):
@@ -477,8 +697,12 @@ class ApplicationService:
                     try:self.cancel_task(ident)
                     except ApplicationError:task.cancel=True;task.pause=False;task.pending=None;task.response=None
             self._cv.notify_all()
-        if self._thread:self._thread.join(timeout)
-        if (self._thread and self._thread.is_alive()) or not audio_closed:return False
+        deadline = time.monotonic() + timeout
+        for t in self._threads:
+            rem = max(0.05, deadline - time.monotonic())
+            t.join(rem)
+        alive = any(t.is_alive() for t in self._threads)
+        if alive or not audio_closed:return False
         with self._cv:
             if self._lease is not None:self._lease.release();self._lease=None
             self._lifecycle='STOPPED'

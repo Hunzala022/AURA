@@ -8,7 +8,10 @@ from enum import Enum
 import json
 from core.application import ApplicationError, ErrorCode, settings_from_dict
 from core.application_contracts import TaskRequest
-from core.approval import ApprovalResponse, ApprovalDecision
+try:
+    from core.approval import ApprovalResponse, ApprovalDecision
+except ImportError:
+    from core.application import ApprovalResponse, ApprovalDecision
 
 
 def _value(value):
@@ -57,6 +60,10 @@ class ApplicationAPI:
                 patch=payload['settings']
                 if type(patch) is not dict:raise ValueError()
                 result=self._service.update_settings(settings_from_dict({**asdict(self._service.get_settings()),**patch}))
+            elif method=='task_status':
+                status=self._service.task_status(**payload)
+                result=_value(status)
+                result['output_text']=self._service.task_output(payload.get('task_id'))
             else:result=getattr(self._service,method)(**payload)
             return {'version':1,'ok':True,'result':_value(result)}
         except (ValueError,TypeError,KeyError):code=ErrorCode.INVALID_REQUEST
