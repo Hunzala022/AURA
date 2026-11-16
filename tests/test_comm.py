@@ -1,12 +1,17 @@
+import os
 import pytest
 from unittest.mock import MagicMock, patch
 from collections import namedtuple
 from agents.comm_agent import (
     TOOL_REGISTRY,
     send_message,
+    send_file,
     read_latest_message,
     normalize_app_name,
     _set_clipboard_text,
+    set_clipboard_files,
+    get_clipboard_files,
+    dispatch_attachment_stream,
     is_target_chat_active,
     enter_message_like_human,
     composer_value,
@@ -22,8 +27,10 @@ MockRect = namedtuple("MockRect", ["left", "top", "right", "bottom"])
 def test_comm_registry():
     """Confirms required tools are present in registry."""
     assert 'send_message' in TOOL_REGISTRY
+    assert 'send_file' in TOOL_REGISTRY
     assert 'read_latest_message' in TOOL_REGISTRY
     assert callable(TOOL_REGISTRY['send_message'])
+    assert callable(TOOL_REGISTRY['send_file'])
     assert callable(TOOL_REGISTRY['read_latest_message'])
 
 
@@ -35,15 +42,76 @@ def test_normalize_app_name():
 
 
 def test_set_clipboard_text():
-    """Confirms clipboard helper executes safely."""
+    """Confirms clipboard text helper executes safely."""
     res = _set_clipboard_text("AURA test string 🚀")
     assert isinstance(res, bool)
+
+
+def test_set_and_get_clipboard_files_p3():
+    """Confirms P3 native CF_HDROP clipboard streaming works with real files."""
+    test_file = os.path.abspath("pytest.ini")
+    assert os.path.isfile(test_file)
+
+    # 1. Stream file to clipboard
+    ok = set_clipboard_files([test_file])
+    assert ok is True
+
+    # 2. Read back from clipboard
+    readback = get_clipboard_files()
+    assert len(readback) >= 1
+    assert any(os.path.samefile(p, test_file) for p in readback if os.path.exists(p))
+
+
+def test_set_clipboard_files_non_existent():
+    """Confirms set_clipboard_files gracefully handles missing files."""
+    ok = set_clipboard_files(["non_existent_file_12345.xyz"])
+    assert ok is False
+
+
+def test_dispatch_attachment_stream():
+    """Verifies dispatch_attachment_stream sends paste and handles caption."""
+    auto_mock = MagicMock()
+    win_mock = MagicMock()
+    box_mock = MagicMock()
+    test_file = os.path.abspath("pytest.ini")
+
+    with patch("agents.comm_agent.set_clipboard_files", return_value=True) as mock_clip:
+        with patch("agents.comm_agent.time.sleep"):
+            ok, msg = dispatch_attachment_stream(auto_mock, win_mock, box_mock, [test_file], caption="Test Caption")
+            assert ok is True
+            assert "dispatched successfully" in msg.lower()
+            mock_clip.assert_called_once()
+            # Verify Ctrl+V was sent to paste the attachment
+            auto_mock.SendKeys.assert_any_call('{Ctrl}v')
+            # Verify Enter was sent to dispatch
+            auto_mock.SendKeys.assert_any_call('{Enter}')
+
+
+def test_send_file_missing_path():
+    """Verifies send_file rejects when file_path is missing."""
+    ok, msg = send_file({'app_name': 'WhatsApp', 'contact': 'Ali'})
+    assert ok is False
+    assert "file_path" in msg.lower()
+
+
+def test_send_message_routes_attachment():
+    """Verifies send_message automatically routes to attachment stream when file_path is passed."""
+    params = {
+        'app_name': 'NonExistentApp12345',
+        'contact': 'Ali',
+        'file_path': 'pytest.ini',
+        'text': 'Here is the report',
+    }
+    with patch("agents.comm_agent.find_application_window", return_value=None):
+        ok, msg = send_message(params)
+        # Reaches window check without parameter rejection
+        assert ok is False
+        assert "not found" in msg.lower()
 
 
 def test_window_geometry_zones():
     """Confirms P1 Spatial Scoping accurately classifies window zones."""
     win_mock = MagicMock()
-    # 1000x1000 window at (0, 0)
     win_mock.BoundingRectangle = MockRect(left=0, top=0, right=1000, bottom=1000)
     geom = WindowGeometry(win_mock)
 
@@ -79,7 +147,6 @@ def test_user_focus_preserver():
                         assert preserver.prev_hwnd == 12345
                         assert preserver.prev_cursor == (500, 400)
 
-                    # Verify restoration was invoked upon context exit
                     mock_restore_win.assert_called_once_with(12345)
                     mock_restore_cursor.assert_called_once_with(500, 400)
 
@@ -139,7 +206,6 @@ def test_send_and_verify_dispatch_composer_cleared():
     win_mock = MagicMock()
     box_mock = MagicMock()
 
-    # Composer becomes empty after Enter
     box_mock.GetValuePattern.return_value.Value = ""
     with patch("agents.comm_agent.time.sleep"):
         ok, msg = send_and_verify_dispatch(auto_mock, win_mock, box_mock, "Hello")

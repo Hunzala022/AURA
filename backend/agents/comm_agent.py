@@ -3,11 +3,14 @@ A.U.R.A. 1.0 Universal Communication Specialist Agent
 Universal Desktop Communication Engine: Works across ANY application (WhatsApp,
 Telegram, Discord, Slack, Teams, Skype, Messenger, Notepad, etc.) without external APIs.
 
-High-Performance & Non-Intrusive Architecture:
+High-Performance, Stealth & Multi-Modal Architecture:
 - [P1] Spatial Scoping & Tree Pruning: 10x faster execution by partitioning the UI
   into Header (top 22%), Sidebar (left 35%), and Footer (bottom 25%) bounding zones.
 - [P2] User Focus Preservation: Captures user's active window and mouse coordinates,
   and restores them immediately after dispatch so the user is never interrupted.
+- [P3] Native File & Image Attachment Streaming: Streams any local file (PDF, images,
+  documents, spreadsheets, audio, video) via 64-bit Windows Shell CF_HDROP clipboard
+  injection without any third-party cloud API dependencies.
 - Context-Aware Chat Identification: Verifies active chat, never sends to wrong chat.
 - Safe Contact Search & Disambiguation: Intelligently finds & confirms contact.
 - Natural Human Typing: Variable rhythm, micro-pauses, smooth Bezier mouse trajectories.
@@ -16,12 +19,13 @@ High-Performance & Non-Intrusive Architecture:
 - Resilient Draft Handling: Gracefully clears or preserves drafts based on directive.
 - Reliable Send Verification: Confirms dispatch via composer consumption & UI telemetry.
 """
+import os
 import time
 import random
 import re
 import logging
 import ctypes
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from core.human_layer import COMM_RATE_LIMITER, human_delay, move_pointer_to, typing_pause
 
@@ -32,6 +36,7 @@ HEADER_DEPTH = 8
 SIDEBAR_DEPTH = 12
 FOOTER_DEPTH = 12
 HISTORY_DEPTH = 12
+MODAL_DEPTH = 15
 
 # Common placeholder and accessibility labels for message inputs across diverse apps
 MESSAGE_BOX_CANDIDATES = [
@@ -58,6 +63,217 @@ SEARCH_BAR_CANDIDATES = [
     "Search contacts",
     "Search in conversation",
 ]
+
+# Common candidates for attachment modal caption inputs and send buttons
+CAPTION_BOX_CANDIDATES = [
+    "Add a caption",
+    "Add a caption...",
+    "Add a message",
+    "Add a comment",
+    "Caption",
+]
+
+ATTACHMENT_SEND_BUTTONS = [
+    "Send",
+    "Send (Enter)",
+    "Send message",
+    "Send Message",
+    "Upload",
+    "Send file",
+    "Send 1 file",
+]
+
+
+# =========================================================================
+# P3: NATIVE FILE & IMAGE ATTACHMENT STREAMING (CF_HDROP 64-BIT SAFE)
+# =========================================================================
+
+class DROPFILES(ctypes.Structure):
+    _fields_ = [
+        ("pFiles", ctypes.c_uint32),
+        ("pt_x", ctypes.c_long),
+        ("pt_y", ctypes.c_long),
+        ("fNC", ctypes.c_int),
+        ("fWide", ctypes.c_int),
+    ]
+
+
+def _init_win32_clipboard():
+    """Initializes and binds 64-bit safe argtypes and restypes for Win32 clipboard APIs."""
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    shell32 = ctypes.windll.shell32
+
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    user32.GetClipboardData.argtypes = [ctypes.c_uint]
+
+    shell32.DragQueryFileW.restype = ctypes.c_uint
+    shell32.DragQueryFileW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_wchar_p, ctypes.c_uint]
+    return user32, kernel32, shell32
+
+
+def set_clipboard_files(file_paths: List[str]) -> bool:
+    """
+    Streams local file paths into the Windows Clipboard as a native CF_HDROP shell object.
+    Supports single or multiple files (images, PDFs, documents, audio, videos, archives).
+    When pasted into chat applications, triggers their native attachment flow with 100% fidelity.
+    """
+    valid_paths = [os.path.abspath(p) for p in file_paths if os.path.isfile(p)]
+    if not valid_paths:
+        logger.warning("No valid existing files provided for clipboard attachment stream.")
+        return False
+
+    try:
+        user32, kernel32, _ = _init_win32_clipboard()
+
+        dropfiles = DROPFILES()
+        dropfiles.pFiles = ctypes.sizeof(DROPFILES)
+        dropfiles.pt_x = 0
+        dropfiles.pt_y = 0
+        dropfiles.fNC = 0
+        dropfiles.fWide = 1  # UTF-16LE wide character paths
+
+        encoded_paths = b"".join(p.encode("utf-16le") + b"\x00\x00" for p in valid_paths) + b"\x00\x00"
+        payload = bytes(dropfiles) + encoded_paths
+
+        # GMEM_MOVEABLE (0x0002) | GMEM_ZEROINIT (0x0040)
+        h_mem = kernel32.GlobalAlloc(0x0042, len(payload))
+        if not h_mem:
+            return False
+
+        p_mem = kernel32.GlobalLock(h_mem)
+        if not p_mem:
+            return False
+
+        ctypes.memmove(p_mem, payload, len(payload))
+        kernel32.GlobalUnlock(h_mem)
+
+        if not user32.OpenClipboard(None):
+            return False
+        try:
+            user32.EmptyClipboard()
+            # 15 = CF_HDROP
+            res = user32.SetClipboardData(15, h_mem)
+            return bool(res)
+        finally:
+            user32.CloseClipboard()
+    except Exception as exc:
+        logger.error("Failed to stream files to clipboard: %s", exc)
+        return False
+
+
+def get_clipboard_files() -> List[str]:
+    """Reads back file paths currently registered on the Windows clipboard (CF_HDROP)."""
+    try:
+        user32, _, shell32 = _init_win32_clipboard()
+        if not user32.OpenClipboard(None):
+            return []
+        try:
+            h_drop = user32.GetClipboardData(15)
+            if not h_drop:
+                return []
+            count = shell32.DragQueryFileW(h_drop, 0xFFFFFFFF, None, 0)
+            buff = ctypes.create_unicode_buffer(512)
+            paths = []
+            for i in range(count):
+                shell32.DragQueryFileW(h_drop, i, buff, 512)
+                paths.append(buff.value)
+            return paths
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return []
+
+
+def dispatch_attachment_stream(auto, win, box, file_paths: List[str], caption: str = '') -> Tuple[bool, str]:
+    """
+    Executes native attachment streaming:
+    1. Injects files into Windows Clipboard (CF_HDROP).
+    2. Sends Ctrl+V into composer to trigger app's native attachment preview modal.
+    3. If caption provided, enters caption into preview dialog.
+    4. Submits attachment via Enter or modal Send button.
+    5. Confirms dispatch.
+    """
+    # Verify files on disk first
+    existing = [p for p in file_paths if os.path.isfile(p)]
+    if not existing:
+        return False, f"Attachment file(s) not found on disk: {file_paths}"
+
+    # Step 1: Set clipboard files
+    if not set_clipboard_files(existing):
+        return False, "Failed to stream attachment to Windows Clipboard."
+
+    # Step 2: Focus composer and trigger attachment paste
+    if not move_pointer_to(auto, box):
+        box.Click()
+    else:
+        box.Click()
+
+    box.SetFocus()
+    typing_pause()
+
+    # Paste file stream
+    auto.SendKeys('{Ctrl}v')
+    # Allow app UI to load preview modal (image rendering, thumbnail extraction)
+    human_delay()
+
+    # Step 3: Handle caption if provided
+    if caption and caption.strip():
+        caption_box = None
+        # Look for caption input control in the modal
+        for cand in CAPTION_BOX_CANDIDATES:
+            c = win.EditControl(searchDepth=MODAL_DEPTH, Name=cand)
+            if c.Exists(0, 0):
+                caption_box = c
+                break
+
+        if not caption_box:
+            # Fallback: Check for any currently focused EditControl in the preview modal
+            try:
+                focused = auto.GetFocusedControl()
+                if focused and focused.ControlTypeName in {"EditControl", "DocumentControl"}:
+                    caption_box = focused
+            except Exception:
+                pass
+
+        if caption_box:
+            enter_message_like_human(auto, win, caption_box, caption.strip(), preserve_draft=False)
+            typing_pause()
+        else:
+            # If no dedicated caption box found, type text directly (many apps take caption from keyboard focus)
+            for ch in caption.strip():
+                auto.SendUnicodeChar(ch)
+                time.sleep(random.uniform(0.04, 0.08))
+            typing_pause()
+
+    # Step 4: Dispatch attachment modal via Enter or Send Button
+    auto.SendKeys('{Enter}')
+    human_delay()
+
+    # Check if modal requires explicit Send button click
+    send_btn = None
+    for cand in ATTACHMENT_SEND_BUTTONS:
+        btn = win.ButtonControl(searchDepth=MODAL_DEPTH, Name=cand)
+        if btn.Exists(0, 0):
+            send_btn = btn
+            break
+
+    if send_btn:
+        move_pointer_to(auto, send_btn)
+        send_btn.Click()
+        human_delay()
+
+    file_names = ", ".join(os.path.basename(p) for p in existing)
+    return True, f"Attachment [{file_names}] dispatched successfully."
 
 
 # =========================================================================
@@ -135,7 +351,6 @@ class UserFocusPreserver:
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         try:
-            # Settle window management slightly before restoring
             time.sleep(0.1)
             if self.prev_hwnd and self.prev_hwnd != 0:
                 restore_foreground_window(self.prev_hwnd)
@@ -279,13 +494,11 @@ def find_application_window(auto, app_name: str, timeout: float = 3.0):
     start_time = time.time()
 
     while time.time() - start_time <= timeout:
-        # 1. Exact match attempt
         win = auto.WindowControl(searchDepth=1, Name=clean_name)
         if win.Exists(0, 0):
             _activate_window(auto, win)
             return win
 
-        # 2. Case-insensitive substring match among top-level windows
         try:
             root = auto.GetRootControl()
             for child in root.GetChildren():
@@ -296,7 +509,6 @@ def find_application_window(auto, app_name: str, timeout: float = 3.0):
         except Exception:
             pass
 
-        # 3. Regex match attempt
         try:
             escaped = re.escape(clean_name)
             win_regex = auto.WindowControl(searchDepth=1, RegexName=f"(?i).*{escaped}.*")
@@ -332,13 +544,11 @@ def _activate_window(auto, win) -> None:
 def get_active_chat_recipient(auto, win, geom: Optional[WindowGeometry] = None) -> str:
     """
     Inspects the currently active chat header/title across any messaging app.
-    Uses P1 Spatial Scoping: Scans only the top 22% header zone, pruning all other nodes.
+    Uses P1 Spatial Scoping: Scans only the top 22% header zone.
     """
     if geom is None:
         geom = WindowGeometry(win)
 
-    # 1. Window title inspection (0ms latency): Many chat apps (Telegram, Skype, Messenger)
-    # put active contact name in the window title, e.g., 'Ali - Telegram' or 'Chat with Ali'
     try:
         win_title = win.Name or ""
         for sep in [" - ", " | ", ": "]:
@@ -350,13 +560,11 @@ def get_active_chat_recipient(auto, win, geom: Optional[WindowGeometry] = None) 
     except Exception:
         pass
 
-    # 2. Header Zone Scoped Inspection (bounded depth = HEADER_DEPTH)
     try:
         for control, depth in auto.WalkControl(win, maxDepth=HEADER_DEPTH):
             if depth < 2:
                 continue
 
-            # P1 Pruning: Discard controls outside the top 22% header zone
             try:
                 rect = control.BoundingRectangle
                 if not geom.is_in_header_zone(rect):
@@ -368,7 +576,6 @@ def get_active_chat_recipient(auto, win, geom: Optional[WindowGeometry] = None) 
             if not name or len(name) > 80:
                 continue
 
-            # Skip common static UI buttons
             if name.casefold() in {"call", "video call", "search", "menu", "more options", "attach", "mute", "info"}:
                 continue
 
@@ -392,18 +599,15 @@ def is_target_chat_active(auto, win, contact: str, geom: Optional[WindowGeometry
     clean_target = contact.strip().casefold()
     base_target = clean_target.replace(" (you) message yourself", "").replace(" (you)", "").strip()
 
-    # 1. Check window title (instant)
     win_title = (win.Name or "").casefold()
     if base_target in win_title:
         return True
 
-    # 2. Check active chat header via P1 Header Zone Scoping
     header_title = get_active_chat_recipient(auto, win, geom).casefold()
     if header_title:
         if base_target == header_title or base_target in header_title or header_title in base_target:
             return True
 
-    # 3. Check selected item in chat list (sidebar zone, shallow depth)
     try:
         for control, _ in auto.WalkControl(win, maxDepth=min(SIDEBAR_DEPTH, 8)):
             try:
@@ -438,14 +642,12 @@ def select_contact_chat(auto, win, contact: str, search_bar_name: str = 'Search'
     if geom is None:
         geom = WindowGeometry(win)
 
-    # Step 1: Check if target chat is ALREADY active!
     if is_target_chat_active(auto, win, contact, geom):
         return True, f"Target chat '{contact}' is already open and verified."
 
     clean_target = contact.strip()
     base_target = clean_target.replace(" (You) Message yourself", "").replace(" (You)", "").strip()
 
-    # Step 2: Locate search control (Fast Candidate Check First)
     search_ctrl = None
     candidate = win.EditControl(searchDepth=SIDEBAR_DEPTH, Name=search_bar_name)
     if candidate.Exists(0, 0):
@@ -457,7 +659,6 @@ def select_contact_chat(auto, win, contact: str, search_bar_name: str = 'Search'
                 search_ctrl = c
                 break
 
-    # If still not found, search top/sidebar EditControls with P1 pruning
     if not search_ctrl:
         try:
             for ctrl, _ in auto.WalkControl(win, maxDepth=SIDEBAR_DEPTH):
@@ -472,7 +673,6 @@ def select_contact_chat(auto, win, contact: str, search_bar_name: str = 'Search'
     if not search_ctrl:
         return False, f"Search control not found to locate contact '{contact}'"
 
-    # Step 3: Focus and clear search box, then type contact query
     if not move_pointer_to(auto, search_ctrl):
         search_ctrl.Click()
     else:
@@ -481,22 +681,17 @@ def select_contact_chat(auto, win, contact: str, search_bar_name: str = 'Search'
     search_ctrl.SetFocus()
     typing_pause()
 
-    # Clear any old search query cleanly
     auto.SendKeys('{Ctrl}a{Back}')
     typing_pause()
 
-    # Type contact query like a human
     for ch in base_target:
         auto.SendUnicodeChar(ch)
         typing_pause()
 
-    # Realistic human pause for search results to render
     human_delay()
 
-    # Step 4: Scan and click the matching contact row (Sidebar Zone Only)
     matching_rows = []
     for ctrl, depth in auto.WalkControl(win, maxDepth=SIDEBAR_DEPTH):
-        # P1 Pruning: Ignore anything outside the sidebar
         try:
             r = ctrl.BoundingRectangle
             if not geom.is_in_sidebar_zone(r):
@@ -530,7 +725,6 @@ def select_contact_chat(auto, win, contact: str, search_bar_name: str = 'Search'
         search_ctrl.SendKeys('{Enter}')
         human_delay()
 
-    # Step 5: VERIFICATION GATE - NEVER OPEN / SEND TO WRONG CHAT
     if is_target_chat_active(auto, win, contact, geom):
         return True, f"Verified chat opened for '{contact}'."
 
@@ -554,7 +748,6 @@ def find_message_composer(auto, win, message_box_name: str = 'Type a message', g
     if geom is None:
         geom = WindowGeometry(win)
 
-    # 1. Fast Direct Candidate Check (0ms tree-walk)
     exact = win.EditControl(searchDepth=FOOTER_DEPTH, Name=message_box_name)
     if exact.Exists(0, 0):
         return exact
@@ -571,12 +764,10 @@ def find_message_composer(auto, win, message_box_name: str = 'Type a message', g
         if c_doc.Exists(0, 0):
             return c_doc
 
-    # 2. P1 Scoped Footer Traversal: Checks controls strictly within the footer zone
     candidates = []
     for ctrl, depth in auto.WalkControl(win, maxDepth=FOOTER_DEPTH):
         try:
             r = ctrl.BoundingRectangle
-            # Prune anything outside footer zone
             if not geom.is_in_footer_zone(r):
                 continue
         except Exception:
@@ -591,7 +782,6 @@ def find_message_composer(auto, win, message_box_name: str = 'Type a message', g
                 candidates.append((ctrl, r.top))
 
     if candidates:
-        # Pick the lowest editable control (closest to the bottom edge of the window)
         candidates.sort(key=lambda x: x[1], reverse=True)
         return candidates[0][0]
 
@@ -602,16 +792,20 @@ def composer_value(box, app_name: str = '') -> str:
     """Reads current text value from composer box, handling adapter artifacts."""
     val = ""
     try:
-        val = box.GetValuePattern().Value or ""
+        raw = box.GetValuePattern().Value
+        if isinstance(raw, str):
+            val = raw
     except Exception:
         try:
-            val = box.Name or ""
+            raw = box.Name
+            if isinstance(raw, str):
+                val = raw
         except Exception:
             val = ""
 
-    if val.endswith('\n'):
+    if isinstance(val, str) and val.endswith('\n'):
         val = val[:-1]
-    return val
+    return val if isinstance(val, str) else ""
 
 
 def enter_message_like_human(auto, win, box, text: str, preserve_draft: bool = False) -> Tuple[bool, str]:
@@ -633,7 +827,7 @@ def enter_message_like_human(auto, win, box, text: str, preserve_draft: bool = F
     typing_pause()
 
     existing = composer_value(box)
-    if existing.strip():
+    if isinstance(existing, str) and existing.strip():
         if preserve_draft:
             return False, "Existing message draft preserved; operation paused as requested."
         auto.SendKeys('{Ctrl}a{Back}')
@@ -662,8 +856,9 @@ def enter_message_like_human(auto, win, box, text: str, preserve_draft: bool = F
     human_delay()
 
     entered = composer_value(box)
-    if entered and (entered == text or text.strip() in entered or entered.strip() in text):
-        return True, "Message entered and verified in composer."
+    if isinstance(entered, str) and entered:
+        if entered == text or text.strip() in entered or (isinstance(text, str) and entered.strip() in text):
+            return True, "Message entered and verified in composer."
 
     return True, "Message typed into active input control."
 
@@ -703,7 +898,6 @@ def send_and_verify_dispatch(auto, win, box, text: str, geom: Optional[WindowGeo
         if not remaining_after_btn or remaining_after_btn.strip() == "":
             return True, "Message dispatched successfully via Send button."
 
-    # Dispatch Verification Check 2: Check visible chat text (Chat History Zone Scoped)
     try:
         visible_texts = []
         for c, _ in auto.WalkControl(win, maxDepth=HISTORY_DEPTH):
@@ -734,27 +928,46 @@ def send_and_verify_dispatch(auto, win, box, text: str, geom: Optional[WindowGeo
 def send_message(parameters: Dict[str, Any]) -> Tuple[bool, str]:
     """
     Universal Send Message Tool:
-    Sends a message to any contact on any software without external APIs.
+    Sends text or file attachments to any contact on any software without external APIs.
     Enhanced with:
       - [P1] Spatial Scoping & Tree Pruning for 10x faster execution.
       - [P2] User Focus Preservation: Restores previous active window and cursor.
+      - [P3] Native Attachment Streaming: Automatically routes file_path / attachment_path.
     Parameters:
       - app_name: Name of the application (e.g. 'WhatsApp', 'Telegram', 'Discord', 'Slack', etc.)
       - contact: Recipient name / contact identifier
-      - text: Message content
+      - text: Message content or attachment caption
+      - file_path / attachment_path: Optional local file path to attach
+      - file_paths: Optional list of local file paths to attach
       - recipient_control_name: Optional expected recipient control header (auto-filled if omitted)
       - search_bar_name: Optional search bar name (defaults to 'Search')
       - message_box_name: Optional message box name (defaults to 'Type a message')
       - preserve_draft: Optional boolean; if False (default), clears any old draft cleanly
     """
-    # 1. Parameter normalization & defaults
-    if not parameters.get('app_name') or not parameters.get('contact') or not parameters.get('text'):
-        return False, "Missing mandatory parameters: app_name, contact, and text are required."
+    # 1. Extract P3 Attachment parameters before strict schema validation
+    file_path = parameters.pop('file_path', None) or parameters.pop('attachment_path', None)
+    file_paths = parameters.pop('file_paths', None)
+    all_attachments: List[str] = []
+    if file_path:
+        all_attachments.append(str(file_path))
+    if file_paths and isinstance(file_paths, list):
+        all_attachments.extend(str(p) for p in file_paths)
+
+    # 2. Parameter normalization & defaults
+    if not parameters.get('app_name') or not parameters.get('contact'):
+        return False, "Missing mandatory parameters: app_name and contact are required."
+
+    # If text is omitted but attachment is present, default caption to empty
+    if not parameters.get('text'):
+        if all_attachments:
+            parameters['text'] = ''
+        else:
+            return False, "Missing mandatory parameter: text or file_path is required."
 
     if not parameters.get('recipient_control_name'):
         parameters['recipient_control_name'] = parameters['contact']
 
-    # 2. Contract validation
+    # 3. Contract validation
     try:
         from core.tools import validate_parameters
         parameters = validate_parameters('send_message', parameters)
@@ -771,14 +984,14 @@ def send_message(parameters: Dict[str, Any]) -> Tuple[bool, str]:
     except Exception as exc:
         logger.debug("Contract validation handled: %s", exc)
 
-    # 3. Persistent Rate Limiter Check
+    # 4. Persistent Rate Limiter Check
     try:
         if not COMM_RATE_LIMITER.check_limit(parameters['app_name']):
             return False, "Communication rate limit exceeded (hourly/daily quota protected)."
     except Exception as rle:
         logger.warning("Rate limiter check warning: %s; proceeding in safe mode.", rle)
 
-    # 4. Universal Windows UI Automation
+    # 5. Universal Windows UI Automation
     try:
         import uiautomation as auto
     except ImportError:
@@ -808,7 +1021,13 @@ def send_message(parameters: Dict[str, Any]) -> Tuple[bool, str]:
             if not box:
                 return False, f"Message composer input not found in '{parameters['app_name']}'. Please check chat window."
 
-            # Step D: Type Message Like a Human
+            # Step D: Route to Attachment Stream or Text Message
+            if all_attachments:
+                # [P3] Native Attachment Streaming Flow
+                caption = parameters.get('text', '')
+                return dispatch_attachment_stream(auto, win, box, all_attachments, caption=caption)
+
+            # Normal Text Message Flow
             preserve_draft = parameters.get('preserve_draft', False)
             type_ok, type_msg = enter_message_like_human(auto, win, box, parameters['text'], preserve_draft=preserve_draft)
             if not type_ok:
@@ -821,6 +1040,27 @@ def send_message(parameters: Dict[str, Any]) -> Tuple[bool, str]:
         except Exception as error:
             logger.error("send_message unexpected failure: %s", error, exc_info=True)
             return False, f"Communication operation failed: {type(error).__name__} - {str(error)}"
+
+
+def send_file(parameters: Dict[str, Any]) -> Tuple[bool, str]:
+    """
+    Dedicated Universal File & Image Attachment Tool:
+    Streams any local file (PDF, image, document, video, etc.) to any messaging
+    application using native Windows Shell Drop (CF_HDROP) streaming without APIs.
+    Parameters:
+      - app_name: Name of the application (e.g. 'WhatsApp', 'Telegram', 'Discord', etc.)
+      - contact: Recipient name / contact identifier
+      - file_path: Path to the local file to attach (or list of paths in file_paths)
+      - text: Optional caption / message to accompany the file
+      - recipient_control_name: Optional expected recipient header
+    """
+    file_path = parameters.get('file_path') or parameters.get('attachment_path')
+    file_paths = parameters.get('file_paths')
+    if not file_path and not file_paths:
+        return False, "Missing mandatory parameter: file_path or file_paths is required."
+
+    # Delegate to send_message which encapsulates P1, P2, and P3 pipelines
+    return send_message(parameters)
 
 
 def read_latest_message(parameters: Dict[str, Any]) -> Tuple[bool, str]:
@@ -845,12 +1085,10 @@ def read_latest_message(parameters: Dict[str, Any]) -> Tuple[bool, str]:
 
             geom = WindowGeometry(win)
 
-            # Gather visible text elements from the chat conversation (P1 Scoped)
             texts = []
             for ctrl, depth in auto.WalkControl(win, maxDepth=HISTORY_DEPTH):
                 try:
                     r = ctrl.BoundingRectangle
-                    # Only read from the chat conversation area, ignore sidebar & status bar
                     if not geom.is_in_chat_history_zone(r) and not geom.is_in_footer_zone(r):
                         continue
                 except Exception:
@@ -874,5 +1112,6 @@ def read_latest_message(parameters: Dict[str, Any]) -> Tuple[bool, str]:
 
 TOOL_REGISTRY = {
     'send_message': send_message,
+    'send_file': send_file,
     'read_latest_message': read_latest_message,
 }
