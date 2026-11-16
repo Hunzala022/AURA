@@ -174,7 +174,7 @@ SPECIALIST_DOMAINS: Dict[str, Dict[str, Any]] = {
             "frontend/index.html",
             "frontend/package.json",
             "frontend/package-lock.json",
-            "frontend/vite.config.ts",
+            "frontend/vite.config.*",
             "frontend/tailwind.config.ts",
             "frontend/postcss.config.js",
             "frontend/tsconfig.json",
