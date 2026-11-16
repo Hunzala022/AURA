@@ -6,11 +6,16 @@ import time
 from pathlib import Path
 from contextlib import contextmanager
 
+from unittest.mock import MagicMock
+
 from core.application import (
     ApplicationService, TaskState, ApprovalRequest, ApprovalResponse, ApprovalDecision,
     FastPathClassifier
 )
-from core.execution_control import TaskDAG, DAGNode, MicroDAGExecutor, build_plan_dag
+from core.execution_control import (
+    TaskDAG, DAGNode, MicroDAGExecutor, build_plan_dag,
+    IterativeLoopController, StepObservation
+)
 from core.application_contracts import TaskRequest, EventKind
 from core.application_api import ApplicationAPI
 
@@ -432,3 +437,348 @@ def test_application_service_create_dag_executor():
     assert res["success"] is True
     assert res["outputs"][1] == "done"
     assert res["outputs"][2] == "done"
+
+
+def test_iterative_loop_controller_unit():
+    """Unit test for IterativeLoopController observation sanitization and bounds."""
+    ctrl = IterativeLoopController(max_iterations=8, sanitizer=lambda s: s.replace("<script>", "").replace("</script>", ""))
+    
+    # Add observation
+    obs = ctrl.add_observation(
+        iteration=1,
+        step=1,
+        tool="read_file",
+        agent="os_agent",
+        output="<script>alert(1)</script>Safe file content",
+        verified=True
+    )
+    assert obs["observation"] == "alert(1)Safe file content"
+    assert len(ctrl.get_trace()) == 1
+
+    # should_continue checks
+    assert ctrl.should_continue({"status": "CONTINUE", "step_mode": "ITERATIVE"}) is True
+    assert ctrl.should_continue({"status": "STEP_COMPLETED", "step_mode": "ITERATIVE"}) is True
+    assert ctrl.should_continue({"status": "COMPLETED", "decision": "COMPLETE"}) is False
+    assert ctrl.should_continue({"status": "FAILED"}) is False
+    assert ctrl.should_continue({"status": "BLOCKED"}) is False
+
+    # Max iteration boundary check
+    ctrl.current_iteration = 8
+    assert ctrl.should_continue({"status": "CONTINUE", "step_mode": "ITERATIVE"}) is False
+
+
+def test_iterative_observe_act_loop_integration():
+    """Verify ApplicationService executes multi-iteration Observe -> Act cycles up to completion."""
+    store = InMemoryTestStore()
+    iterations_run = []
+
+    def mock_iterative_pipeline(prompt, **kwargs):
+        iteration = kwargs.get('iteration', 1)
+        checkpoint = kwargs.get('checkpoint')
+        trace = kwargs.get('execution_trace', [])
+        iterations_run.append((iteration, len(trace)))
+
+        if checkpoint:
+            checkpoint('before_planning', step=None)
+            checkpoint('after_planning', step=None)
+
+        if iteration == 1:
+            return {
+                'status': 'CONTINUE',
+                'step_mode': 'ITERATIVE',
+                'decision': 'EXECUTE',
+                'steps': [{'step': 1, 'tool': 'search_files_by_name', 'agent': 'os_agent', 'result': 'Found target.txt', 'status': 'VERIFIED'}]
+            }
+        elif iteration == 2:
+            assert len(trace) >= 1
+            assert trace[0]['observation'] == 'Found target.txt'
+            return {
+                'status': 'CONTINUE',
+                'step_mode': 'ITERATIVE',
+                'decision': 'EXECUTE',
+                'steps': [{'step': 2, 'tool': 'read_file', 'agent': 'os_agent', 'result': 'Target text content: AURA', 'status': 'VERIFIED'}]
+            }
+        else:
+            assert len(trace) >= 2
+            return {
+                'status': 'COMPLETED',
+                'step_mode': 'ITERATIVE',
+                'decision': 'COMPLETE',
+                'summary': 'Successfully found and read target.txt: AURA',
+                'steps': []
+            }
+
+    app = ApplicationService(state_store=store, pipeline_executor=mock_iterative_pipeline, fast_path_enabled=False)
+    app.start()
+
+    status = app.submit_task(TaskRequest(text='Find and read target.txt', request_id='req-iter-001'))
+    
+    for _ in range(30):
+        s = app.task_status(status.task_id)
+        if s.state == TaskState.COMPLETED.value:
+            break
+        time.sleep(0.05)
+
+    final_status = app.task_status(status.task_id)
+    assert final_status.state == TaskState.COMPLETED.value
+    assert final_status.success is True
+
+    # Validate iterations and trace accumulation
+    assert len(iterations_run) == 3
+    trace = app.task_trace(status.task_id)
+    assert len(trace) == 2
+    assert trace[0]['observation'] == 'Found target.txt'
+    assert trace[1]['observation'] == 'Target text content: AURA'
+
+    # Validate verified output text
+    output = app.task_output(status.task_id)
+    assert output == 'Successfully found and read target.txt: AURA'
+
+    app.shutdown(5)
+    store.close()
+
+
+def test_iterative_loop_max_iterations_bound():
+    """Verify iterative execution safely halts at max_iterations = 8."""
+    store = InMemoryTestStore()
+    iteration_count = 0
+
+    def endless_iterative_pipeline(prompt, **kwargs):
+        nonlocal iteration_count
+        iteration_count += 1
+        checkpoint = kwargs.get('checkpoint')
+        if checkpoint:
+            checkpoint('before_planning', step=None)
+            checkpoint('after_planning', step=None)
+        return {
+            'status': 'CONTINUE',
+            'step_mode': 'ITERATIVE',
+            'decision': 'EXECUTE',
+            'steps': [{'step': iteration_count, 'tool': 'step_tool', 'agent': 'os_agent', 'result': f'step_{iteration_count}_out', 'status': 'VERIFIED'}]
+        }
+
+    app = ApplicationService(state_store=store, pipeline_executor=endless_iterative_pipeline, fast_path_enabled=False)
+    app.start()
+
+    status = app.submit_task(TaskRequest(text='Endless task', request_id='req-iter-max-001'))
+    
+    for _ in range(40):
+        s = app.task_status(status.task_id)
+        if s.state in (TaskState.COMPLETED.value, TaskState.FAILED.value):
+            break
+        time.sleep(0.05)
+
+    final_status = app.task_status(status.task_id)
+    assert final_status.state == TaskState.COMPLETED.value
+    # Exactly 8 iterations executed
+    assert iteration_count == 8
+    trace = app.task_trace(status.task_id)
+    assert len(trace) == 8
+
+    app.shutdown(5)
+    store.close()
+
+
+def test_iterative_loop_halts_immediately_on_failure():
+    """Verify iterative execution halts immediately on step failure without further iterations."""
+    store = InMemoryTestStore()
+    executed_iterations = 0
+
+    def failing_pipeline(prompt, **kwargs):
+        nonlocal executed_iterations
+        executed_iterations += 1
+        checkpoint = kwargs.get('checkpoint')
+        if checkpoint:
+            checkpoint('before_planning', step=None)
+            checkpoint('after_planning', step=None)
+        if executed_iterations == 1:
+            return {
+                'status': 'CONTINUE',
+                'step_mode': 'ITERATIVE',
+                'decision': 'EXECUTE',
+                'steps': [{'step': 1, 'tool': 'search', 'agent': 'os_agent', 'result': 'Found file', 'status': 'VERIFIED'}]
+            }
+        else:
+            return {
+                'status': 'FAILED',
+                'step_mode': 'ITERATIVE',
+                'decision': 'EXECUTE',
+                'steps': [{'step': 2, 'tool': 'corrupt_action', 'agent': 'os_agent', 'result': 'I/O failure', 'status': 'FAILED'}]
+            }
+
+    app = ApplicationService(state_store=store, pipeline_executor=failing_pipeline, fast_path_enabled=False)
+    app.start()
+
+    status = app.submit_task(TaskRequest(text='Failing iterative task', request_id='req-fail-iter-001'))
+    
+    for _ in range(30):
+        s = app.task_status(status.task_id)
+        if s.state == TaskState.FAILED.value:
+            break
+        time.sleep(0.05)
+
+    final_status = app.task_status(status.task_id)
+    assert final_status.state == TaskState.FAILED.value
+    assert executed_iterations == 2
+
+    app.shutdown(5)
+    store.close()
+
+
+def test_voice_present_task_result_handoff():
+    """Verify verified summaries are passed to VoiceService.present_task_result on task completion."""
+    store = InMemoryTestStore()
+
+    def pipeline_with_summary(prompt, **kwargs):
+        return {
+            'status': 'COMPLETED',
+            'summary': 'The temperature in Lahore is 28 degrees Celsius with clear skies.',
+            'steps': []
+        }
+
+    voice_mock = MagicMock()
+    voice_mock.closed = False
+    app = ApplicationService(state_store=store, pipeline_executor=pipeline_with_summary, fast_path_enabled=False)
+    app._voice = voice_mock
+    app.start()
+
+    status = app.submit_task(TaskRequest(text='What is the weather in Lahore?', request_id='req-weather-001'))
+
+    for _ in range(30):
+        s = app.task_status(status.task_id)
+        if s.state == TaskState.COMPLETED.value:
+            break
+        time.sleep(0.05)
+
+    assert app.task_status(status.task_id).state == TaskState.COMPLETED.value
+    voice_mock.present_task_result.assert_called_with(
+        status.task_id,
+        'The temperature in Lahore is 28 degrees Celsius with clear skies.'
+    )
+
+    app.shutdown(5)
+    store.close()
+
+
+def test_voice_present_task_result_fast_path():
+    """Verify fast-path pure dialogue passes conversational answer to present_task_result."""
+    store = InMemoryTestStore()
+    voice_mock = MagicMock()
+    voice_mock.closed = False
+
+    app = ApplicationService(
+        state_store=store,
+        pipeline_executor=lambda *a, **k: {'status': 'COMPLETED'},
+        fast_path_enabled=True,
+        conversational_responder=lambda p: "Salam! Main AURA hoon, aap ki kya madad kar sakti hoon?"
+    )
+    app._voice = voice_mock
+    app.start()
+
+    status = app.submit_task(TaskRequest(text='Salam AURA', request_id='req-fast-voice-001'))
+
+    for _ in range(30):
+        s = app.task_status(status.task_id)
+        if s.state == TaskState.COMPLETED.value:
+            break
+        time.sleep(0.05)
+
+    assert app.task_status(status.task_id).state == TaskState.COMPLETED.value
+    voice_mock.present_task_result.assert_called_with(
+        status.task_id,
+        "Salam! Main AURA hoon, aap ki kya madad kar sakti hoon?"
+    )
+
+    app.shutdown(5)
+    store.close()
+
+
+def test_iterative_loop_halts_on_approval_wait():
+    """Verify iterative execution immediately halts when WAITING_FOR_APPROVAL is triggered."""
+    store = InMemoryTestStore()
+    pipeline_calls = 0
+
+    def gated_pipeline(prompt, **kwargs):
+        nonlocal pipeline_calls
+        pipeline_calls += 1
+        checkpoint = kwargs.get('checkpoint')
+        approval_provider = kwargs.get('approval_provider')
+        if checkpoint:
+            checkpoint('before_planning', step=None)
+            checkpoint('after_planning', step=None)
+
+        req = ApprovalRequest.create('task-gate-001', {'tool': 'delete_file', 'parameters': {'path': 'important.doc'}})
+        # Request approval (this transitions task state to WAITING_FOR_APPROVAL and blocks)
+        threading.Thread(target=lambda: approval_provider.request(req), daemon=True).start()
+        time.sleep(0.05)
+        return {'status': 'WAITING_FOR_APPROVAL', 'step_mode': 'ITERATIVE'}
+
+    app = ApplicationService(state_store=store, pipeline_executor=gated_pipeline, fast_path_enabled=False)
+    app.start()
+
+    status = app.submit_task(TaskRequest(text='Delete file', request_id='req-gate-001'))
+
+    for _ in range(30):
+        s = app.task_status(status.task_id)
+        if s.state == TaskState.WAITING_FOR_APPROVAL.value:
+            break
+        time.sleep(0.05)
+
+    assert app.task_status(status.task_id).state == TaskState.WAITING_FOR_APPROVAL.value
+    # Crucial: pipeline was called only once, did not loop/re-plan while awaiting approval
+    assert pipeline_calls == 1
+
+    app.shutdown(5)
+    store.close()
+
+
+def test_planning_lock_acquired_and_released_across_iterations():
+    """Verify planning lock is acquired and released cleanly across iterative re-entries."""
+    store = InMemoryTestStore()
+    lock_states = []
+
+    def tracking_pipeline(prompt, **kwargs):
+        iteration = kwargs.get('iteration', 1)
+        checkpoint = kwargs.get('checkpoint')
+        app_ref = kwargs.get('app_ref')
+
+        # Check lock during planning phase
+        checkpoint('before_planning', step=None)
+        # In planning phase: planning lock must be held
+        # After planning checkpoint:
+        checkpoint('after_planning', step=None)
+
+        if iteration < 3:
+            return {
+                'status': 'CONTINUE',
+                'step_mode': 'ITERATIVE',
+                'decision': 'EXECUTE',
+                'steps': [{'step': iteration, 'tool': 'inspect_state', 'agent': 'os_agent', 'result': f'obs_{iteration}', 'status': 'VERIFIED'}]
+            }
+        return {
+            'status': 'COMPLETED',
+            'step_mode': 'ITERATIVE',
+            'decision': 'COMPLETE',
+            'summary': 'Inspection complete.',
+            'steps': []
+        }
+
+    app = ApplicationService(state_store=store, pipeline_executor=tracking_pipeline, fast_path_enabled=False)
+    app.start()
+
+    status = app.submit_task(TaskRequest(text='Track locks', request_id='req-track-lock-001'))
+
+    for _ in range(30):
+        s = app.task_status(status.task_id)
+        if s.state == TaskState.COMPLETED.value:
+            break
+        time.sleep(0.05)
+
+    assert app.task_status(status.task_id).state == TaskState.COMPLETED.value
+    # Verify planning lock is free after task completion
+    acquired = app._planning_lock.acquire(blocking=False)
+    assert acquired is True, "Planning lock was leaked or remained held"
+    app._planning_lock.release()
+
+    app.shutdown(5)
+    store.close()

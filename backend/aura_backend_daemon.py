@@ -331,6 +331,10 @@ class AuraBackendServer:
             res["success"] = True
             res["error_code"] = None
             res["outcome"] = {"summary": reply, "details": []}
+        elif res.get("state") == "COMPLETED" and not res.get("outcome"):
+            summary = self.app_service.task_output(task_id) or res.get("output_text")
+            if summary:
+                res["outcome"] = {"summary": summary, "details": []}
             
         return {"ok": True, "result": res}
 

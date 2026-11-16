@@ -16,6 +16,88 @@ class ExecutionCancelled(Exception):
     pass
 
 
+@dataclass
+class StepObservation:
+    """Represents a verified observation from an executed step in an iterative loop."""
+    iteration: int
+    step: int
+    tool: str
+    agent: str
+    observation: Any
+    verified: bool = True
+    status: str = "VERIFIED"
+    error: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "iteration": self.iteration,
+            "step": self.step,
+            "tool": self.tool,
+            "agent": self.agent,
+            "observation": self.observation,
+            "verified": self.verified,
+            "status": self.status,
+            "error": self.error,
+        }
+
+
+class IterativeLoopController:
+    """Coordinates multi-iteration Observe -> Act cycles with trace tracking and safety bounds."""
+    def __init__(self, max_iterations: int = 8, sanitizer: Optional[Callable[[str], str]] = None):
+        self.max_iterations = max(1, min(max_iterations, 32))
+        self.sanitizer = sanitizer
+        self.execution_trace: List[Dict[str, Any]] = []
+        self.current_iteration = 0
+
+    def add_observation(self, iteration: int, step: int, tool: str, agent: str,
+                        output: Any, verified: bool = True, status: str = "VERIFIED",
+                        error: Optional[str] = None) -> Dict[str, Any]:
+        """Sanitizes raw output and appends the step observation to the trace."""
+        raw_text = str(output) if output is not None else ""
+        clean_text = self.sanitizer(raw_text) if self.sanitizer is not None else raw_text
+        obs = StepObservation(
+            iteration=iteration,
+            step=step,
+            tool=tool,
+            agent=agent,
+            observation=clean_text,
+            verified=verified,
+            status=status,
+            error=error,
+        )
+        obs_dict = obs.to_dict()
+        self.execution_trace.append(obs_dict)
+        return obs_dict
+
+    def should_continue(self, result: Dict[str, Any]) -> bool:
+        """Determines if the iterative loop should continue to the next iteration."""
+        if self.current_iteration >= self.max_iterations:
+            return False
+        if not isinstance(result, dict):
+            return False
+        status = result.get("status")
+        if status in ("FAILED", "ERROR", "BLOCKED", "REFUSE", "PLAN_ERROR", "INVALID_PLAN", "VERIFICATION_FAILED"):
+            return False
+        decision = result.get("decision")
+        if decision == "COMPLETE":
+            return False
+        if result.get("is_complete") is True:
+            return False
+        step_mode = result.get("step_mode")
+        if step_mode == "ITERATIVE":
+            return True
+        if status in ("CONTINUE", "STEP_COMPLETED", "RUNNING"):
+            return True
+        return False
+
+    def get_trace(self) -> List[Dict[str, Any]]:
+        return list(self.execution_trace)
+
+    def clear_trace(self) -> None:
+        self.execution_trace.clear()
+        self.current_iteration = 0
+
+
 class NodeStatus(str, Enum):
     PENDING = "PENDING"
     RUNNING = "RUNNING"
