@@ -9,18 +9,33 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $BackendDir = Join-Path $ScriptDir "backend"
 $FrontendDir = Join-Path $ScriptDir "frontend"
 
-# 1. Check Ollama
-Write-Host "[1/4] Checking Ollama Local LLM Service (127.0.0.1:11434)..." -ForegroundColor Yellow
+# 1. Check Permanent 4B AI Brain (llama-server on 127.0.0.1:8080)
+Write-Host "[1/4] Checking A.U.R.A. Brain Service (127.0.0.1:8080)..." -ForegroundColor Yellow
 try {
-    $res = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -Method Get -TimeoutSec 2 -ErrorAction Stop
-    Write-Host "    Ollama service is active." -ForegroundColor Green
+    $res = Invoke-RestMethod -Uri "http://127.0.0.1:8080/health" -Method Get -TimeoutSec 2 -ErrorAction Stop
+    Write-Host "    Brain service is active." -ForegroundColor Green
 } catch {
-    Write-Host "    Starting Ollama background server..." -ForegroundColor Yellow
-    Start-Process -FilePath "ollama" -ArgumentList "serve" -WindowStyle Minimized
-    Start-Sleep -Seconds 3
+    Write-Host "    Starting Permanent 4B AI Brain server..." -ForegroundColor Yellow
+    Start-Process -FilePath "cmd.exe" -ArgumentList "/c START_BRAIN_SERVER.bat" -WorkingDirectory $ScriptDir -WindowStyle Minimized
+    $brainReady = $false
+    for ($i = 0; $i -lt 15; $i++) {
+        Start-Sleep -Seconds 1
+        try {
+            $check = Invoke-RestMethod -Uri "http://127.0.0.1:8080/health" -Method Get -TimeoutSec 1 -ErrorAction Stop
+            if ($check.status -eq "ok") {
+                $brainReady = $true
+                break
+            }
+        } catch {}
+    }
+    if ($brainReady) {
+        Write-Host "    Brain service is active." -ForegroundColor Green
+    } else {
+        Write-Host "    Warning: Brain service still initializing..." -ForegroundColor Yellow
+    }
 }
 
-# 2. Check Backend Daemon
+# 2. Check Backend Daemon (Port 8765)
 Write-Host "[2/4] Checking A.U.R.A. Backend Daemon (127.0.0.1:8765)..." -ForegroundColor Yellow
 try {
     $res = Invoke-RestMethod -Uri "http://127.0.0.1:8765/health" -Method Get -TimeoutSec 2 -ErrorAction Stop
@@ -31,7 +46,7 @@ try {
     Start-Sleep -Seconds 3
 }
 
-# 3. Check Frontend Server
+# 3. Check Frontend Server (Port 5173)
 Write-Host "[3/4] Checking Frontend UI Server (127.0.0.1:5173)..." -ForegroundColor Yellow
 try {
     $res = Invoke-WebRequest -Uri "http://localhost:5173" -Method Get -TimeoutSec 2 -ErrorAction Stop

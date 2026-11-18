@@ -13,15 +13,15 @@ set "SCRIPT_DIR=%~dp0"
 set "BACKEND_DIR=%SCRIPT_DIR%backend"
 set "FRONTEND_DIR=%SCRIPT_DIR%frontend"
 
-:: 1. Check Ollama Local LLM
-echo [1/4] Checking Ollama Local LLM Service (127.0.0.1:11434)...
-curl -s http://127.0.0.1:11434/api/tags > nul 2>&1
+:: 1. Check Permanent 4B AI Brain (llama-server on 127.0.0.1:8080)
+echo [1/4] Checking A.U.R.A. Brain Service (127.0.0.1:8080)...
+curl -s http://127.0.0.1:8080/health > nul 2>&1
 if %ERRORLEVEL% NEQ 0 (
-    echo     Starting Ollama background server...
-    start "Ollama Service" /min ollama serve
-    timeout /t 3 /nobreak > nul
+    echo     Starting Permanent 4B AI Brain server...
+    start "AURA 4B Brain Server" /min cmd /c "cd /d \"%SCRIPT_DIR%\" && START_BRAIN_SERVER.bat"
+    timeout /t 6 /nobreak > nul
 ) else (
-    echo     Ollama service is active.
+    echo     Brain service is active.
 )
 
 :: 2. Check & Start Python Backend Daemon (Port 8765)
