@@ -121,6 +121,22 @@ const PHONETIC_REPLACEMENTS: [RegExp, string][] = [
   [/\b[Rr]ahe\b/g, 'ruh-hay'],
   [/\b[Tt]aiyar\b/g, 'ty-yaar'],
   [/\b[Tt]ayyar\b/g, 'ty-yaar'],
+  [/\b[Aa]apko\b/g, 'ahp-koh'],
+  [/\b[Aa]pko\b/g, 'ahp-koh'],
+  [/\b[Mm]ujhko\b/g, 'moojh-koh'],
+  [/\b[Kk]yun\b/g, 'kyoon'],
+  [/\b[Kk]yon\b/g, 'kyoon'],
+  [/\b[Kk]arega\b/g, 'kur-ay-gah'],
+  [/\b[Kk]aregi\b/g, 'kur-ay-gee'],
+  [/\b[Kk]hatam\b/g, 'khuh-tum'],
+  [/\b[Kk]holo\b/g, 'khoh-loh'],
+  [/\b[Bb]and\b/g, 'bund'],
+  [/\b[Bb]hejo\b/g, 'bhay-joh'],
+  [/\b[Pp]arho\b/g, 'pur-hoh'],
+  [/\b[Ll]ikho\b/g, 'likh-oh'],
+  [/\b[Dd]hoondo\b/g, 'dhoon-doh'],
+  [/\b[Ll]ekin\b/g, 'lay-kin'],
+  [/\b[Ll]akin\b/g, 'lay-kin'],
 ];
 
 export function phoneticallyPrepareForTts(text: string): string {
@@ -131,7 +147,20 @@ export function phoneticallyPrepareForTts(text: string): string {
   return res;
 }
 
+/**
+ * Sanitizes Roman Urdu phonetics specifically when falling back to US English voices.
+ * Removes hyphens in compound syllables (which cause US speech engines to stutter or pause)
+ * and normalizes spellings for natural American English synthesis.
+ */
+export function sanitizePhoneticsForUsVoice(text: string): string {
+  let res = phoneticallyPrepareForTts(text);
+  res = res.replace(/(\w+)-(\w+)/g, '$1$2');
+  res = res.replace(/\bhoonh\b/gi, 'hoon');
+  return res;
+}
+
 let currentAudio: HTMLAudioElement | null = null;
+let currentPlaybackId = 0;
 let isSpeakingState = false;
 const speechListeners = new Set<(isSpeaking: boolean) => void>();
 
@@ -160,6 +189,7 @@ export function isAuraSpeaking(): boolean {
 }
 
 export function stopAuraSpeech(): void {
+  currentPlaybackId++;
   if (currentAudio) {
     try {
       currentAudio.pause();
@@ -196,12 +226,6 @@ function triggerBrowserSpeechSynthesis(cleanText: string): void {
   }
 
   try {
-    const phoneticallyTunedText = phoneticallyPrepareForTts(cleanText);
-    const utterance = new SpeechSynthesisUtterance(phoneticallyTunedText);
-    utterance.onstart = () => notifySpeechState(true);
-    utterance.onend = () => notifySpeechState(false);
-    utterance.onerror = () => notifySpeechState(false);
-
     const voices = window.speechSynthesis.getVoices();
     const southAsianVoice = voices.find(
       (v) =>
@@ -227,12 +251,29 @@ function triggerBrowserSpeechSynthesis(cleanText: string): void {
     );
 
     const selectedVoice = southAsianVoice || generalVoice;
+    const isUsEnglishOnly = !southAsianVoice && !!selectedVoice;
+
+    const finalText = isUsEnglishOnly
+      ? sanitizePhoneticsForUsVoice(cleanText)
+      : phoneticallyPrepareForTts(cleanText);
+
+    const utterance = new SpeechSynthesisUtterance(finalText);
+    utterance.onstart = () => notifySpeechState(true);
+    utterance.onend = () => notifySpeechState(false);
+    utterance.onerror = () => notifySpeechState(false);
+
     if (selectedVoice) {
       utterance.voice = selectedVoice;
     }
 
-    utterance.rate = 1.0;
-    utterance.pitch = 0.98;
+    if (isUsEnglishOnly) {
+      // US English voices stumble on rapid South Asian phonetics; slow rate down to soften harsh robotic inflection
+      utterance.rate = 0.82;
+      utterance.pitch = 0.94;
+    } else {
+      utterance.rate = 0.96;
+      utterance.pitch = 0.98;
+    }
     utterance.volume = 1.0;
 
     window.speechSynthesis.speak(utterance);
@@ -248,6 +289,8 @@ export async function speakAuraResponse(
 ): Promise<void> {
   if (typeof window === 'undefined') return;
 
+  const playbackId = ++currentPlaybackId;
+
   // Double-Audio Elimination:
   // If backend VoiceService WASAPI hardware audio is active on Windows speakers,
   // frontend stays completely silent.
@@ -255,8 +298,6 @@ export async function speakAuraResponse(
     notifySpeechState(false);
     return;
   }
-
-  stopAuraSpeech();
 
   // Clean text of markdown syntax, code blocks, file paths, and URLs
   const cleanText = text
@@ -275,16 +316,43 @@ export async function speakAuraResponse(
 
   notifySpeechState(true);
 
+  const callBackendTts = async (): Promise<Response | null> => {
+    try {
+      return await fetch('http://127.0.0.1:8765/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: cleanText, voice }),
+      });
+    } catch {
+      return null;
+    }
+  };
+
   // 1. Authoritative Backend Neural TTS Endpoint (Kokoro / Piper)
   try {
-    const res = await fetch('http://127.0.0.1:8765/api/tts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: cleanText, voice }),
-    });
+    let res = await callBackendTts();
+    if (playbackId !== currentPlaybackId) return;
 
-    if (res.ok) {
+    // Retry once on 503 (Service Unavailable) before falling back to browser synthesis
+    if ((!res || res.status === 503) && options.allowEmergencyBrowserFallback) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      if (playbackId !== currentPlaybackId) return;
+      res = await callBackendTts();
+      if (playbackId !== currentPlaybackId) return;
+    }
+
+    if (res && res.ok) {
       const blob = await res.blob();
+      if (playbackId !== currentPlaybackId) return;
+
+      if (currentAudio) {
+        try {
+          currentAudio.pause();
+          currentAudio.currentTime = 0;
+          currentAudio = null;
+        } catch {}
+      }
+
       const audioUrl = URL.createObjectURL(blob);
       const audio = new Audio(audioUrl);
       currentAudio = audio;
@@ -304,7 +372,7 @@ export async function speakAuraResponse(
 
     // Explicit check: Only if backend specifically returns 503 (Service Unavailable)
     // AND emergency browser fallback is explicitly requested, do we allow browser fallback.
-    if (res.status === 503 && options.allowEmergencyBrowserFallback) {
+    if ((!res || res.status === 503) && options.allowEmergencyBrowserFallback) {
       triggerBrowserSpeechSynthesis(cleanText);
       return;
     }
@@ -313,6 +381,7 @@ export async function speakAuraResponse(
     notifySpeechState(false);
     return;
   } catch (_err) {
+    if (playbackId !== currentPlaybackId) return;
     // If backend daemon is entirely unreachable or request timed out:
     // Only invoke emergency browser fallback if explicitly opted-in
     if (options.allowEmergencyBrowserFallback) {

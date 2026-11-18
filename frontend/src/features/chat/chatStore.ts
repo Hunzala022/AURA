@@ -95,6 +95,9 @@ const INITIAL_MESSAGES: ChatMessage[] = [
   },
 ];
 
+// Exclusive audio playback sink tracker: ensures task settlement never triggers duplicate audio instances
+const spokenTaskIds = new Set<string>();
+
 export const useChatStore = create<ChatState>((set, get) => ({
   messages: INITIAL_MESSAGES,
   isGenerating: false,
@@ -169,9 +172,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }));
 
     if (backend) {
+      let isSettled = false;
       const interval = setInterval(async () => {
+        if (isSettled) return;
         try {
           const updated = await backend.task_status(taskId);
+          if (isSettled) return;
           const currentMsg = get().messages.find((m) => m.id === auraMsgId);
           if (!currentMsg) return;
 
@@ -226,6 +232,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
               });
             }
           } else if (updated.state === 'COMPLETED') {
+            isSettled = true;
             clearInterval(interval);
             const outcomeSummary = updated.outcome?.summary || '';
             const completionText = outcomeSummary || 'Task completed.';
@@ -247,15 +254,22 @@ export const useChatStore = create<ChatState>((set, get) => ({
                 })),
               },
             });
-            // Double-Audio Echo Prevention:
+            // Double-Audio Echo Prevention & Exclusive Sink:
             try {
               const currentSettings = await backend.get_settings();
               const wasapiEnabled = (currentSettings as any)?.speech_enabled === true;
-              if (!wasapiEnabled && outcomeSummary) {
+              if (!wasapiEnabled && outcomeSummary && (!taskId || !spokenTaskIds.has(taskId))) {
+                if (taskId) spokenTaskIds.add(taskId);
                 speakAuraResponse(outcomeSummary);
               }
-            } catch {}
+            } catch {
+              if (outcomeSummary && (!taskId || !spokenTaskIds.has(taskId))) {
+                if (taskId) spokenTaskIds.add(taskId);
+                speakAuraResponse(outcomeSummary);
+              }
+            }
           } else if (updated.state === 'FAILED' || updated.state === 'DENIED') {
+            isSettled = true;
             clearInterval(interval);
             const failureText = `Execution stopped: ${updated.error?.message || 'Tool execution rejected or failed.'}`;
             set({ isGenerating: false, activeTaskId: null });
@@ -364,18 +378,22 @@ export const useChatStore = create<ChatState>((set, get) => ({
           },
         });
 
-        // Double-Audio Echo Prevention:
+        // Double-Audio Echo Prevention & Exclusive Sink:
         // Because backend VoiceService (voice.py:434) already plays audio on Windows speakers
         // via WASAPI when speech_enabled is true, do NOT call speakAuraResponse() when backend
         // WASAPI audio is enabled. Only trigger frontend /api/tts playback if speech_enabled is false.
         try {
           const settings = await backend.get_settings();
           const wasapiEnabled = (settings as any)?.speech_enabled === true;
-          if (!wasapiEnabled) {
+          if (!wasapiEnabled && outcomeSummary && !spokenTaskIds.has(task.id)) {
+            spokenTaskIds.add(task.id);
             speakAuraResponse(outcomeSummary);
           }
         } catch {
-          speakAuraResponse(outcomeSummary);
+          if (outcomeSummary && !spokenTaskIds.has(task.id)) {
+            spokenTaskIds.add(task.id);
+            speakAuraResponse(outcomeSummary);
+          }
         }
         return;
       }
@@ -398,10 +416,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
         },
       });
 
-      // Poll task progress until settled
+      // Poll task progress until settled (exclusive sink guard against duplicate audio instances)
+      let isSettled = false;
       const interval = setInterval(async () => {
+        if (isSettled) return;
         try {
           const updated = await backend.task_status(task.id);
+          if (isSettled) return;
           const currentMsg = get().messages.find((m) => m.id === auraMsgId);
           if (!currentMsg) return;
 
@@ -458,6 +479,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
               });
             }
           } else if (updated.state === 'COMPLETED') {
+            isSettled = true;
             clearInterval(interval);
             const outcomeSummary = updated.outcome?.summary || '';
             const completionText = outcomeSummary || 'Task completed.';
@@ -479,15 +501,22 @@ export const useChatStore = create<ChatState>((set, get) => ({
                 })),
               },
             });
-            // Double-Audio Echo Prevention:
+            // Double-Audio Echo Prevention & Exclusive Sink:
             try {
               const currentSettings = await backend.get_settings();
               const wasapiEnabled = (currentSettings as any)?.speech_enabled === true;
-              if (!wasapiEnabled && outcomeSummary) {
+              if (!wasapiEnabled && outcomeSummary && !spokenTaskIds.has(task.id)) {
+                spokenTaskIds.add(task.id);
                 speakAuraResponse(outcomeSummary);
               }
-            } catch {}
+            } catch {
+              if (outcomeSummary && !spokenTaskIds.has(task.id)) {
+                spokenTaskIds.add(task.id);
+                speakAuraResponse(outcomeSummary);
+              }
+            }
           } else if (updated.state === 'FAILED' || updated.state === 'DENIED') {
+            isSettled = true;
             clearInterval(interval);
             const failureText = `Execution stopped: ${updated.error?.message || 'Tool execution rejected or failed.'}`;
             set({ isGenerating: false, activeTaskId: null });
@@ -579,7 +608,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
   },
 
-  clearHistory: () => set({ messages: [] }),
+  clearHistory: () => {
+    spokenTaskIds.clear();
+    set({ messages: [] });
+  },
 }));
 
 if (typeof window !== 'undefined') {

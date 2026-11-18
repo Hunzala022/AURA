@@ -51,15 +51,22 @@ export const Composer: React.FC<ComposerProps> = ({
         }
       }
 
+      // 2. Server-side finalized transcript events
       if (
         event.category === 'voice.transcript' ||
         event.type === 'VOICE_TRANSCRIPT' ||
         event.type === 'SPEECH_TRANSCRIPT'
       ) {
-        const text = event.text || event.payload?.text || event.payload?.transcript;
+        const text = event.text ?? event.payload?.text ?? event.payload?.transcript;
         const taskId = event.taskId || event.task_id || event.payload?.task_id || event.payload?.taskId;
         if (text) {
           setInputText(text);
+          // Ensure immediate height calculation on populated transcript
+          if (textareaRef.current) {
+            textareaRef.current.value = text;
+            textareaRef.current.style.height = 'auto';
+            textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 180)}px`;
+          }
           try {
             useChatStore.getState().appendVoiceTranscript(text, taskId, backend);
           } catch {}
@@ -70,12 +77,16 @@ export const Composer: React.FC<ComposerProps> = ({
     return () => unsubscribe();
   }, [backend]);
 
-  // Auto-resize textarea
-  useEffect(() => {
+  // Clean auto-resize helper for textarea
+  const adjustTextareaHeight = () => {
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
       textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 180)}px`;
     }
+  };
+
+  useEffect(() => {
+    adjustTextareaHeight();
   }, [inputText]);
 
   const handleSubmit = async (e?: React.FormEvent) => {
