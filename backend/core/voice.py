@@ -308,8 +308,14 @@ class VoiceService:
         if spoken_summary and spoken_summary.strip():
             cleaned = re.sub(r'<think>.*?</think>', '', spoken_summary, flags=re.DOTALL)
             cleaned = re.sub(r'[*_#`~]', '', cleaned).strip()
-            if len(cleaned) > 160:
-                cleaned = cleaned[:157].rsplit(' ', 1)[0] + '...'
+            if len(cleaned) > 280:
+                window = cleaned[:280]
+                delim_indices = [window.rfind(d) for d in ('.', '?', '!', '।', '۔')]
+                last_delim = max(delim_indices)
+                if last_delim > 0:
+                    cleaned = window[:last_delim + 1].strip()
+                else:
+                    cleaned = window.rsplit(' ', 1)[0].strip()
             if lang_mode == LanguageMode.ROMAN_URDU:
                 from core.voice_language import roman_to_devanagari_codeswitch, ResponseText
                 speech_text = roman_to_devanagari_codeswitch(cleaned)

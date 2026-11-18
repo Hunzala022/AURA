@@ -207,6 +207,21 @@ def test_voice_service_present_task_result_handoff():
     assert "downloads" in svc.sessions[sid].speech_text
     assert "\u093c" not in svc.sessions[sid].speech_text
 
+    # Sentence-boundary capping up to 280 characters
+    long_summary = (
+        "Pehli command kamyabi se chal chuki hai. "
+        "Doosra step mukammal ho gaya hai aur tamam zaroori files save ho chuki hain. "
+        "Yeh teesra jumla kafi lamba hai jo ke do sau assi characters se tajawuz kar raha hai aur is ko sentence boundary par slice ho jana chahiye taake adha adhura jumla na bolay."
+    )
+    assert len(long_summary) > 280
+    sid_long = svc.present_task_result("task-124", long_summary)
+    res_text = svc.sessions[sid_long].response
+    assert len(res_text) <= 280
+    assert res_text.endswith(".")
+    assert not res_text.endswith("...")
+    assert "Pehli command kamyabi se chal chuki hai." in res_text
+    assert "Doosra step mukammal ho gaya hai aur tamam zaroori files save ho chuki hain." in res_text
+
 
 def test_voice_engines_kokoro_voice_map():
     """Verify Kokoro-82M is primary voice engine for Roman Urdu and English."""
