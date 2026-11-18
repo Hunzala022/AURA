@@ -895,3 +895,12 @@ def test_multi_step_tool_task_calls_summarize_for_speech_with_prompt_and_result(
 
     app.shutdown(5)
     store.close()
+
+
+def test_task_recovery_with_empty_text():
+    """Verify _Task can be safely instantiated with empty text during startup recovery."""
+    from core.application import _Task, TaskStatus
+    status = TaskStatus('recovered-001', TaskState.FAILED.value, client_request_id='req-rec-001')
+    task = _Task(status=status, text='')
+    assert task.request is None
+    assert task.text == ''

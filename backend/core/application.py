@@ -186,9 +186,11 @@ class _Task:
 
     def __post_init__(self):
         if self.request is None:
-            self.request = TaskRequest(text=self.text or '', request_id=getattr(self.status, 'client_request_id', '') or 'req-default')
+            if (self.text or '').strip():
+                self.request = TaskRequest(text=self.text, request_id=getattr(self.status, 'client_request_id', '') or 'req-default')
         elif not hasattr(self.request, 'text'):
-            self.request = TaskRequest(text=str(self.request), request_id=getattr(self.status, 'client_request_id', '') or 'req-default')
+            if str(self.request).strip():
+                self.request = TaskRequest(text=str(self.request), request_id=getattr(self.status, 'client_request_id', '') or 'req-default')
 
 
 class _InstanceLease:
