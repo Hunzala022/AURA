@@ -1,6 +1,7 @@
 """Plan -> validate -> permission -> policy -> approval -> execute -> verify -> audit."""
 import json
 import os
+import re
 import time
 import requests
 from core.schema import ToolCallSchema
@@ -11,10 +12,17 @@ from core.intent_contract import parse_intent, validate_plan_tools
 from core.verification import before_action, verify_action
 from core.sanitization import sanitize_content
 
-AURA_INFERENCE_URL = os.environ.get('AURA_INFERENCE_URL', os.environ.get('OLLAMA_API', 'http://localhost:8080'))
+# Strict default to llama-server (Port 8080). Never falls back to Ollama (11434) unless explicitly set in AURA_INFERENCE_URL.
+AURA_INFERENCE_URL = os.environ.get('AURA_INFERENCE_URL', 'http://127.0.0.1:8080')
 OLLAMA_API = AURA_INFERENCE_URL
 MODEL_NAME = os.environ.get('AURA_MODEL_NAME', 'aura-qwen:q4')
-PLAN_OPTIONS = {'temperature': 0, 'num_ctx': 2048, 'num_predict': 768, 'keep_alive': -1}
+MAX_CONTEXT_TOKENS = int(os.environ.get('AURA_MAX_CONTEXT_TOKENS', '65536'))
+PLAN_OPTIONS = {
+    'temperature': 0,
+    'num_ctx': int(os.environ.get('AURA_NUM_CTX', '32768')),
+    'num_predict': 768,
+    'keep_alive': -1,
+}
 
 def _model_request(messages, purpose='plan', *, schema=None):
     """Shared production inference with opt-in real first-token measurements (supports llama-server & Ollama)."""
@@ -28,7 +36,9 @@ def _model_request(messages, purpose='plan', *, schema=None):
     response = None
     try:
         base_url = AURA_INFERENCE_URL.rstrip('/')
-        is_llama_server = ':8080' in base_url or '/v1' in base_url or 'llama' in base_url
+        # Strictly target llama-server unless user explicitly configured Ollama (:11434)
+        is_ollama = ':11434' in base_url
+        is_llama_server = not is_ollama
 
         if is_llama_server:
             endpoint = f"{base_url}/v1/chat/completions"
@@ -38,6 +48,7 @@ def _model_request(messages, purpose='plan', *, schema=None):
                 'stream': True,
                 'temperature': PLAN_OPTIONS.get('temperature', 0),
                 'max_tokens': PLAN_OPTIONS.get('num_predict', 768),
+                'chat_template_kwargs': {'enable_thinking': False},
             }
             if schema:
                 body['response_format'] = {'type': 'json_object', 'schema': schema}
@@ -59,7 +70,7 @@ def _model_request(messages, purpose='plan', *, schema=None):
                     break
                 chunk = json.loads(data_str)
                 delta = chunk.get('choices', [{}])[0].get('delta', {})
-                tok = delta.get('content', '')
+                tok = delta.get('content') or ''
                 if first is None and tok:
                     first = time.perf_counter() - started
                 content += tok
@@ -98,7 +109,8 @@ def _model_request(messages, purpose='plan', *, schema=None):
             if not final:
                 raise ValueError('Incomplete inference stream')
 
-        raw = json.loads(content)
+        cleaned_content = re.sub(r'<think>.*?</think>', '', content, flags=re.DOTALL).strip()
+        raw = json.loads(cleaned_content or content)
         return raw
     except Exception as exc:
         error = type(exc).__name__
@@ -325,3 +337,164 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
             except Exception:pass
             return finish('ERROR',type(error).__name__+': execution or audit failed; inspect completed steps')
     return finish('COMPLETED')
+
+
+def summarize_for_speech(prompt_or_result, execution_result: dict | None = None) -> str:
+    """Produce a natural 1-2 sentence Roman Urdu or English spoken reply from verified execution results.
+    Accepts both 1-argument (result_dict) and 2-argument (user_prompt, execution_result) invocations.
+    """
+    if execution_result is None and isinstance(prompt_or_result, dict):
+        user_prompt = str(prompt_or_result.get('prompt') or prompt_or_result.get('user_prompt') or '')
+        execution_result = prompt_or_result
+    else:
+        user_prompt = str(prompt_or_result or '')
+        execution_result = execution_result or {}
+
+    prompt_lower = (user_prompt or '').lower()
+    urdu_indicators = {
+        'karo', 'karein', 'kare', 'karna', 'batao', 'dikhao', 'hai', 'hain',
+        'mein', 'main', 'kya', 'yeh', 'ye', 'mujhe', 'shukriya', 'khol',
+        'kholo', 'dhundo', 'par', 'ka', 'ki', 'ke', 'ko', 'ap', 'aap',
+        'hum', 'kr', 'rha', 'thi', 'tha', 'the', 'wala', 'wali', 'bhi',
+        'aur', 'or', 'kaise', 'kese', 'kitni', 'kitne', 'kar'
+    }
+    words = set(re.findall(r'\b\w+\b', prompt_lower))
+    is_roman_urdu = bool(words & urdu_indicators)
+
+    status = (execution_result or {}).get('status', 'UNKNOWN')
+    success = (execution_result or {}).get('success', False)
+    error = (execution_result or {}).get('error')
+    steps = (execution_result or {}).get('steps', [])
+
+    if status == 'BLOCKED':
+        return (
+            "Yeh action security policy ki wajah se block kar diya gaya hai aur is ke liye authorization darkaar hai."
+            if is_roman_urdu else
+            "This action was blocked by security policy and requires user authorization."
+        )
+
+    if status == 'VERIFICATION_FAILED':
+        return (
+            "Action perform toh ho gaya magar post-execution verification fail ho gayi."
+            if is_roman_urdu else
+            "The action was executed, but post-execution verification did not succeed."
+        )
+
+    if status == 'CANCELLED':
+        return (
+            "Aapka task cancel kar diya gaya hai."
+            if is_roman_urdu else
+            "Your task has been cancelled."
+        )
+
+    if not success or status in ('ERROR', 'FAILED', 'AUDIT_ERROR', 'PLAN_ERROR', 'INVALID_PLAN'):
+        err_detail = str(error) if error else ("kuch masla pesh aaya" if is_roman_urdu else "an error occurred")
+        return (
+            f"Task execute karte waqt masla pesh aaya: {err_detail}."
+            if is_roman_urdu else
+            f"I encountered an issue executing your request: {err_detail}."
+        )
+
+    verified_steps = [s for s in steps if s.get('verified') or s.get('status') == 'VERIFIED']
+    step_results = [s.get('result') for s in verified_steps if s.get('result') is not None]
+    tool_names = [s.get('tool') for s in verified_steps]
+
+    # Fast online LLM synthesis if llama-server is reachable (<500ms TTFT)
+    base_url = AURA_INFERENCE_URL.rstrip('/')
+    if ':11434' not in base_url and verified_steps:
+        try:
+            summary_context = []
+            for s in verified_steps[:3]:
+                t = s.get('tool', 'tool')
+                r = str(s.get('result', ''))[:200]
+                summary_context.append(f"{t}: {r}")
+
+            lang_guide = "Respond strictly in natural conversational Roman Urdu." if is_roman_urdu else "Respond strictly in natural conversational English."
+            sys_msg = (
+                f"You are A.U.R.A., an intelligent AI workstation companion. {lang_guide} "
+                "Provide a natural, concise 1-2 sentence spoken summary for speech synthesis based on the completed action. "
+                "Never use markdown, lists, symbols, asterisks, URLs, or code. Speak directly to the user."
+            )
+            user_msg = f"User Request: {user_prompt}\nAction Results: {' | '.join(summary_context)}"
+
+            resp = requests.post(
+                f"{base_url}/v1/chat/completions",
+                json={
+                    "model": MODEL_NAME,
+                    "messages": [
+                        {"role": "system", "content": sys_msg},
+                        {"role": "user", "content": user_msg}
+                    ],
+                    "temperature": 0.3,
+                    "max_tokens": 50,
+                    "stream": False,
+                    "chat_template_kwargs": {"enable_thinking": False}
+                },
+                timeout=1.5
+            )
+            if resp.status_code == 200:
+                raw_text = resp.json().get('choices', [{}])[0].get('message', {}).get('content', '').strip()
+                cleaned = re.sub(r'<think>.*?</think>', '', raw_text, flags=re.DOTALL).strip()
+                cleaned = re.sub(r'[*_#`\[\]]', '', cleaned).strip()
+                if cleaned and len(cleaned) > 5:
+                    return cleaned
+        except Exception:
+            pass
+
+    # Deterministic high-quality spoken synthesis fallback
+    if 'list_directory' in tool_names:
+        for s in verified_steps:
+            if s.get('tool') == 'list_directory' and isinstance(s.get('result'), list):
+                count = len(s['result'])
+                return (
+                    f"Directory mein kul {count} items mojood hain."
+                    if is_roman_urdu else
+                    f"The directory contains {count} items."
+                )
+        return (
+            "Maine directory contents check kar li hain."
+            if is_roman_urdu else
+            "I have listed the directory contents."
+        )
+
+    if 'read_file' in tool_names or 'read_line' in tool_names:
+        return (
+            "Maine file read kar li hai aur zaroori maloomat nikaal li hain."
+            if is_roman_urdu else
+            "I have read the file and retrieved the requested details."
+        )
+
+    if 'web_search' in tool_names:
+        return (
+            "Web search mukammal ho gayi hai aur results ready hain."
+            if is_roman_urdu else
+            "Web search is complete and the results are ready."
+        )
+
+    if 'write_file' in tool_names:
+        return (
+            "File kamyabi se save aur update kar di gayi hai."
+            if is_roman_urdu else
+            "The file has been successfully written and saved."
+        )
+
+    if 'delete_file' in tool_names:
+        return (
+            "File kamyabi se delete ho chuki hai."
+            if is_roman_urdu else
+            "The file has been successfully deleted."
+        )
+
+    if 'send_message' in tool_names:
+        return (
+            "Aapka message kamyabi se bhej diya gaya hai."
+            if is_roman_urdu else
+            "The message has been sent successfully."
+        )
+
+    return (
+        "Aapka task kamyabi se mukammal ho gaya hai."
+        if is_roman_urdu else
+        "Your task has been completed successfully."
+    )
+

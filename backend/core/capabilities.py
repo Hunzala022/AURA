@@ -44,6 +44,12 @@ CAPABILITIES = {
                  'risk': 'path-scoped', 'status': IMPLEMENTED},
     'status': {'tools': ('list_directory', 'file_size', 'read_file'), 'postcondition': 'requested state observed',
                'risk': 'path-scoped', 'status': IMPLEMENTED},
+    'web_search': {'tools': ('web_search',), 'postcondition': 'web search results returned with titles, snippets, and source URLs',
+                   'risk': 'LOW', 'status': IMPLEMENTED},
+    'get_accessibility_snapshot': {'tools': ('get_accessibility_snapshot',), 'postcondition': 'UI automation accessibility tree snapshot observed',
+                                   'risk': 'LOW', 'status': IMPLEMENTED},
+    'accessibility_snapshot': {'tools': ('get_accessibility_snapshot',), 'postcondition': 'UI automation accessibility tree snapshot observed',
+                               'risk': 'LOW', 'status': IMPLEMENTED},
 }
 
 
