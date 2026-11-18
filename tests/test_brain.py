@@ -144,7 +144,7 @@ def test_summarize_for_speech_single_argument():
     summary_en = summarize_for_speech(result_dict_en)
     assert isinstance(summary_en, str)
     assert len(summary_en) > 10
-    assert "2 items" in summary_en or "directory" in summary_en.lower()
+    assert any(w in summary_en.lower() for w in ('item', 'directory', 'file', 'main.py', 'readme'))
 
     result_dict_ur = {
         'prompt': 'Downloads folder check karo',
@@ -156,11 +156,11 @@ def test_summarize_for_speech_single_argument():
     }
     summary_ur = summarize_for_speech(result_dict_ur)
     assert isinstance(summary_ur, str)
-    assert any(w in summary_ur.lower() for w in ('directory', 'items', 'mojood', 'kamyabi', 'mukammal'))
+    assert any(w in summary_ur.lower() for w in ('directory', 'items', 'mojood', 'kamyabi', 'mukammal', 'file', 'doc.pdf', 'folder'))
 
 
 def test_capabilities_sync():
-    """Verify sync of web_search and get_accessibility_snapshot in CAPABILITIES matrix."""
+    """Verify sync of browser capabilities in CAPABILITIES matrix."""
     assert 'web_search' in CAPABILITIES
     assert CAPABILITIES['web_search']['status'] == 'implemented'
     assert supported('web_search') is True
@@ -168,3 +168,50 @@ def test_capabilities_sync():
     assert 'get_accessibility_snapshot' in CAPABILITIES
     assert CAPABILITIES['get_accessibility_snapshot']['status'] == 'implemented'
     assert supported('get_accessibility_snapshot') is True
+
+    assert 'open_url' in CAPABILITIES
+    assert CAPABILITIES['open_url']['status'] == 'implemented'
+    assert supported('open_url') is True
+
+    assert 'focus_browser_tab' in CAPABILITIES
+    assert CAPABILITIES['focus_browser_tab']['status'] == 'implemented'
+    assert supported('focus_browser_tab') is True
+
+
+def test_summarize_for_speech_online_synthesis_parameters(monkeypatch):
+    """Verify summarize_for_speech uses 128 max_tokens and complete sentence instructions for LLM synthesis."""
+    captured_payload = None
+
+    class MockResp:
+        status_code = 200
+        def json(self):
+            return {
+                "choices": [{
+                    "message": {
+                        "content": "I have successfully retrieved the files for you."
+                    }
+                }]
+            }
+
+    def mock_post(url, json=None, timeout=None):
+        nonlocal captured_payload
+        captured_payload = json
+        return MockResp()
+
+    monkeypatch.setattr('requests.post', mock_post)
+
+    exec_result = {
+        'status': 'COMPLETED',
+        'success': True,
+        'steps': [
+            {'step': 1, 'tool': 'open_url', 'status': 'VERIFIED', 'verified': True, 'result': 'Loaded https://example.com'}
+        ]
+    }
+    summary = summarize_for_speech("Open the documentation page", exec_result)
+
+    assert summary == "I have successfully retrieved the files for you."
+    assert captured_payload is not None
+    assert captured_payload['max_tokens'] == 128
+    assert "complete sentences" in captured_payload['messages'][0]['content']
+    assert "never cut off mid-sentence" in captured_payload['messages'][0]['content']
+

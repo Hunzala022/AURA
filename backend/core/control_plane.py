@@ -412,7 +412,8 @@ def summarize_for_speech(prompt_or_result, execution_result: dict | None = None)
             lang_guide = "Respond strictly in natural conversational Roman Urdu." if is_roman_urdu else "Respond strictly in natural conversational English."
             sys_msg = (
                 f"You are A.U.R.A., an intelligent AI workstation companion. {lang_guide} "
-                "Provide a natural, concise 1-2 sentence spoken summary for speech synthesis based on the completed action. "
+                "Provide a natural, concise 1-2 complete sentences for speech synthesis based on the completed action. "
+                "Ensure sentences are fully grammatically finished and never cut off mid-sentence or mid-word. "
                 "Never use markdown, lists, symbols, asterisks, URLs, or code. Speak directly to the user."
             )
             user_msg = f"User Request: {user_prompt}\nAction Results: {' | '.join(summary_context)}"
@@ -426,11 +427,11 @@ def summarize_for_speech(prompt_or_result, execution_result: dict | None = None)
                         {"role": "user", "content": user_msg}
                     ],
                     "temperature": 0.3,
-                    "max_tokens": 50,
+                    "max_tokens": 128,
                     "stream": False,
                     "chat_template_kwargs": {"enable_thinking": False}
                 },
-                timeout=1.5
+                timeout=2.0
             )
             if resp.status_code == 200:
                 raw_text = resp.json().get('choices', [{}])[0].get('message', {}).get('content', '').strip()

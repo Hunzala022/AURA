@@ -50,6 +50,10 @@ CAPABILITIES = {
                                    'risk': 'LOW', 'status': IMPLEMENTED},
     'accessibility_snapshot': {'tools': ('get_accessibility_snapshot',), 'postcondition': 'UI automation accessibility tree snapshot observed',
                                'risk': 'LOW', 'status': IMPLEMENTED},
+    'open_url': {'tools': ('open_url',), 'postcondition': 'browser navigated to destination URL and loaded successfully',
+                 'risk': 'LOW', 'status': IMPLEMENTED},
+    'focus_browser_tab': {'tools': ('focus_browser_tab',), 'postcondition': 'target browser tab focused and active',
+                          'risk': 'LOW', 'status': IMPLEMENTED},
 }
 
 
