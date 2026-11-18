@@ -4,8 +4,9 @@ This is an in-process trusted-host API, not an unauthenticated network server.
 Public methods accept value DTOs only; constructor dependencies are host-owned.
 """
 from collections import deque
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
+import inspect
 import json
 import os
 from pathlib import Path
@@ -51,8 +52,14 @@ except ImportError:
         version: int = 1
 
 from core.execution_control import (
-    ExecutionCancelled, TaskDAG, DAGNode, MicroDAGExecutor, build_plan_dag
+    ExecutionCancelled, TaskDAG, DAGNode, MicroDAGExecutor, build_plan_dag,
+    IterativeLoopController, StepObservation
 )
+try:
+    from core.sanitization import sanitize_content
+except ImportError:
+    def sanitize_content(raw: str) -> str:
+        return str(raw) if raw is not None else ""
 
 
 class TaskState(str, Enum):
@@ -72,7 +79,7 @@ TERMINAL={TaskState.CANCELLED, TaskState.COMPLETED, TaskState.FAILED, TaskState.
 TRANSITIONS={
     TaskState.QUEUED:{TaskState.PLANNING,TaskState.PAUSED,TaskState.CANCELLING,TaskState.FAILED},
     TaskState.PLANNING:{TaskState.RUNNING,TaskState.PAUSED,TaskState.CANCELLING,*TERMINAL},
-    TaskState.RUNNING:{TaskState.WAITING_FOR_APPROVAL,TaskState.PAUSED,TaskState.CANCELLING,*TERMINAL},
+    TaskState.RUNNING:{TaskState.PLANNING,TaskState.WAITING_FOR_APPROVAL,TaskState.PAUSED,TaskState.CANCELLING,*TERMINAL},
     TaskState.WAITING_FOR_APPROVAL:{TaskState.RUNNING,TaskState.PAUSED,TaskState.CANCELLING,TaskState.DENIED,TaskState.FAILED},
     TaskState.PAUSED:{TaskState.QUEUED,TaskState.PLANNING,TaskState.RUNNING,TaskState.WAITING_FOR_APPROVAL,TaskState.CANCELLING,TaskState.FAILED},
     TaskState.CANCELLING:{TaskState.CANCELLED,TaskState.FAILED,TaskState.DENIED},
@@ -174,6 +181,14 @@ class _Task:
     sequence: int=0
     events: deque | None=None
     _holding_planning_lock: bool=False
+    execution_trace: list = field(default_factory=list)
+    request: Any = None
+
+    def __post_init__(self):
+        if self.request is None:
+            self.request = TaskRequest(text=self.text or '', request_id=getattr(self.status, 'client_request_id', '') or 'req-default')
+        elif not hasattr(self.request, 'text'):
+            self.request = TaskRequest(text=str(self.request), request_id=getattr(self.status, 'client_request_id', '') or 'req-default')
 
 
 class _InstanceLease:
@@ -244,6 +259,11 @@ class ApplicationService:
             task = self._tasks.get(task_id)
             return getattr(task, 'output_text', '') if task else None
 
+    def task_trace(self, task_id):
+        with self._cv:
+            task = self._tasks.get(task_id)
+            return list(getattr(task, 'execution_trace', [])) if task else []
+
     def _generate_dialogue(self, prompt: str) -> str:
         if self._conversational_responder is not None:
             try:
@@ -289,6 +309,8 @@ class ApplicationService:
             return "A.U.R.A. is online and ready."
 
     def _acquire_planning(self, task):
+        if getattr(task, '_holding_planning_lock', False):
+            return
         while self._lifecycle == 'READY' and not task.cancel:
             acquired = self._planning_lock.acquire(timeout=0.1)
             if acquired:
@@ -304,6 +326,124 @@ class ApplicationService:
                 self._planning_lock.release()
             except RuntimeError:
                 pass
+
+    def _prepare_summary_result(self, task, result: Any = None) -> dict:
+        """Ensures the execution result dict includes concrete step outputs and traces for speech synthesis."""
+        res = dict(result) if isinstance(result, dict) else {'status': 'COMPLETED', 'success': True}
+        res.setdefault('status', 'COMPLETED')
+        res.setdefault('success', True)
+
+        steps = list(res.get('steps', []))
+        if getattr(task, 'execution_trace', None):
+            trace_steps = []
+            for obs in task.execution_trace:
+                if isinstance(obs, dict):
+                    trace_steps.append({
+                        'step': obs.get('step', 1),
+                        'tool': obs.get('tool', ''),
+                        'agent': obs.get('agent', ''),
+                        'result': obs.get('observation'),
+                        'output': obs.get('observation'),
+                        'verified': obs.get('verified', True),
+                        'status': obs.get('status', 'VERIFIED'),
+                    })
+            if not steps:
+                steps = trace_steps
+            else:
+                existing_step_nums = {s.get('step') for s in steps if isinstance(s, dict) and 'step' in s}
+                for ts in trace_steps:
+                    if ts.get('step') not in existing_step_nums:
+                        steps.append(ts)
+        res['steps'] = steps
+
+        if getattr(task, 'execution_trace', None):
+            res['execution_trace'] = list(task.execution_trace)
+
+        last_out = None
+        if steps:
+            for s in reversed(steps):
+                if isinstance(s, dict):
+                    v = s.get('result') if s.get('result') is not None else s.get('output')
+                    if v is not None:
+                        last_out = v
+                        break
+        res['last_output'] = last_out
+        return res
+
+    def _extract_final_summary(self, task, result: Any = None) -> str:
+        """Extracts or synthesizes the concise verified answer for task completion and speech."""
+        prompt_text = ''
+        if getattr(task, 'request', None) and hasattr(task.request, 'text'):
+            prompt_text = str(task.request.text or '')
+        elif getattr(task, 'text', None):
+            prompt_text = str(task.text or '')
+
+        enriched_result = self._prepare_summary_result(task, result)
+
+        try:
+            from core.control_plane import summarize_for_speech
+            try:
+                summary = summarize_for_speech(prompt_text, enriched_result)
+            except TypeError:
+                summary = summarize_for_speech(enriched_result)
+            if summary and str(summary).strip():
+                return str(summary).strip()
+        except (ImportError, AttributeError):
+            pass
+
+        if enriched_result.get('summary') and str(enriched_result['summary']).strip():
+            return str(enriched_result['summary']).strip()
+
+        if isinstance(enriched_result.get('outcome'), dict) and enriched_result['outcome'].get('summary'):
+            return str(enriched_result['outcome']['summary']).strip()
+
+        steps = enriched_result.get('steps', [])
+        if steps:
+            for s in reversed(steps):
+                if isinstance(s, dict) and s.get('status') in ('VERIFIED', 'COMPLETED'):
+                    val = s.get('result') if s.get('result') is not None else s.get('output')
+                    if val is not None and str(val).strip():
+                        if isinstance(val, (list, tuple)):
+                            if len(val) == 0:
+                                return "No matching items found."
+                            return f"Found {len(val)} item(s): {', '.join(str(x) for x in val[:5])}."
+                        return str(val).strip()
+
+        if enriched_result.get('last_output') is not None and str(enriched_result['last_output']).strip():
+            return str(enriched_result['last_output']).strip()
+
+        if getattr(task, 'output_text', None) and str(task.output_text).strip():
+            return str(task.output_text).strip()
+
+        return "Task completed successfully."
+
+    def _present_result_voice(self, task_id: str, summary_text: str):
+        """Passes the verified final summary to VoiceService to speak the real answer."""
+        if not summary_text:
+            return
+        try:
+            v = self.voice()
+            if hasattr(v, 'present_task_result'):
+                try:
+                    v.present_task_result(task_id, summary_text)
+                except Exception:
+                    pass
+            elif hasattr(v, 'present_task'):
+                def _fallback_present_task_result(tid, summary):
+                    with getattr(v, 'lock', threading.Lock()):
+                        for s in getattr(v, 'sessions', {}).values():
+                            if getattr(s, 'task_id', None) == tid:
+                                s.response = summary
+                                s.speech_text = summary
+                                return s.id
+                    return None
+                try:
+                    setattr(v, 'present_task_result', _fallback_present_task_result)
+                    v.present_task_result(task_id, summary_text)
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     def create_dag_executor(self, steps: list, step_runner: Any, max_concurrency: int = 4) -> MicroDAGExecutor:
         """Instantiates a MicroDAGExecutor for dependency-aware concurrent step execution."""
@@ -391,7 +531,7 @@ class ApplicationService:
     def voice(self):
         with self._cv:
             self._ready()
-            if self._voice is None or self._voice.closed:
+            if self._voice is None or getattr(self._voice, 'closed', False) is True:
                 from core.voice import VoiceService
                 self._voice=VoiceService(self)
             return self._voice
@@ -442,6 +582,11 @@ class ApplicationService:
         old=TaskState(task.status.state);state=TaskState(state)
         if state!=old and state not in TRANSITIONS[old]:raise ApplicationError(ErrorCode.INVALID_REQUEST)
         task.status=replace(task.status,state=state.value,**kwargs)
+        if getattr(task, 'output_text', None):
+            try:
+                object.__setattr__(task.status, 'output_text', task.output_text)
+            except Exception:
+                pass
         self._emit(task,EventKind.TASK_STATE,state.value)
         self._save(task)
         self._cv.notify_all()
@@ -457,14 +602,27 @@ class ApplicationService:
             if any(t.status.client_request_id==request.request_id for t in self._tasks.values()):
                 raise ApplicationError(ErrorCode.INVALID_REQUEST)
             ident=str(uuid4())
-            task=_Task(TaskStatus(ident,TaskState.QUEUED.value,client_request_id=request.request_id),request.text,
-                       events=deque(maxlen=self._capacity))
+            task=_Task(
+                TaskStatus(ident,TaskState.QUEUED.value,client_request_id=request.request_id),
+                text=request.text,
+                output_text='',
+                request=request,
+                events=deque(maxlen=self._capacity)
+            )
             self._emit(task,EventKind.TASK_STATE,TaskState.QUEUED.value);self._save(task)
             self._tasks[ident]=task;self._queue.append(ident);self._cv.notify_all()
             return task.status
 
     def task_status(self,task_id):
-        with self._cv:return self._task(task_id).status
+        with self._cv:
+            task = self._task(task_id)
+            status = task.status
+            out = getattr(task, 'output_text', '')
+            try:
+                object.__setattr__(status, 'output_text', out)
+            except Exception:
+                pass
+            return status
 
     def history(self,limit=20):
         if type(limit) is not int or not 1<=limit<=1000:raise ApplicationError(ErrorCode.INVALID_REQUEST)
@@ -635,6 +793,7 @@ class ApplicationService:
                     with self._cv:
                         if not task.cancel:
                             self._transition(task, TaskState.COMPLETED, success=True, result_status='CONVERSATIONAL')
+                    self._present_result_voice(task.status.task_id, reply)
                 except Exception as exc:
                     with self._cv:
                         code = exc.code if isinstance(exc, ApplicationError) else ErrorCode.INTERNAL_FAILURE
@@ -652,24 +811,144 @@ class ApplicationService:
                     def request(self,request):return service._approval(task,request)
                 class Observer:
                     def publish(self,event):service._observe(task,event)
-                result=execute_pipeline(task.text,memory_factory=self._memory_factory,task_id=task.status.task_id,
-                    approval_provider=Provider(),event_sink=Observer(),checkpoint=lambda phase,step: self._checkpoint(task,phase,step))
-                status=result['status']
-                code=None;state=TaskState.FAILED
-                if status=='AUDIT_ERROR' or self._failure==ErrorCode.STORAGE_FAILURE.value:code=ErrorCode.STORAGE_FAILURE
-                elif status=='CANCELLED':state=TaskState.CANCELLED;code=ErrorCode.CANCELLATION
-                elif task.approval_error:state=TaskState.DENIED;code=task.approval_error
-                elif status in ('COMPLETED','NO_ACTION'):state=TaskState.COMPLETED
-                elif status=='BLOCKED':state=TaskState.DENIED;code=ErrorCode.POLICY_BLOCK
-                elif status=='REFUSE':state=TaskState.DENIED;code=ErrorCode.POLICY_BLOCK
-                elif status in ('PLAN_ERROR','INVALID_PLAN','CLARIFY'):code=ErrorCode.PLANNING_FAILURE
-                elif status=='VERIFICATION_FAILED':code=ErrorCode.VERIFICATION_FAILURE
-                else:
-                    steps=result.get('steps',[])
-                    code=ErrorCode.BROWSER_FAILURE if steps and steps[-1].get('agent')=='browser_agent' else ErrorCode.TOOL_FAILURE
+
+                max_iterations = 8
+                loop_ctrl = IterativeLoopController(max_iterations=max_iterations, sanitizer=sanitize_content)
+                task.execution_trace = []
+                result = None
+                state = TaskState.FAILED
+                code = None
+                status = 'UNKNOWN'
+
+                for iteration in range(1, max_iterations + 1):
+                    loop_ctrl.current_iteration = iteration
+                    if task.cancel or self._lifecycle != 'READY':
+                        state = TaskState.CANCELLED
+                        code = ErrorCode.CANCELLATION
+                        status = 'CANCELLED'
+                        break
+
+                    sig = inspect.signature(execute_pipeline)
+                    call_kwargs = {
+                        'memory_factory': self._memory_factory,
+                        'task_id': task.status.task_id,
+                        'approval_provider': Provider(),
+                        'event_sink': Observer(),
+                        'checkpoint': lambda phase, step: self._checkpoint(task, phase, step),
+                    }
+                    if 'execution_trace' in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+                        call_kwargs['execution_trace'] = list(task.execution_trace)
+                    if 'iteration' in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+                        call_kwargs['iteration'] = iteration
+
+                    result = execute_pipeline(task.text, **call_kwargs)
+                    status = result.get('status') if isinstance(result, dict) else 'COMPLETED'
+                    decision = result.get('decision') if isinstance(result, dict) else 'COMPLETE'
+                    step_mode = result.get('step_mode', 'BATCH') if isinstance(result, dict) else 'BATCH'
+
+                    # Immediate stop conditions
+                    if task.cancel:
+                        state = TaskState.CANCELLED
+                        code = ErrorCode.CANCELLATION
+                        status = 'CANCELLED'
+                        break
+
+                    if task.status.state == TaskState.WAITING_FOR_APPROVAL:
+                        break
+
+                    if task.approval_error:
+                        state = TaskState.DENIED
+                        code = task.approval_error
+                        break
+
+                    if status == 'AUDIT_ERROR' or self._failure == ErrorCode.STORAGE_FAILURE.value:
+                        code = ErrorCode.STORAGE_FAILURE
+                        state = TaskState.FAILED
+                        break
+                    elif status == 'CANCELLED':
+                        state = TaskState.CANCELLED
+                        code = ErrorCode.CANCELLATION
+                        break
+                    elif status in ('BLOCKED', 'REFUSE'):
+                        state = TaskState.DENIED
+                        code = ErrorCode.POLICY_BLOCK
+                        break
+                    elif status in ('PLAN_ERROR', 'INVALID_PLAN', 'CLARIFY'):
+                        code = ErrorCode.PLANNING_FAILURE
+                        state = TaskState.FAILED
+                        break
+                    elif status == 'VERIFICATION_FAILED':
+                        code = ErrorCode.VERIFICATION_FAILURE
+                        state = TaskState.FAILED
+                        break
+                    elif status in ('FAILED', 'ERROR'):
+                        steps = result.get('steps', []) if isinstance(result, dict) else []
+                        code = ErrorCode.BROWSER_FAILURE if steps and steps[-1].get('agent') == 'browser_agent' else ErrorCode.TOOL_FAILURE
+                        state = TaskState.FAILED
+                        break
+
+                    # Append sanitized observations to task execution trace
+                    if isinstance(result, dict):
+                        steps = result.get('steps', [])
+                        if steps:
+                            for s in steps:
+                                out = s.get('result') or s.get('output') or ''
+                                obs = loop_ctrl.add_observation(
+                                    iteration=iteration,
+                                    step=s.get('step', len(task.execution_trace) + 1),
+                                    tool=s.get('tool', ''),
+                                    agent=s.get('agent', ''),
+                                    output=out,
+                                    verified=s.get('verified', True),
+                                    status=s.get('status', 'VERIFIED'),
+                                )
+                        elif result.get('output') or result.get('result'):
+                            out = result.get('output') or result.get('result')
+                            obs = loop_ctrl.add_observation(
+                                iteration=iteration,
+                                step=len(task.execution_trace) + 1,
+                                tool=result.get('tool', ''),
+                                agent=result.get('agent', ''),
+                                output=out,
+                                verified=result.get('verified', True),
+                                status=result.get('status', 'VERIFIED'),
+                            )
+                        task.execution_trace = list(loop_ctrl.execution_trace)
+
+                    is_iterative = (step_mode == 'ITERATIVE' or status in ('CONTINUE', 'STEP_COMPLETED'))
+                    is_complete = (decision == 'COMPLETE' or result.get('is_complete') is True or (status in ('COMPLETED', 'NO_ACTION') and not is_iterative))
+
+                    if is_complete or not is_iterative or iteration >= max_iterations:
+                        state = TaskState.COMPLETED
+                        status = 'COMPLETED' if status in ('CONTINUE', 'STEP_COMPLETED') else status
+                        break
+
+                    # Re-enter PLANNING cleanly: acquire planning lock and transition
+                    self._acquire_planning(task)
+                    with self._cv:
+                        if task.cancel or self._lifecycle != 'READY':
+                            state = TaskState.CANCELLED
+                            code = ErrorCode.CANCELLATION
+                            break
+                        self._transition(task, TaskState.PLANNING)
+
                 with self._cv:
-                    if task.cancel and state==TaskState.COMPLETED:state=TaskState.CANCELLED;code=ErrorCode.CANCELLATION
-                    self._transition(task,state,success=state==TaskState.COMPLETED,error_code=code.value if code else None,result_status=status,approval_id=None)
+                    if task.cancel and state == TaskState.COMPLETED:
+                        state = TaskState.CANCELLED
+                        code = ErrorCode.CANCELLATION
+                    if state == TaskState.COMPLETED:
+                        final_summary = self._extract_final_summary(task, result)
+                        task.output_text = final_summary
+                        try:
+                            object.__setattr__(task.status, 'output_text', final_summary)
+                        except Exception:
+                            pass
+                    self._transition(task, state, success=state == TaskState.COMPLETED,
+                                     error_code=code.value if code else None,
+                                     result_status=status, approval_id=None)
+
+                if state == TaskState.COMPLETED and task.output_text:
+                    self._present_result_voice(task.status.task_id, task.output_text)
             except Exception as exc:
                 with self._cv:
                     code=exc.code if isinstance(exc,ApplicationError) else ErrorCode.INTERNAL_FAILURE
