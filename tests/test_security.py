@@ -83,18 +83,41 @@ def test_policy_risk_evaluation():
     # Low/Medium safe read inside approved workspace
     assert evaluate_risk('read_file', {'path': str(WORKSPACE / 'safe_notes.txt')}) == 'MEDIUM'
 
-    # Outside workspace path escalates to HIGH
-    assert evaluate_risk('read_file', {'path': 'C:\\outside\\untrusted.txt'}) == 'HIGH'
+    # Normal user directories and scratch inspection tools evaluate to LOW or MEDIUM
+    assert evaluate_risk('search_files_by_content', {'directory': 'D:/AURA 1.0/scratch', 'query': 'status.log'}) in ('LOW', 'MEDIUM')
+    assert evaluate_risk('verify_file', {'path': 'D:/AURA 1.0/scratch/status.log'}) in ('LOW', 'MEDIUM')
+    assert evaluate_risk('read_file', {'path': 'C:\\Users\\SBT\\Documents\\report.docx'}) in ('LOW', 'MEDIUM')
+    assert evaluate_risk('read_file', {'path': 'C:\\Users\\SBT\\Downloads\\setup.exe'}) in ('LOW', 'MEDIUM')
+    assert evaluate_risk('list_directory', {'path': 'D:\\'}) in ('LOW', 'MEDIUM')
+    assert evaluate_risk('read_latest_message', {'app_name': 'Slack'}) in ('LOW', 'MEDIUM')
 
-    # High risk tools
+    # ONLY escalate read-only tools to HIGH when touching sensitive credentials/system targets
+    assert evaluate_risk('read_file', {'path': 'C:\\Users\\SBT\\.ssh\\id_rsa'}) == 'HIGH'
+    assert evaluate_risk('read_file', {'path': 'C:\\Windows\\System32\\config\\SAM'}) == 'HIGH'
+    assert evaluate_risk('read_file', {'path': 'D:\\project\\.env'}) == 'HIGH'
+    assert evaluate_risk('search_files_by_content', {'directory': 'D:/AURA 1.0/scratch', 'query': 'api_key_secret'}) == 'HIGH'
+    assert evaluate_risk('search_files_by_content', {'directory': 'D:/AURA 1.0/scratch', 'query': 'password'}) == 'HIGH'
+
+    # Mutating / destructive tools strictly remain HIGH risk
     assert evaluate_risk('delete_file', {'path': 'safe_notes.txt'}) == 'HIGH'
+    assert evaluate_risk('move_file', {'source': 'a.txt', 'destination': 'b.txt'}) == 'HIGH'
     assert evaluate_risk('send_message', {'contact': 'Alice', 'text': 'Hi'}) == 'HIGH'
+    assert evaluate_risk('run_system_command', {'command': 'dir'}) == 'HIGH'
+    assert evaluate_risk('overwrite_file', {'path': 'important.txt'}) == 'HIGH'
+    assert evaluate_risk('browser_click', {'url': 'https://example.com', 'selector': '#submit'}) == 'HIGH'
+    assert evaluate_risk('browser_fill', {'url': 'https://example.com', 'selector': '#user', 'text': 'admin'}) == 'HIGH'
+
+    # write_file outside scratch is HIGH; inside scratch it is permitted
+    assert evaluate_risk('write_file', {'path': 'C:\\Users\\SBT\\Desktop\\out.txt', 'content': 'data'}) == 'HIGH'
+    assert evaluate_risk('write_file', {'path': 'D:/AURA 1.0/scratch/status.log', 'content': 'ok'}) in ('LOW', 'MEDIUM')
+
+    # Read-only web inspection tools classified as MEDIUM risk (zero friction for web browsing)
+    assert evaluate_risk('navigate_and_read', {'url': 'https://example.com/docs'}) == 'MEDIUM'
+    assert evaluate_risk('web_search', {'query': 'python release notes'}) == 'MEDIUM'
+    assert evaluate_risk('get_accessibility_snapshot', {'url': 'https://example.com'}) == 'MEDIUM'
 
     # Directory copy escalation
     assert evaluate_risk('copy_file', {'source': 'C:\\Windows', 'destination': 'C:\\dest'}) == 'HIGH'
-
-    # Search credential patterns escalation
-    assert evaluate_risk('search_files_by_content', {'directory': '.', 'query': 'api_key_secret'}) == 'HIGH'
 
     # Unknown tool rejection
     with pytest.raises(PermissionError):

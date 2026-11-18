@@ -6,32 +6,54 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 try:
-    from core.tools import TOOLS
+    from core.tools import TOOLS as SYSTEM_TOOLS
+    TOOLS = dict(SYSTEM_TOOLS)
 except ImportError:
-    # Canonical decoupled catalog fallback for isolated specialist worktree
-    TOOLS = {
-        'list_directory': None, 'read_file': None, 'delete_file': None, 'create_folder': None,
-        'write_file': None, 'copy_file': None, 'move_file': None, 'file_size': None,
-        'read_line': None, 'verify_file': None, 'open_application': None, 'type_in_window': None,
-        'read_ui_tree': None, 'click_ui_element': None, 'verify_window': None,
-        'navigate_and_read': None, 'browser_click': None, 'browser_fill': None,
-        'send_message': None, 'read_latest_message': None,
-        'search_files_by_name': None, 'search_files_by_content': None,
-        'vision_locate_element': None, 'capture_screenshot': None
-    }
+    TOOLS = {}
+
+# Canonical tool catalog ensuring decoupled standalone policy evaluation
+CANONICAL_TOOLS = {
+    'list_directory', 'read_file', 'delete_file', 'create_folder',
+    'write_file', 'copy_file', 'move_file', 'file_size',
+    'read_line', 'verify_file', 'open_application', 'type_in_window',
+    'read_ui_tree', 'click_ui_element', 'verify_window',
+    'navigate_and_read', 'browser_click', 'browser_fill',
+    'web_search', 'get_accessibility_snapshot',
+    'send_message', 'read_latest_message',
+    'search_files_by_name', 'search_files_by_content',
+    'vision_locate_element', 'capture_screenshot',
+    'run_system_command', 'overwrite_file'
+}
+for tool in CANONICAL_TOOLS:
+    if tool not in TOOLS:
+        TOOLS[tool] = None
 
 WORKSPACE = Path(__file__).resolve().parent.parent
 PATH_FIELDS = ('path', 'source', 'destination', 'directory', 'output_path')
+
+# Purely read-only inspection tools: evaluate to LOW or MEDIUM risk on normal disk paths and user directories
+READ_ONLY_TOOLS = {
+    'read_file', 'read_line', 'list_directory', 'file_size',
+    'search_files_by_name', 'search_files_by_content',
+    'verify_file', 'verify_window', 'read_ui_tree',
+    'navigate_and_read', 'web_search', 'get_accessibility_snapshot',
+    'read_latest_message', 'vision_locate_element'
+}
+
+# State-mutating / external-action tools strictly require HITL authorization
 HIGH_TOOLS = {
-    'delete_file', 'send_message', 'read_latest_message', 'open_application',
+    'delete_file', 'overwrite_file', 'move_file', 'open_application',
     'type_in_window', 'click_ui_element', 'browser_click', 'browser_fill',
-    'navigate_and_read', 'capture_screenshot'
+    'send_message', 'run_system_command', 'capture_screenshot'
 }
 
 DANGEROUS_EXTENSIONS = ('.py', '.pyw', '.ps1', '.bat', '.cmd', '.exe', '.dll', '.pyd')
-SENSITIVE_TOKENS = (
+
+# Sensitive targets that MUST escalate even read-only tools to HIGH risk
+SENSITIVE_CREDENTIAL_TOKENS = (
     '.keys', '.ssh', '.git', '.aura-private', 'aura_memory.db', 'aura_chroma',
-    'password', 'secret', 'credential', 'id_rsa', 'token', 'system32'
+    'password', 'passwords', 'secret', 'credential', 'id_rsa', 'token',
+    'api_key', '.env', 'system32'
 )
 
 @functools.lru_cache(maxsize=4096)
@@ -41,41 +63,89 @@ def normalized_path(value):
         return ''
     return ntpath.normcase(ntpath.normpath(os.path.realpath(os.path.abspath(str(value)))))
 
-def sensitive_path(value, workspace=None):
+def is_scratch_path(value):
+    """Checks if path is within designated scratch workspace."""
     if not value:
         return False
-    path = normalized_path(value)
-    root = normalized_path(workspace or WORKSPACE)
-    if ':' in ntpath.splitdrive(path)[1]:
-        return True  # Windows alternate data streams (ADS) protection.
-    try:
-        if ntpath.commonpath([root, path]) != root:
-            return True
-    except ValueError:
+    norm = normalized_path(str(value)).replace('\\', '/').lower()
+    return '/scratch/' in norm or norm.endswith('/scratch') or '/scratch' in norm
+
+def is_sensitive_target(value):
+    """
+    Checks if a target path or query explicitly references sensitive credentials,
+    secrets, private keys, or critical OS system files (.ssh, id_rsa, .keys, .aura-private,
+    passwords, .env, System32, SAM).
+    """
+    if not value:
+        return False
+    val_str = str(value).strip()
+    drive, rest = ntpath.splitdrive(val_str)
+    if ':' in rest:
+        return True  # Windows alternate data streams (ADS) protection
+    tokens = val_str.replace('\\', '/').lower()
+    if any(t in tokens for t in SENSITIVE_CREDENTIAL_TOKENS):
         return True
-    relative = ntpath.relpath(path, root)
-    tokens = relative.replace('\\', '/').lower()
+    parts = tokens.split('/')
+    if 'sam' in parts or tokens.endswith('/sam') or tokens.endswith('config/sam'):
+        return True
+    return False
+
+def sensitive_path(value, workspace=None):
+    """
+    Evaluates whether a path is sensitive for state-mutating actions (including executable rewriting).
+    Maintains backward compatibility for sensitive path assertions.
+    """
+    if not value:
+        return False
+    if is_sensitive_target(value):
+        return True
+    path = normalized_path(value)
     # A planner must not silently rewrite its own execution/security code.
     if ntpath.splitext(path)[1] in DANGEROUS_EXTENSIONS:
         return True
-    return any(word in tokens for word in SENSITIVE_TOKENS)
+    return False
 
 def evaluate_risk(tool_name, parameters, workspace=None):
     if tool_name not in TOOLS:
         raise PermissionError(f"Unknown tool '{tool_name}' is not authorized")
+
+    # 1. State-mutating / external-action tools are strictly HIGH risk
     if tool_name in HIGH_TOOLS:
         return 'HIGH'
-    if tool_name in ('copy_file', 'move_file') and Path(parameters.get('source', '')).is_dir():
-        return 'HIGH'  # A directory may contain keys or sensitive descendant files.
-    # Every path is checked independently, including both copy/move endpoints.
+
+    # 2. write_file outside scratch is strictly HIGH risk; inside scratch it is permitted
+    if tool_name == 'write_file':
+        target_path = parameters.get('path', '')
+        if not is_scratch_path(target_path) or sensitive_path(target_path, workspace):
+            return 'HIGH'
+        return 'MEDIUM'
+
+    # 3. copy_file: directory copy or copying sensitive/outside targets is HIGH
+    if tool_name == 'copy_file':
+        if Path(parameters.get('source', '')).is_dir():
+            return 'HIGH'
+        dest = parameters.get('destination', '')
+        src = parameters.get('source', '')
+        if sensitive_path(src, workspace) or sensitive_path(dest, workspace):
+            return 'HIGH'
+        return 'MEDIUM'
+
+    # 4. Purely read-only inspection tools: LOW/MEDIUM risk on normal disk paths
+    if tool_name in READ_ONLY_TOOLS:
+        # Check query / pattern for sensitive credential keywords
+        if tool_name.startswith('search_files_'):
+            query = str(parameters.get('query', parameters.get('pattern', ''))).lower()
+            if any(t in query for t in ('password', 'secret', 'token', 'api_key', 'id_rsa', 'credential', '.key', '.env', 'sam')):
+                return 'HIGH'
+        # Check if target path explicitly touches sensitive credential/system targets
+        if any(is_sensitive_target(parameters[field]) for field in PATH_FIELDS if field in parameters):
+            return 'HIGH'
+        return 'MEDIUM'
+
+    # 5. Default fallback for any remaining unclassified tools
     if any(sensitive_path(parameters[field], workspace) for field in PATH_FIELDS if field in parameters):
         return 'HIGH'
-    if tool_name.startswith('search_files_'):
-        query = str(parameters.get('query', parameters.get('pattern', ''))).lower()
-        if any(t in query for t in ('password', 'secret', 'token', 'api_key', 'id_rsa', 'credential', '.key')):
-            return 'HIGH'
-        # Recursive search may encounter sensitive descendants despite a benign root.
-        return 'HIGH'
+
     return 'MEDIUM'
 
 def authorize_high_risk_action(action_details, *, request=None):
