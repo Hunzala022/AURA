@@ -533,6 +533,7 @@ def test_iterative_observe_act_loop_integration():
     # Validate verified output text
     output = app.task_output(status.task_id)
     assert output == 'Successfully found and read target.txt: AURA'
+    assert final_status.output_text == 'Successfully found and read target.txt: AURA'
 
     app.shutdown(5)
     store.close()
@@ -779,6 +780,118 @@ def test_planning_lock_acquired_and_released_across_iterations():
     acquired = app._planning_lock.acquire(blocking=False)
     assert acquired is True, "Planning lock was leaked or remained held"
     app._planning_lock.release()
+
+    app.shutdown(5)
+    store.close()
+
+
+def test_multi_step_tool_task_output_text_non_empty():
+    """Verify after a multi-step tool task completes, task_output and task_status.output_text are non-empty strings."""
+    store = InMemoryTestStore()
+
+    def multi_step_tool_pipeline(prompt, **kwargs):
+        checkpoint = kwargs.get('checkpoint')
+        if checkpoint:
+            checkpoint('before_planning', step=None)
+            checkpoint('after_planning', step=None)
+        return {
+            'status': 'COMPLETED',
+            'success': True,
+            'steps': [
+                {'step': 1, 'tool': 'search_files_by_content', 'agent': 'os_agent', 'result': ['D:/files/confidential.txt'], 'status': 'VERIFIED', 'verified': True},
+                {'step': 2, 'tool': 'verify_file', 'agent': 'os_agent', 'result': True, 'status': 'VERIFIED', 'verified': True}
+            ]
+        }
+
+    app = ApplicationService(state_store=store, pipeline_executor=multi_step_tool_pipeline, fast_path_enabled=False)
+    app.start()
+
+    req = TaskRequest(text='Search for confidential files and verify', request_id='req-smoke-c-001')
+    status = app.submit_task(req)
+
+    for _ in range(30):
+        s = app.task_status(status.task_id)
+        if s.state == TaskState.COMPLETED.value:
+            break
+        time.sleep(0.05)
+
+    final_status = app.task_status(status.task_id)
+    assert final_status.state == TaskState.COMPLETED.value
+    assert final_status.success is True
+
+    # Verify both app_service.task_output and task_status.output_text are non-empty strings
+    out_via_method = app.task_output(status.task_id)
+    out_via_status = final_status.output_text
+
+    assert isinstance(out_via_method, str)
+    assert len(out_via_method.strip()) > 0
+    assert isinstance(out_via_status, str)
+    assert len(out_via_status.strip()) > 0
+    assert out_via_method == out_via_status
+
+    # Also test ApplicationAPI representation
+    api = ApplicationAPI(app)
+    api_res = api.call('task_status', {'task_id': status.task_id})
+    assert api_res['ok'] is True
+    assert api_res['result']['output_text'] == out_via_method
+
+    app.shutdown(5)
+    store.close()
+
+
+def test_multi_step_tool_task_calls_summarize_for_speech_with_prompt_and_result(monkeypatch):
+    """Verify summarize_for_speech is called with BOTH task.request.text and enriched result."""
+    import sys
+    import types
+    store = InMemoryTestStore()
+    captured_calls = []
+
+    mock_cp = types.ModuleType('core.control_plane')
+    def mock_summarize(prompt, result=None):
+        captured_calls.append((prompt, result))
+        return "I found confidential.txt and verified its contents."
+    mock_cp.summarize_for_speech = mock_summarize
+    monkeypatch.setitem(sys.modules, 'core.control_plane', mock_cp)
+
+    def multi_step_pipeline(prompt, **kwargs):
+        checkpoint = kwargs.get('checkpoint')
+        if checkpoint:
+            checkpoint('before_planning', step=None)
+            checkpoint('after_planning', step=None)
+        return {
+            'status': 'COMPLETED',
+            'success': True,
+            'steps': [
+                {'step': 1, 'tool': 'search_files_by_content', 'agent': 'os_agent', 'result': ['D:/files/confidential.txt'], 'status': 'VERIFIED', 'verified': True},
+                {'step': 2, 'tool': 'verify_file', 'agent': 'os_agent', 'result': True, 'status': 'VERIFIED', 'verified': True}
+            ]
+        }
+
+    app = ApplicationService(state_store=store, pipeline_executor=multi_step_pipeline, fast_path_enabled=False)
+    app.start()
+
+    req = TaskRequest(text='Find files containing passwords', request_id='req-passwords-001')
+    status = app.submit_task(req)
+
+    for _ in range(30):
+        s = app.task_status(status.task_id)
+        if s.state == TaskState.COMPLETED.value:
+            break
+        time.sleep(0.05)
+
+    final_status = app.task_status(status.task_id)
+    assert final_status.state == TaskState.COMPLETED.value
+    assert final_status.output_text == "I found confidential.txt and verified its contents."
+    assert app.task_output(status.task_id) == "I found confidential.txt and verified its contents."
+
+    # Verify summarize_for_speech was called with BOTH prompt and result containing steps
+    assert len(captured_calls) >= 1
+    call_prompt, call_res = captured_calls[0]
+    assert call_prompt == 'Find files containing passwords'
+    assert 'steps' in call_res
+    assert len(call_res['steps']) == 2
+    assert call_res['steps'][0]['tool'] == 'search_files_by_content'
+    assert call_res['last_output'] is True
 
     app.shutdown(5)
     store.close()

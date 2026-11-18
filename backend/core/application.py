@@ -182,6 +182,13 @@ class _Task:
     events: deque | None=None
     _holding_planning_lock: bool=False
     execution_trace: list = field(default_factory=list)
+    request: Any = None
+
+    def __post_init__(self):
+        if self.request is None:
+            self.request = TaskRequest(text=self.text or '', request_id=getattr(self.status, 'client_request_id', '') or 'req-default')
+        elif not hasattr(self.request, 'text'):
+            self.request = TaskRequest(text=str(self.request), request_id=getattr(self.status, 'client_request_id', '') or 'req-default')
 
 
 class _InstanceLease:
@@ -320,34 +327,94 @@ class ApplicationService:
             except RuntimeError:
                 pass
 
+    def _prepare_summary_result(self, task, result: Any = None) -> dict:
+        """Ensures the execution result dict includes concrete step outputs and traces for speech synthesis."""
+        res = dict(result) if isinstance(result, dict) else {'status': 'COMPLETED', 'success': True}
+        res.setdefault('status', 'COMPLETED')
+        res.setdefault('success', True)
+
+        steps = list(res.get('steps', []))
+        if getattr(task, 'execution_trace', None):
+            trace_steps = []
+            for obs in task.execution_trace:
+                if isinstance(obs, dict):
+                    trace_steps.append({
+                        'step': obs.get('step', 1),
+                        'tool': obs.get('tool', ''),
+                        'agent': obs.get('agent', ''),
+                        'result': obs.get('observation'),
+                        'output': obs.get('observation'),
+                        'verified': obs.get('verified', True),
+                        'status': obs.get('status', 'VERIFIED'),
+                    })
+            if not steps:
+                steps = trace_steps
+            else:
+                existing_step_nums = {s.get('step') for s in steps if isinstance(s, dict) and 'step' in s}
+                for ts in trace_steps:
+                    if ts.get('step') not in existing_step_nums:
+                        steps.append(ts)
+        res['steps'] = steps
+
+        if getattr(task, 'execution_trace', None):
+            res['execution_trace'] = list(task.execution_trace)
+
+        last_out = None
+        if steps:
+            for s in reversed(steps):
+                if isinstance(s, dict):
+                    v = s.get('result') if s.get('result') is not None else s.get('output')
+                    if v is not None:
+                        last_out = v
+                        break
+        res['last_output'] = last_out
+        return res
+
     def _extract_final_summary(self, task, result: Any = None) -> str:
         """Extracts or synthesizes the concise verified answer for task completion and speech."""
-        if getattr(task, 'output_text', None):
-            return task.output_text
+        prompt_text = ''
+        if getattr(task, 'request', None) and hasattr(task.request, 'text'):
+            prompt_text = str(task.request.text or '')
+        elif getattr(task, 'text', None):
+            prompt_text = str(task.text or '')
+
+        enriched_result = self._prepare_summary_result(task, result)
+
         try:
             from core.control_plane import summarize_for_speech
-            summary = summarize_for_speech(result)
-            if summary:
-                return str(summary)
+            try:
+                summary = summarize_for_speech(prompt_text, enriched_result)
+            except TypeError:
+                summary = summarize_for_speech(enriched_result)
+            if summary and str(summary).strip():
+                return str(summary).strip()
         except (ImportError, AttributeError):
             pass
-        if isinstance(result, dict):
-            if result.get('summary'):
-                return str(result['summary'])
-            if result.get('outcome') and isinstance(result['outcome'], dict):
-                if result['outcome'].get('summary'):
-                    return str(result['outcome']['summary'])
-            steps = result.get('steps', [])
-            if steps:
-                for s in reversed(steps):
-                    if s.get('status') in ('VERIFIED', 'COMPLETED') and (s.get('result') or s.get('output')):
-                        return str(s.get('result') or s.get('output'))
-            if result.get('output'):
-                return str(result['output'])
-        if getattr(task, 'execution_trace', None):
-            for obs in reversed(task.execution_trace):
-                if isinstance(obs, dict) and obs.get('observation'):
-                    return str(obs['observation'])
+
+        if enriched_result.get('summary') and str(enriched_result['summary']).strip():
+            return str(enriched_result['summary']).strip()
+
+        if isinstance(enriched_result.get('outcome'), dict) and enriched_result['outcome'].get('summary'):
+            return str(enriched_result['outcome']['summary']).strip()
+
+        steps = enriched_result.get('steps', [])
+        if steps:
+            for s in reversed(steps):
+                if isinstance(s, dict) and s.get('status') in ('VERIFIED', 'COMPLETED'):
+                    val = s.get('result') if s.get('result') is not None else s.get('output')
+                    if val is not None and str(val).strip():
+                        if isinstance(val, (list, tuple)):
+                            if len(val) == 0:
+                                return "No matching items found."
+                            return f"Found {len(val)} item(s): {', '.join(str(x) for x in val[:5])}."
+                        return str(val).strip()
+
+        if enriched_result.get('last_output') is not None and str(enriched_result['last_output']).strip():
+            return str(enriched_result['last_output']).strip()
+
+        if getattr(task, 'output_text', None) and str(task.output_text).strip():
+            return str(task.output_text).strip()
+
         return "Task completed successfully."
 
     def _present_result_voice(self, task_id: str, summary_text: str):
@@ -515,6 +582,11 @@ class ApplicationService:
         old=TaskState(task.status.state);state=TaskState(state)
         if state!=old and state not in TRANSITIONS[old]:raise ApplicationError(ErrorCode.INVALID_REQUEST)
         task.status=replace(task.status,state=state.value,**kwargs)
+        if getattr(task, 'output_text', None):
+            try:
+                object.__setattr__(task.status, 'output_text', task.output_text)
+            except Exception:
+                pass
         self._emit(task,EventKind.TASK_STATE,state.value)
         self._save(task)
         self._cv.notify_all()
@@ -530,14 +602,27 @@ class ApplicationService:
             if any(t.status.client_request_id==request.request_id for t in self._tasks.values()):
                 raise ApplicationError(ErrorCode.INVALID_REQUEST)
             ident=str(uuid4())
-            task=_Task(TaskStatus(ident,TaskState.QUEUED.value,client_request_id=request.request_id),request.text,
-                       events=deque(maxlen=self._capacity))
+            task=_Task(
+                TaskStatus(ident,TaskState.QUEUED.value,client_request_id=request.request_id),
+                text=request.text,
+                output_text='',
+                request=request,
+                events=deque(maxlen=self._capacity)
+            )
             self._emit(task,EventKind.TASK_STATE,TaskState.QUEUED.value);self._save(task)
             self._tasks[ident]=task;self._queue.append(ident);self._cv.notify_all()
             return task.status
 
     def task_status(self,task_id):
-        with self._cv:return self._task(task_id).status
+        with self._cv:
+            task = self._task(task_id)
+            status = task.status
+            out = getattr(task, 'output_text', '')
+            try:
+                object.__setattr__(status, 'output_text', out)
+            except Exception:
+                pass
+            return status
 
     def history(self,limit=20):
         if type(limit) is not int or not 1<=limit<=1000:raise ApplicationError(ErrorCode.INVALID_REQUEST)
@@ -851,14 +936,19 @@ class ApplicationService:
                     if task.cancel and state == TaskState.COMPLETED:
                         state = TaskState.CANCELLED
                         code = ErrorCode.CANCELLATION
+                    if state == TaskState.COMPLETED:
+                        final_summary = self._extract_final_summary(task, result)
+                        task.output_text = final_summary
+                        try:
+                            object.__setattr__(task.status, 'output_text', final_summary)
+                        except Exception:
+                            pass
                     self._transition(task, state, success=state == TaskState.COMPLETED,
                                      error_code=code.value if code else None,
                                      result_status=status, approval_id=None)
 
-                if state == TaskState.COMPLETED:
-                    final_summary = self._extract_final_summary(task, result)
-                    task.output_text = final_summary
-                    self._present_result_voice(task.status.task_id, final_summary)
+                if state == TaskState.COMPLETED and task.output_text:
+                    self._present_result_voice(task.status.task_id, task.output_text)
             except Exception as exc:
                 with self._cv:
                     code=exc.code if isinstance(exc,ApplicationError) else ErrorCode.INTERNAL_FAILURE

@@ -314,6 +314,7 @@ class AuraBackendServer:
             res["state"] = "COMPLETED"
             res["success"] = True
             res["error_code"] = None
+            res["output_text"] = reply
             res["outcome"] = {"summary": reply, "details": []}
             return {"ok": True, "result": res}
         
@@ -330,11 +331,16 @@ class AuraBackendServer:
             res["state"] = "COMPLETED"
             res["success"] = True
             res["error_code"] = None
+            res["output_text"] = reply
             res["outcome"] = {"summary": reply, "details": []}
-        elif res.get("state") == "COMPLETED" and not res.get("outcome"):
+        elif res.get("state") == "COMPLETED":
             summary = self.app_service.task_output(task_id) or res.get("output_text")
+            if not summary and res.get("outcome") and isinstance(res["outcome"], dict):
+                summary = res["outcome"].get("summary")
             if summary:
-                res["outcome"] = {"summary": summary, "details": []}
+                res["output_text"] = summary
+                if not res.get("outcome"):
+                    res["outcome"] = {"summary": summary, "details": []}
             
         return {"ok": True, "result": res}
 
