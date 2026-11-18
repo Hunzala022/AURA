@@ -49,7 +49,7 @@ class VoiceService:
     def __init__(self,backend,*,audio_input=None,audio_output=None,stt=None,tts=None,renderer=None):
         from core.voice_audio import LaptopInput,LaptopOutput
         from core.voice_engines import LocalSTT,LocalTTS
-        self.backend=backend;self.input=audio_input or LaptopInput(automatic_endpoint=False);self.output=audio_output or LaptopOutput()
+        self.backend=backend;self.input=audio_input or LaptopInput(automatic_endpoint=True);self.output=audio_output or LaptopOutput()
         self.stt=stt or LocalSTT();self.tts=tts or LocalTTS();self.resolver=LanguageResolver()
         self.lock=threading.RLock();self.sessions={};self.threads=[];self.active=None;self.closed=False
         self.recent=None;self.synthesis_lock=threading.Lock()
@@ -81,8 +81,13 @@ class VoiceService:
     def _emit(self,session,state):
         with self.lock:
             session.state=state;session.sequence+=1
-            session.events.append(ApplicationEvent(session.task_id or session.id,session.sequence,EventKind.SPEECH_STATE,state,
-                voice_session_id=session.id,stream_id=session.stream_id))
+            ev=ApplicationEvent(session.task_id or session.id,session.sequence,EventKind.SPEECH_STATE,state,
+                voice_session_id=session.id,stream_id=session.stream_id)
+            session.events.append(ev)
+            if hasattr(self.backend, '_listeners'):
+                for fn in list(self.backend._listeners):
+                    try:fn(ev)
+                    except Exception:pass
 
     def _get(self,ident):
         if type(ident) is not str or ident not in self.sessions:raise ValueError('Unknown voice session')
@@ -198,6 +203,22 @@ class VoiceService:
                              transcript_length=len(transcript.raw))
             if s.cancel.is_set() or not self.backend.get_settings().speech_enabled:return
             s.raw=transcript.raw
+            with self.lock:
+                s.sequence+=1
+                transcript_ev=ApplicationEvent(
+                    s.task_id or s.id,
+                    s.sequence,
+                    EventKind.VOICE_TRANSCRIPT,
+                    'TRANSCRIBED',
+                    voice_session_id=s.id,
+                    stream_id=s.stream_id,
+                    text=transcript.raw
+                )
+                s.events.append(transcript_ev)
+                if hasattr(self.backend, '_listeners'):
+                    for fn in list(self.backend._listeners):
+                        try:fn(transcript_ev)
+                        except Exception:pass
             if not transcript.raw.strip():
                 self._emit(s,'IDLE')
                 return
@@ -266,11 +287,13 @@ class VoiceService:
         except Exception:
             s.presentation_reason='rendering_unavailable'
 
-    def present_task(self,task_id,text,*,summary=None):
+    def present_task(self,task_id,text,*,summary=None,play_audio=True):
         """Trusted host binds typed submission to the same status response channel."""
-        if self.backend.get_settings().speech_enabled:self._prepare_audio()
+        if self.backend.get_settings().speech_enabled and play_audio:self._prepare_audio()
         decision=self.resolver.resolve(text,self.backend.get_settings().language,recent=self.recent,habit=self.backend.language_preference())
         s=_Session(str(uuid4()),task_id=task_id,language=decision.language.value,decision_reason=decision.reason)
+        if not play_audio:
+            s.speech_cancel.set()
         if summary:
             s.response=summary
             s.speech_text=summary
@@ -466,6 +489,11 @@ class VoiceService:
         for s in tuple(self.sessions.values()):self.cancel(s.id)
         end=time.monotonic()+timeout
         for worker in self.threads:
-            if worker is not threading.current_thread():worker.join(max(0,end-time.monotonic()))
+            if worker is not threading.current_thread():
+                try:
+                    if worker.is_alive():
+                        worker.join(max(0,end-time.monotonic()))
+                except RuntimeError:
+                    pass
         if hasattr(self.output,'close'):self.output.close()
         return not any(w.is_alive() for w in self.threads)

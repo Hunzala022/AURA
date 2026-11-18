@@ -58,6 +58,7 @@ class EventKind(str, Enum):
     ERROR = 'task.error'
     SPEECH_STATE = 'speech.state'
     AGENT_STATUS = 'agent.status'
+    VOICE_TRANSCRIPT = 'voice.transcript'
 
 @dataclass(frozen=True)
 class ApplicationEvent:
@@ -72,6 +73,7 @@ class ApplicationEvent:
     version: int = 1
     voice_session_id: str | None = None
     stream_id: str | None = None
+    text: str | None = None
 
 class DisplayOutputProvider(Protocol):
     """Trusted local observer. Events omit tool parameters and memory contents."""

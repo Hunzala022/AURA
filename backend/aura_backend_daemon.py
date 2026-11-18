@@ -143,9 +143,14 @@ class AuraBackendServer:
 
         if method == "start_voice":
             try:
+                curr = self.app_service.get_settings()
+                if not curr.speech_enabled:
+                    from dataclasses import replace
+                    self.app_service.update_settings(replace(curr, speech_enabled=True))
                 sid = self.app_service.start_voice()
                 return web.json_response({"ok": True, "result": {"session_id": sid, "state": "LISTENING"}})
             except Exception as e:
+                sentry_sdk.capture_exception(e)
                 logger.warning(f"start_voice error: {e}")
                 return web.json_response({"ok": False, "error": {"code": "voice_start_failed", "message": str(e)}}, status=500)
 
@@ -158,6 +163,7 @@ class AuraBackendServer:
                     self.app_service.stop_speech()
                 return web.json_response({"ok": True, "result": {"success": True}})
             except Exception as e:
+                sentry_sdk.capture_exception(e)
                 return web.json_response({"ok": False, "error": {"code": "voice_stop_failed", "message": str(e)}}, status=500)
 
         if method == "cancel_voice":
@@ -169,6 +175,7 @@ class AuraBackendServer:
                     self.app_service.stop_speech()
                 return web.json_response({"ok": True, "result": {"success": True}})
             except Exception as e:
+                sentry_sdk.capture_exception(e)
                 return web.json_response({"ok": False, "error": {"code": "voice_cancel_failed", "message": str(e)}}, status=500)
 
         # Standard ApplicationAPI Call
@@ -176,6 +183,7 @@ class AuraBackendServer:
             result = self.api.call(method, payload)
             return web.json_response(result)
         except Exception as e:
+            sentry_sdk.capture_exception(e)
             logger.exception(f"Error handling RPC method {method}")
             return web.json_response({"ok": False, "error": {"code": "internal_error", "message": str(e)}}, status=500)
 
@@ -388,8 +396,9 @@ class AuraBackendServer:
         if not venv_python.exists() or not cli_script.exists():
             return None
 
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-            tmp_path = tmp.name
+        tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+        tmp_path = tmp.name
+        tmp.close()
 
         try:
             def run_proc():
@@ -421,7 +430,7 @@ class AuraBackendServer:
             self._task_texts[status.task_id] = text
             res = _value(status)
             try:
-                res["voice_session_id"] = self.app_service.voice().present_task(status.task_id, text)
+                res["voice_session_id"] = self.app_service.voice().present_task(status.task_id, text, play_audio=False)
             except Exception:
                 res["voice_session_id"] = None
             return {"ok": True, "result": res}
@@ -566,6 +575,14 @@ class AuraBackendServer:
                     "approvalId": getattr(ev, "approval_id", None),
                     "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
                 }
+                if getattr(ev, "voice_session_id", None):
+                    event_dict["sessionId"] = ev.voice_session_id
+                if getattr(ev, "text", None):
+                    event_dict["text"] = ev.text
+                if cat == "speech.state":
+                    event_dict["type"] = "SPEECH_STATE"
+                elif cat == "voice.transcript":
+                    event_dict["type"] = "VOICE_TRANSCRIPT"
                 await self.broadcast_event(event_dict)
                 self._event_queue.task_done()
             except asyncio.CancelledError:
@@ -576,6 +593,10 @@ class AuraBackendServer:
     async def start(self):
         logger.info("[*] Initializing A.U.R.A. Application Service...")
         self.app_service.start()
+        try:
+            self.app_service.voice()
+        except Exception as e:
+            logger.warning(f"VoiceService warm initialization: {e}")
         self.api = ApplicationAPI(self.app_service)
         logger.info(f"[+] Application Service READY: {self.app_service.health()}")
 

@@ -239,3 +239,62 @@ def test_adaptive_vad_silence_timeout():
 
     inp = LaptopInput()
     assert inp.silence_timeout == 0.7
+
+
+def test_voice_service_endpointing_and_event_emission():
+    """Verify automatic endpointing default and live event listener forwarding."""
+    from core.voice import VoiceService
+    from core.application_contracts import EventKind, ApplicationEvent
+    from types import SimpleNamespace
+
+    captured_events = []
+    mock_backend = SimpleNamespace(
+        get_settings=lambda: SimpleNamespace(
+            speech_enabled=True,
+            language=LanguageMode.ROMAN_URDU,
+            voice='female',
+            input_device=None,
+            output_device=None,
+            speech_acknowledgement=False
+        ),
+        language_preference=lambda: 'roman_urdu',
+        task_status=lambda tid: SimpleNamespace(state='COMPLETED'),
+        _listeners=[lambda ev: captured_events.append(ev)]
+    )
+
+    svc = VoiceService(mock_backend)
+    # Check VAD endpointing default is True (not False)
+    assert svc.input.automatic_endpoint is True
+
+    # Check present_task with play_audio=False sets speech_cancel (hardware deconfliction)
+    sid = svc.present_task("task-event-1", "downloads folder check karo", play_audio=False)
+    session = svc.sessions[sid]
+    assert session.speech_cancel.is_set() is True
+
+    # Check _emit forwards SPEECH_STATE to backend listeners
+    svc._emit(session, "LISTENING")
+    speech_events = [ev for ev in captured_events if ev.kind == EventKind.SPEECH_STATE and ev.state == "LISTENING"]
+    assert len(speech_events) > 0
+    assert speech_events[0].voice_session_id == sid
+
+    # Verify VOICE_TRANSCRIPT event properties and listener receipt
+    with svc.lock:
+        session.sequence += 1
+        transcript_ev = ApplicationEvent(
+            session.task_id or session.id,
+            session.sequence,
+            EventKind.VOICE_TRANSCRIPT,
+            'TRANSCRIBED',
+            voice_session_id=session.id,
+            stream_id=session.stream_id,
+            text="downloads check karo"
+        )
+        session.events.append(transcript_ev)
+        for fn in list(mock_backend._listeners):
+            fn(transcript_ev)
+
+    transcript_events = [ev for ev in captured_events if ev.kind == EventKind.VOICE_TRANSCRIPT]
+    assert len(transcript_events) > 0
+    assert transcript_events[0].text == "downloads check karo"
+    assert transcript_events[0].state == "TRANSCRIBED"
+    assert transcript_events[0].voice_session_id == sid

@@ -96,6 +96,7 @@ SPECIALIST_DOMAINS: Dict[str, Dict[str, Any]] = {
             "backend/core/spoken_*.py",
             "backend/stage3h_bilingual_runtime.py",
             "backend/piper_tts_cli.py",
+            "backend/aura_backend_daemon.py",
             "voice_assets.lock.json",
             "models/voice/*",
             "tests/test_voice.py",
