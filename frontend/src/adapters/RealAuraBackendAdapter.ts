@@ -32,6 +32,7 @@ import {
   INITIAL_VOICE,
   INITIAL_MEMORY_SUMMARY,
 } from '@/mocks/mockData';
+import { useChatStore } from '@/features/chat/chatStore';
 
 export class RealAuraBackendAdapter implements AuraBackendAdapter {
   private baseUrl: string;
@@ -71,6 +72,23 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
             const st = event.state || event.payload?.state;
             if (st) {
               this.voiceCache.lifecycleState = st;
+            }
+          }
+
+          if (
+            event.category === 'voice.transcript' ||
+            event.type === 'VOICE_TRANSCRIPT' ||
+            event.type === 'SPEECH_TRANSCRIPT' ||
+            event.kind === 'voice.transcript'
+          ) {
+            const text = event.text || event.payload?.text || event.payload?.transcript || event.transcript;
+            const taskId = event.taskId || event.task_id || event.payload?.task_id || event.payload?.taskId;
+            if (text && typeof text === 'string') {
+              try {
+                useChatStore.getState().appendVoiceTranscript(text, taskId, this);
+              } catch (err) {
+                console.warn('[AURA RealAdapter] appendVoiceTranscript error:', err);
+              }
             }
           }
           this.eventListeners.forEach((listener) => {
@@ -118,7 +136,8 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
 
   // --- Task Operations ---
 
-  async submit_task(instruction: string, _context?: TaskContext): Promise<Task> {
+  async submit_task(instruction: string, context?: TaskContext): Promise<Task> {
+    const history = context?.history || [];
     const lower = instruction.toLowerCase().trim();
     const isActionOrTask =
       /\b(open|kholo|launch|start|run|chalao|browser|whatsapp|chrome|message|bhejo|send|delete|format|erase|scan|check|directory|folder|backup|file|search|dhoondo|download|create|banao|write|likho|read|parho|play|close|band)\b/i.test(
@@ -128,27 +147,20 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
     // Fast conversational route ONLY for pure dialogue/greetings
     if (!isActionOrTask) {
       try {
-        const chatRes = await this.rpcCall<{ response: string }>('chat', { prompt: instruction });
+        const chatRes = await this.rpcCall<{ response: string }>('chat', {
+          prompt: instruction,
+          history,
+        });
         const answer = chatRes.response || 'Ji bilkul, main aapko sun sakta hoon.';
         return {
           id: `chat-${Date.now().toString(36)}`,
           instruction,
           state: 'COMPLETED',
           riskLevel: 'LOW',
-          activeRole: 'supervisor',
+          activeRole: 'core',
           currentStepIndex: 1,
           totalSteps: 1,
-          steps: [
-            {
-              id: 'step-0',
-              stepNumber: 1,
-              totalSteps: 1,
-              description: answer,
-              specialistRole: 'supervisor',
-              toolName: 'conversational_dialogue',
-              status: 'verified',
-            },
-          ],
+          steps: [],
           outcome: {
             summary: answer,
           },
@@ -171,6 +183,8 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
       const res = await this.rpcCall<{ task_id: string; state: string }>('submit_task', {
         text: instruction,
         request_id: requestId,
+        history,
+        ...(context?.attachedFilePaths ? { attached_files: context.attachedFilePaths } : {}),
       });
 
       return {
@@ -178,7 +192,7 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
         instruction,
         state: (res.state as any) || 'QUEUED',
         riskLevel: isHighRisk ? 'HIGH' : 'LOW',
-        activeRole: isHighRisk ? 'file_os' : 'research',
+        activeRole: isHighRisk ? 'file_os' : 'core',
         currentStepIndex: 0,
         totalSteps: 2,
         steps: [
@@ -187,7 +201,7 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
             stepNumber: 1,
             totalSteps: 2,
             description: 'Decompose and route instruction',
-            specialistRole: 'supervisor',
+            specialistRole: 'core',
             toolName: 'plan',
             status: 'running',
           },
@@ -196,7 +210,7 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
             stepNumber: 2,
             totalSteps: 2,
             description: 'Execute planned tool pipeline',
-            specialistRole: isHighRisk ? 'file_os' : 'research',
+            specialistRole: isHighRisk ? 'file_os' : 'core',
             toolName: isHighRisk ? 'delete_file' : 'read_file',
             status: 'pending',
           },
@@ -211,7 +225,7 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
         instruction,
         state: 'QUEUED',
         riskLevel: isHighRisk ? 'HIGH' : 'LOW',
-        activeRole: 'file_os',
+        activeRole: isHighRisk ? 'file_os' : 'core',
         currentStepIndex: 0,
         totalSteps: 1,
         steps: [
@@ -220,7 +234,7 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
             stepNumber: 1,
             totalSteps: 1,
             description: instruction,
-            specialistRole: 'file_os',
+            specialistRole: isHighRisk ? 'file_os' : 'core',
             toolName: 'os_tool',
             status: 'pending',
           },
@@ -238,7 +252,7 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
         instruction: 'Conversational dialogue',
         state: 'COMPLETED',
         riskLevel: 'LOW',
-        activeRole: 'supervisor',
+        activeRole: 'core',
         currentStepIndex: 1,
         totalSteps: 1,
         steps: [],
@@ -255,20 +269,10 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
         instruction: res.text || 'Executing instruction',
         state: res.state || 'COMPLETED',
         riskLevel: res.risk || 'LOW',
-        activeRole: 'file_os',
-        currentStepIndex: 1,
-        totalSteps: 1,
-        steps: res.steps || [
-          {
-            id: 'step-0',
-            stepNumber: 1,
-            totalSteps: 1,
-            description: res.outcome?.summary || 'Execution verified',
-            specialistRole: 'file_os',
-            toolName: 'os_tool',
-            status: 'verified',
-          },
-        ],
+        activeRole: res.activeRole || (res.steps && res.steps.length > 0 ? res.steps[res.steps.length - 1].specialistRole : 'core'),
+        currentStepIndex: res.currentStepIndex ?? 1,
+        totalSteps: res.totalSteps ?? (res.steps?.length || 1),
+        steps: res.steps || [],
         outcome: res.outcome,
         createdAt: res.createdAt || new Date().toISOString(),
         updatedAt: res.updatedAt || new Date().toISOString(),
@@ -279,7 +283,7 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
         instruction: 'Task in progress',
         state: 'COMPLETED',
         riskLevel: 'LOW',
-        activeRole: 'supervisor',
+        activeRole: 'core',
         currentStepIndex: 1,
         totalSteps: 1,
         steps: [],
@@ -479,10 +483,10 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
       this.voiceCache.isMuted = false;
       return res || { session_id: `v-${Date.now().toString(36)}`, state: 'LISTENING' };
     } catch (err) {
-      console.warn('[AURA RealAdapter] start_voice fallback:', err);
-      this.voiceCache.lifecycleState = 'LISTENING';
-      this.voiceCache.isMuted = false;
-      return { session_id: `v-local-${Date.now().toString(36)}`, state: 'LISTENING' };
+      console.warn('[AURA RealAdapter] start_voice failed:', err);
+      this.voiceCache.lifecycleState = 'IDLE';
+      this.voiceCache.isMuted = true;
+      throw err;
     }
   }
 

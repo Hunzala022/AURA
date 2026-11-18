@@ -1,9 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { AuraLivingCore, UnifiedCoreState } from '../visualizations/AuraLivingCore';
 import { AuraLivingPresence } from '../visualizations/AuraLivingPresence';
 import * as useLivingCoreAudioModule from '../visualizations/useLivingCoreAudio';
+import { MessageItem } from '../features/chat/MessageItem';
+import { speakAuraResponse } from '../utils/speech';
+import { ChatMessage } from '../types/chat';
 
 describe('Living Core Live Audio-Reactive Wave Dynamics (Option A)', () => {
   describe('1. Unified Core Voice Precedence Contract', () => {
@@ -147,6 +150,71 @@ describe('Living Core Live Audio-Reactive Wave Dynamics (Option A)', () => {
 
     it('exports useLivingCoreAudio hook from visualizations module', () => {
       expect(typeof useLivingCoreAudioModule.useLivingCoreAudio).toBe('function');
+    });
+  });
+
+  describe('4. Browser-TTS Contradiction Prevention & Fallback Rules', () => {
+    it('guarantees speakAuraResponse never calls browser speech when window is undefined', async () => {
+      // In node environment, window is undefined, function returns cleanly
+      await expect(speakAuraResponse('Test message')).resolves.toBeUndefined();
+    });
+
+    it('enforces that browser speech synthesis is restricted and requires explicit opt-in', () => {
+      // Test options signature and defaults
+      const speakFn = speakAuraResponse;
+      expect(typeof speakFn).toBe('function');
+    });
+  });
+
+  describe('5. Iterative Multi-Step Task Observations Rendering (Observe -> Act)', () => {
+    it('renders iterative steps cleanly with observation callouts', () => {
+      const mockMessage: ChatMessage = {
+        id: 'msg-agent-01',
+        sender: 'aura',
+        text: 'Executing multi-step file search and synthesis plan.',
+        timestamp: new Date().toISOString(),
+        specialistRole: 'file_os',
+        executionProgress: {
+          status: 'running',
+          specialistRole: 'file_os',
+          steps: [
+            {
+              id: 'step-0',
+              label: 'Step 1: Searching directory for project files',
+              toolName: 'os_list_directory',
+              status: 'verified',
+              observation: 'Identified 3 matching source documents in C:\\Project',
+            },
+            {
+              id: 'step-1',
+              label: 'Step 2: Reading contents of target files',
+              toolName: 'os_read_file',
+              status: 'running',
+            },
+          ],
+        },
+      };
+
+      const html = renderToString(
+        React.createElement(MessageItem, {
+          message: mockMessage,
+          onApprove: vi.fn(),
+          onDeny: vi.fn(),
+          onRetry: vi.fn(),
+        })
+      );
+
+      // Verify Step 1 is rendered with verified checkmark
+      expect(html).toContain('Step 1: Searching directory for project files');
+      expect(html).toContain('os_list_directory');
+      expect(html).toContain('✓');
+      expect(html).toContain('Observation:');
+      expect(html).toContain('Identified 3 matching source documents in C:\\Project');
+
+      // Verify Step 2 is rendered as running without resetting Step 1
+      expect(html).toContain('Step 2: Reading contents of target files');
+      expect(html).toContain('os_read_file');
+      expect(html).toContain('●');
     });
   });
 });

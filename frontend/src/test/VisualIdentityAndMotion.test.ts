@@ -51,6 +51,7 @@ describe('Visual Identity, Motion & Interaction Polish (Phase UI-9)', () => {
       research: 'agent-research',
       communication: 'agent-comm',
       supervisor: 'agent-supervisor',
+      core: 'agent-core',
     };
 
     roles.forEach((r) => {

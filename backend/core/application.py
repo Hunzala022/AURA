@@ -382,6 +382,9 @@ class ApplicationService:
 
         enriched_result = self._prepare_summary_result(task, result)
 
+        if enriched_result.get('summary') and str(enriched_result['summary']).strip():
+            return str(enriched_result['summary']).strip()
+
         try:
             from core.control_plane import summarize_for_speech
             try:
@@ -392,9 +395,6 @@ class ApplicationService:
                 return str(summary).strip()
         except (ImportError, AttributeError):
             pass
-
-        if enriched_result.get('summary') and str(enriched_result['summary']).strip():
-            return str(enriched_result['summary']).strip()
 
         if isinstance(enriched_result.get('outcome'), dict) and enriched_result['outcome'].get('summary'):
             return str(enriched_result['outcome']['summary']).strip()

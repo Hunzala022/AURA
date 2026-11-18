@@ -14,6 +14,7 @@ import {
   Lock,
   Copy,
   Check,
+  Sparkles,
 } from 'lucide-react';
 
 export interface ExecutionLocusProps {
@@ -37,6 +38,13 @@ export const ExecutionLocus: React.FC<ExecutionLocusProps> = ({
     SpecialistRole,
     { label: string; icon: React.ReactNode; colorClass: string; borderClass: string; glowClass: string }
   > = {
+    core: {
+      label: 'A.U.R.A.',
+      icon: <Sparkles className="w-3.5 h-3.5 text-[#3E9B9E]" />,
+      colorClass: 'text-[#3E9B9E]',
+      borderClass: 'border-[#3E9B9E]/40',
+      glowClass: 'shadow-[0_0_16px_rgba(62,155,158,0.2)]',
+    },
     file_os: {
       label: 'File & OS Specialist',
       icon: <FolderOpen className="w-3.5 h-3.5 text-agent-file" />,
@@ -74,7 +82,7 @@ export const ExecutionLocus: React.FC<ExecutionLocusProps> = ({
     },
   };
 
-  const role = roleMetadata[activeRole] || roleMetadata.supervisor;
+  const role = roleMetadata[activeRole] || roleMetadata.core;
 
   const handleCopyPath = () => {
     if (targetResource) {

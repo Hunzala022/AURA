@@ -26,6 +26,8 @@ from agents.browser_agent import (
     fill_element,
     get_accessibility_snapshot,
     web_search,
+    open_url,
+    focus_browser_tab,
     close_active_session,
     _build_locator,
 )
@@ -38,11 +40,15 @@ def test_browser_agent_registry():
     assert 'browser_fill' in TOOL_REGISTRY
     assert 'get_accessibility_snapshot' in TOOL_REGISTRY
     assert 'web_search' in TOOL_REGISTRY
+    assert 'open_url' in TOOL_REGISTRY
+    assert 'focus_browser_tab' in TOOL_REGISTRY
     assert callable(TOOL_REGISTRY['navigate_and_read'])
     assert callable(TOOL_REGISTRY['browser_click'])
     assert callable(TOOL_REGISTRY['browser_fill'])
     assert callable(TOOL_REGISTRY['get_accessibility_snapshot'])
     assert callable(TOOL_REGISTRY['web_search'])
+    assert callable(TOOL_REGISTRY['open_url'])
+    assert callable(TOOL_REGISTRY['focus_browser_tab'])
 
 
 def test_browser_agent_protocol_compliance():
@@ -211,38 +217,41 @@ def test_browser_agent_class_methods():
         res_click = agent.browser_click('https://example.com', '#btn', '#msg')
         assert res_click['success'] is True
 
+    with patch('agents.browser_agent.open_url', return_value=(True, 'Opened URL')):
+        res_open = agent.open_url('https://example.com')
+        assert res_open['success'] is True
+
+    with patch('agents.browser_agent.focus_browser_tab', return_value=(True, 'Focused tab')):
+        res_focus = agent.focus_browser_tab('WhatsApp')
+        assert res_focus['success'] is True
+
 
 # =========================================================================
-# New Feature Tests: Semantic ARIA Locators
+# Feature Tests: Semantic ARIA Locators
 # =========================================================================
 
 def test_semantic_aria_locator_parsing():
     """Verify _build_locator correctly dispatches to Playwright semantic methods."""
     mock_page = MagicMock()
 
-    # 1. Role with accessible name
     _build_locator(mock_page, "role:button:Submit Order")
     mock_page.get_by_role.assert_called_with("button", name="Submit Order")
 
-    # 2. Role without accessible name
     _build_locator(mock_page, "role:textbox")
     mock_page.get_by_role.assert_called_with("textbox")
 
-    # 3. Label locator
     _build_locator(mock_page, "label:Password")
     mock_page.get_by_label.assert_called_with("Password")
 
-    # 4. Text locator
     _build_locator(mock_page, "text:Click Here to Proceed")
     mock_page.get_by_text.assert_called_with("Click Here to Proceed")
 
-    # 5. CSS selector fallback
     _build_locator(mock_page, "#unique-id")
     mock_page.locator.assert_called_with("#unique-id")
 
 
 # =========================================================================
-# New Feature Tests: ARIA Accessibility Tree Snapshot
+# Feature Tests: ARIA Accessibility Tree Snapshot
 # =========================================================================
 
 def test_get_accessibility_snapshot_success():
@@ -264,10 +273,8 @@ def test_get_accessibility_snapshot_success():
         assert success is True
         assert "System Dashboard" in snapshot
         assert "Log In" in snapshot
-        # Ensure prompt injection trigger phrase was redacted by sanitize_content
         assert "[MALICIOUS CONTENT REMOVED]" in snapshot
 
-        # Also test BrowserAgent class method wrapper
         agent = BrowserAgent()
         res = agent.get_accessibility_snapshot('https://example.com/app')
         assert res['success'] is True
@@ -283,17 +290,15 @@ def test_get_accessibility_snapshot_no_page():
 
 
 # =========================================================================
-# New Feature Tests: Web Search
+# Feature Tests: Web Search
 # =========================================================================
 
 def test_web_search_validation_and_parsing():
     """Verify web_search validates parameters and produces clean structured output."""
-    # 1. Missing query
     success, msg = web_search({'query': ''})
     assert success is False
     assert "Query parameter required" in msg
 
-    # 2. Successful search mock
     with patch('agents.browser_agent._ensure_page') as mock_page:
         page = MagicMock()
         mock_page.return_value = page
@@ -333,13 +338,155 @@ def test_web_search_validation_and_parsing():
         assert data[0]['url'] == "https://playwright.dev"
         assert "Fast and reliable" in data[0]['snippet']
 
-        # 3. Test BrowserAgent method wrapper
-        mock_container.nth.side_effect = lambda idx: [item1, item2][idx]
         agent = BrowserAgent()
         res = agent.web_search("python playwright", max_results=2)
         assert res['success'] is True
         assert len(res['results']) == 2
         assert res['results'][0]['title'] == "Playwright Guide"
+
+
+# =========================================================================
+# New Feature Tests: Live Desktop Chrome URL Opening (`open_url`)
+# =========================================================================
+
+def test_open_url_validation():
+    """Verify open_url enforces parameter presence and SSRF rejection."""
+    # 1. Missing URL
+    success, msg = open_url({})
+    assert success is False
+    assert "URL parameter required" in msg
+
+    # 2. SSRF URL rejection
+    with patch.dict(os.environ, {}, clear=True):
+        success, msg = open_url({'url': 'http://127.0.0.1:8765'})
+        assert success is False
+        assert "prohibited" in msg
+
+
+def test_open_url_cdp_success():
+    """Verify open_url connects over CDP when port 9222 is active."""
+    with patch('playwright.sync_api.sync_playwright') as mock_pw:
+        mock_p_ctx = MagicMock()
+        mock_pw.return_value.__enter__.return_value = mock_p_ctx
+
+        mock_browser = MagicMock()
+        mock_p_ctx.chromium.connect_over_cdp.return_value = mock_browser
+
+        mock_context = MagicMock()
+        mock_browser.contexts = [mock_context]
+        mock_page = MagicMock()
+        mock_context.new_page.return_value = mock_page
+
+        success, msg = open_url({'url': 'https://web.whatsapp.com'})
+        assert success is True
+        assert "CDP" in msg
+        mock_page.goto.assert_called_with('https://web.whatsapp.com', timeout=15000, wait_until='domcontentloaded')
+        mock_page.bring_to_front.assert_called_once()
+
+
+def test_open_url_desktop_fallback():
+    """Verify open_url falls back to desktop Chrome executable / webbrowser if CDP unavailable."""
+    with patch('playwright.sync_api.sync_playwright') as mock_pw:
+        mock_pw.return_value.__enter__.side_effect = Exception("CDP connection refused")
+
+        with patch('shutil.which', return_value="C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"):
+            with patch('subprocess.Popen') as mock_popen:
+                success, msg = open_url({'url': 'https://web.whatsapp.com'})
+                assert success is True
+                assert "desktop Google Chrome" in msg
+                mock_popen.assert_called_once()
+
+
+# =========================================================================
+# New Feature Tests: Browser Tab Switching (`focus_browser_tab`)
+# =========================================================================
+
+def test_focus_browser_tab_validation():
+    """Verify focus_browser_tab requires tab_query parameter."""
+    success, msg = focus_browser_tab({})
+    assert success is False
+    assert "tab_query parameter required" in msg
+
+
+def test_focus_browser_tab_cdp_success():
+    """Verify focus_browser_tab switches tab via CDP when matching title/URL is found."""
+    with patch('playwright.sync_api.sync_playwright') as mock_pw:
+        mock_p_ctx = MagicMock()
+        mock_pw.return_value.__enter__.return_value = mock_p_ctx
+
+        mock_browser = MagicMock()
+        mock_p_ctx.chromium.connect_over_cdp.return_value = mock_browser
+
+        page1 = MagicMock()
+        page1.title.return_value = "Inbox - Mail"
+        page1.url = "https://mail.google.com"
+
+        page2 = MagicMock()
+        page2.title.return_value = "WhatsApp - Web"
+        page2.url = "https://web.whatsapp.com"
+
+        mock_context = MagicMock()
+        mock_context.pages = [page1, page2]
+        mock_browser.contexts = [mock_context]
+
+        success, msg = focus_browser_tab({'tab_query': 'WhatsApp'})
+        assert success is True
+        assert "via CDP" in msg
+        page2.bring_to_front.assert_called_once()
+        page1.bring_to_front.assert_not_called()
+
+
+def test_focus_browser_tab_uiautomation_success():
+    """Verify focus_browser_tab falls back to UIAutomation when CDP is unavailable."""
+    with patch('playwright.sync_api.sync_playwright') as mock_pw:
+        mock_pw.return_value.__enter__.side_effect = Exception("CDP unavailable")
+
+        with patch('uiautomation.GetRootControl') as mock_root:
+            with patch('uiautomation.WalkControl') as mock_walk:
+                # Mock Chrome Window
+                chrome_win = MagicMock()
+                chrome_win.ControlTypeName = "WindowControl"
+                chrome_win.ClassName = "Chrome_WidgetWin_1"
+                chrome_win.Name = "WhatsApp Web - Google Chrome"
+                chrome_win.Exists.return_value = True
+
+                mock_root.return_value.GetChildren.return_value = [chrome_win]
+
+                # Mock TabItem
+                target_tab = MagicMock()
+                target_tab.ControlTypeName = "TabItemControl"
+                target_tab.Name = "WhatsApp Web"
+
+                mock_pattern = MagicMock()
+                target_tab.GetSelectionItemPattern.return_value = mock_pattern
+
+                mock_walk.return_value = [(target_tab, 2)]
+
+                success, msg = focus_browser_tab({'tab_query': 'WhatsApp', 'browser': 'Chrome'})
+                assert success is True
+                assert "Successfully focused browser tab" in msg
+                mock_pattern.Select.assert_called_once()
+
+
+def test_focus_browser_tab_not_found():
+    """Verify focus_browser_tab gracefully reports missing tab."""
+    with patch('playwright.sync_api.sync_playwright') as mock_pw:
+        mock_pw.return_value.__enter__.side_effect = Exception("CDP unavailable")
+
+        with patch('uiautomation.GetRootControl') as mock_root:
+            with patch('uiautomation.WalkControl') as mock_walk:
+                chrome_win = MagicMock()
+                chrome_win.ControlTypeName = "WindowControl"
+                chrome_win.ClassName = "Chrome_WidgetWin_1"
+                chrome_win.Name = "Search - Google Chrome"
+                chrome_win.Exists.return_value = True
+
+                mock_root.return_value.GetChildren.return_value = [chrome_win]
+                mock_walk.return_value = []
+
+                success, msg = focus_browser_tab({'tab_query': 'NonExistentService', 'browser': 'Chrome'})
+                assert success is False
+                assert "not found" in msg
 
 
 # =========================================================================

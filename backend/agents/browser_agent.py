@@ -2,7 +2,8 @@
 A.U.R.A. 1.0 Production Browser Specialist Agent.
 Implements IBrowserToolProvider with Playwright integration,
 2026-standard ARIA Accessibility Tree snapshots, semantic locators,
-web search capabilities, zero-trust content sanitization,
+web search capabilities, live desktop Chrome URL opening,
+tab switching via CDP & Windows UIAutomation, zero-trust content sanitization,
 SSRF/loopback protection, dynamic transition verification,
 and persistent session handling.
 """
@@ -17,7 +18,11 @@ import ipaddress
 import json
 import logging
 import os
+import shutil
 import socket
+import subprocess
+import time
+import webbrowser
 
 from core.sanitization import sanitize_content
 
@@ -556,7 +561,11 @@ def web_search(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[b
                     clean_url = _clean_search_redirect_url(raw_link)
 
                     snippet_loc = item.locator(engine["snippet"])
-                    raw_snippet = snippet_loc.first.text_content() if snippet_loc.count() > 0 else ""
+                    try:
+                        s_count = snippet_loc.count()
+                    except Exception:
+                        s_count = 0
+                    raw_snippet = snippet_loc.first.text_content() if s_count > 0 else ""
 
                     clean_title = sanitize_content(raw_title).strip()
                     clean_snippet = sanitize_content(raw_snippet).strip()
@@ -579,6 +588,206 @@ def web_search(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[b
     except Exception as error:
         logger.exception("web_search execution failed")
         return False, f"web_search failed: {type(error).__name__}"
+
+
+def open_url(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
+    """
+    Opens a validated HTTP/HTTPS URL in the user's desktop Chrome / browser.
+    Tries Chrome DevTools Protocol (CDP port 9222) first to open and focus a tab;
+    falls back to launching via desktop chrome.exe / webbrowser so logged-in sessions (e.g. WhatsApp Web) work directly.
+    """
+    params = parameters if isinstance(parameters, dict) else kwargs
+    url = (params.get('url') or '').strip() if params else ''
+
+    if not url:
+        return False, "URL parameter required for open_url"
+
+    is_valid, validation_error = _validate_url(url)
+    if not is_valid:
+        return False, validation_error
+
+    # 1. Try Chrome CDP connection if port 9222 is active
+    cdp_endpoint = "http://127.0.0.1:9222"
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            browser = p.chromium.connect_over_cdp(cdp_endpoint, timeout=2000)
+            context = browser.contexts[0] if browser.contexts else browser.new_context()
+            page = context.new_page()
+            page.goto(url, timeout=15000, wait_until="domcontentloaded")
+            try:
+                page.bring_to_front()
+            except Exception:
+                pass
+            return True, f"Opened URL '{url}' in live Chrome via CDP"
+    except Exception as e:
+        logger.debug("CDP connection to %s unavailable: %s; falling back to desktop browser launch", cdp_endpoint, e)
+
+    # 2. Desktop browser fallback: Launch chrome.exe or webbrowser.open
+    try:
+        chrome_bin = (
+            shutil.which("chrome")
+            or shutil.which("google-chrome")
+            or shutil.which("google-chrome-stable")
+        )
+        if not chrome_bin and os.name == 'nt':
+            candidates = [
+                os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+                os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+                os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+            ]
+            for c in candidates:
+                if os.path.isfile(c):
+                    chrome_bin = c
+                    break
+
+        if chrome_bin:
+            subprocess.Popen([chrome_bin, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True, f"Opened URL '{url}' in desktop Google Chrome"
+        else:
+            webbrowser.open(url)
+            return True, f"Opened URL '{url}' in default desktop browser"
+
+    except Exception as error:
+        logger.exception("Failed to open URL in desktop browser")
+        return False, f"Failed to open URL '{url}': {type(error).__name__}"
+
+
+def focus_browser_tab(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
+    """
+    Finds and switches to an already-open browser tab matching tab_query.
+    Tries Playwright CDP (port 9222) first, then falls back to Windows UIAutomation.
+    """
+    params = parameters if isinstance(parameters, dict) else kwargs
+    tab_query = (params.get('tab_query') or '').strip() if params else ''
+    browser_name = (params.get('browser') or 'Chrome').strip() if params else 'Chrome'
+
+    if not tab_query:
+        return False, "tab_query parameter required for focus_browser_tab"
+
+    # Strategy 1: Playwright connect_over_cdp
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            browser = p.chromium.connect_over_cdp("http://127.0.0.1:9222", timeout=2000)
+            for context in browser.contexts:
+                for page in context.pages:
+                    try:
+                        title = page.title() or ''
+                        url = page.url or ''
+                        if tab_query.lower() in title.lower() or tab_query.lower() in url.lower():
+                            page.bring_to_front()
+                            return True, f"Focused tab matching '{tab_query}' (title: '{title}') via CDP"
+                    except Exception:
+                        continue
+    except Exception as e:
+        logger.debug("CDP tab focus unavailable: %s; falling back to UIAutomation", e)
+
+    # Strategy 2: Windows UIAutomation fallback
+    try:
+        import uiautomation as auto
+    except ImportError:
+        return False, "uiautomation library not available for native tab switching"
+
+    try:
+        clean_browser = browser_name.lower()
+        chrome_win = None
+
+        # Search by ClassName or Window Title
+        for child in auto.GetRootControl().GetChildren():
+            try:
+                name = (child.Name or '').lower()
+                class_name = getattr(child, 'ClassName', '') or ''
+                if child.ControlTypeName in ("WindowControl", "PaneControl"):
+                    if "chrome_widgetwin" in class_name.lower() or clean_browser in name or tab_query.lower() in name:
+                        chrome_win = child
+                        break
+            except Exception:
+                continue
+
+        if not chrome_win:
+            try:
+                chrome_win = auto.WindowControl(searchDepth=1, SubName=browser_name)
+                if not chrome_win.Exists(0.5, 0.1):
+                    chrome_win = auto.WindowControl(searchDepth=1, SubName=tab_query)
+            except Exception:
+                pass
+
+        if not chrome_win or not chrome_win.Exists(0.5, 0.1):
+            return False, f"No open browser window matching '{browser_name}' found"
+
+        # Bring window to foreground
+        try:
+            if hasattr(auto, "SW"):
+                chrome_win.ShowWindow(auto.SW.Restore)
+        except Exception:
+            pass
+        try:
+            chrome_win.SetActive()
+            chrome_win.SetFocus()
+        except Exception:
+            pass
+
+        # Scan TabItemControl elements for tab_query
+        target_tab = None
+        for child, depth in auto.WalkControl(chrome_win, maxDepth=8):
+            try:
+                if child.ControlTypeName == "TabItemControl":
+                    tab_name = child.Name or ""
+                    if tab_query.lower() in tab_name.lower():
+                        target_tab = child
+                        break
+            except Exception:
+                continue
+
+        if not target_tab:
+            win_title = chrome_win.Name or ""
+            if tab_query.lower() in win_title.lower():
+                return True, f"Browser window is already focused on tab matching '{tab_query}'"
+            return False, f"Tab matching '{tab_query}' not found in open {browser_name} tabs"
+
+        # Activate the tab
+        activated = False
+        try:
+            sel_pattern = target_tab.GetSelectionItemPattern()
+            if sel_pattern:
+                sel_pattern.Select()
+                activated = True
+        except Exception:
+            pass
+
+        if not activated:
+            try:
+                target_tab.Click()
+                activated = True
+            except Exception:
+                pass
+
+        if not activated:
+            try:
+                legacy = target_tab.GetLegacyIAccessiblePattern()
+                if legacy:
+                    legacy.DoDefaultAction()
+                    activated = True
+            except Exception:
+                pass
+
+        try:
+            chrome_win.SetActive()
+        except Exception:
+            pass
+
+        time.sleep(0.2)
+        current_title = chrome_win.Name or ""
+        matched = tab_query.lower() in current_title.lower() or activated
+
+        if matched:
+            return True, f"Successfully focused browser tab '{target_tab.Name}'"
+        return False, f"Failed to confirm focus transition to tab matching '{tab_query}'"
+
+    except Exception as error:
+        logger.exception("UIAutomation tab switching failed")
+        return False, f"Failed to focus tab '{tab_query}': {type(error).__name__}"
 
 
 class BrowserAgent:
@@ -612,6 +821,14 @@ class BrowserAgent:
                 parsed_results = result
         return {'success': success, 'results': parsed_results}
 
+    def open_url(self, url: str) -> Dict[str, Any]:
+        success, result = open_url({'url': url})
+        return {'success': success, 'result': result}
+
+    def focus_browser_tab(self, tab_query: str, browser: str = "Chrome") -> Dict[str, Any]:
+        success, result = focus_browser_tab({'tab_query': tab_query, 'browser': browser})
+        return {'success': success, 'result': result}
+
 
 TOOL_REGISTRY = {
     'navigate_and_read': navigate_and_read,
@@ -619,4 +836,6 @@ TOOL_REGISTRY = {
     'browser_fill': fill_element,
     'get_accessibility_snapshot': get_accessibility_snapshot,
     'web_search': web_search,
+    'open_url': open_url,
+    'focus_browser_tab': focus_browser_tab,
 }

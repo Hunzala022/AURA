@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { ChatMessage } from '@/types/chat';
+import { ChatMessage, ChatExecutionStep } from '@/types/chat';
 import { AuraBackendAdapter } from '@/types/adapter';
 import { speakAuraResponse, stopAuraSpeech } from '@/utils/speech';
 
@@ -10,6 +10,11 @@ interface ChatState {
 
   addMessage: (message: Omit<ChatMessage, 'id' | 'timestamp'>) => string;
   updateMessage: (id: string, partial: Partial<ChatMessage>) => void;
+  appendVoiceTranscript: (
+    text: string,
+    taskId?: string,
+    backend?: AuraBackendAdapter
+  ) => void;
   sendUserMessage: (
     text: string,
     backend: AuraBackendAdapter,
@@ -113,6 +118,178 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }));
   },
 
+  appendVoiceTranscript: (text, taskId, backend) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+
+    // Guard against duplicate transcript insertion
+    const currentMessages = get().messages;
+    if (taskId && currentMessages.some((m) => m.linkedTaskId === taskId)) {
+      return;
+    }
+    const lastMsg = currentMessages[currentMessages.length - 1];
+    if (lastMsg && lastMsg.sender === 'user' && lastMsg.text === trimmed) {
+      return;
+    }
+
+    const userMsgId = `msg-u-voice-${Date.now()}`;
+    const userMsg: ChatMessage = {
+      id: userMsgId,
+      sender: 'user',
+      text: trimmed,
+      timestamp: new Date().toISOString(),
+      linkedTaskId: taskId,
+    };
+
+    if (!taskId) {
+      set((s) => ({ messages: [...s.messages, userMsg] }));
+      return;
+    }
+
+    const auraMsgId = `msg-a-voice-${Date.now()}`;
+    const auraMsg: ChatMessage = {
+      id: auraMsgId,
+      sender: 'aura',
+      text: 'Voice instruction received. Processing...',
+      timestamp: new Date().toISOString(),
+      specialistRole: 'core',
+      linkedTaskId: taskId,
+      executionProgress: {
+        status: 'running',
+        specialistRole: 'core',
+        summary: 'Voice instruction received. Execution in progress.',
+        steps: [],
+      },
+    };
+
+    set((s) => ({
+      messages: [...s.messages, userMsg, auraMsg],
+      isGenerating: true,
+      activeTaskId: taskId,
+    }));
+
+    if (backend) {
+      const interval = setInterval(async () => {
+        try {
+          const updated = await backend.task_status(taskId);
+          const currentMsg = get().messages.find((m) => m.id === auraMsgId);
+          if (!currentMsg) return;
+
+          if (
+            updated.state === 'RUNNING' ||
+            updated.state === 'PLANNING' ||
+            (updated.state as string) === 'VERIFYING'
+          ) {
+            const previousSteps = currentMsg.executionProgress?.steps || [];
+            const mergedSteps: ChatExecutionStep[] = (updated.steps || []).map((s, idx) => {
+              const prev = previousSteps.find(
+                (p) => p.id === s.id || (p.toolName === s.toolName && p.label === s.description)
+              );
+              const isPastStep = idx < updated.currentStepIndex;
+              const status: ChatExecutionStep['status'] =
+                isPastStep || s.status === 'verified' || prev?.status === 'verified'
+                  ? 'verified'
+                  : s.status;
+
+              return {
+                id: s.id || `step-${idx}`,
+                label: s.description,
+                toolName: s.toolName,
+                status,
+                observation: s.verificationOutcome || (s as any).observation,
+              };
+            });
+
+            get().updateMessage(auraMsgId, {
+              specialistRole: updated.activeRole || 'core',
+              executionProgress: {
+                status: (updated.state as string) === 'VERIFYING' ? 'verified' : 'running',
+                specialistRole: updated.activeRole || 'core',
+                summary: `Step ${updated.currentStepIndex + 1} of ${Math.max(updated.totalSteps, mergedSteps.length)}: ${updated.steps[updated.currentStepIndex]?.description || 'In progress'}`,
+                steps: mergedSteps,
+              },
+            });
+          }
+
+          if (updated.state === 'WAITING_FOR_APPROVAL') {
+            const approvals = await backend.pending_approvals();
+            const matchingAppr = approvals.find((a) => a.taskId === taskId);
+            if (matchingAppr) {
+              get().updateMessage(auraMsgId, {
+                approvalRequest: matchingAppr,
+                text: 'This action falls under high-risk security policy. Please review the parameters below and decide.',
+                executionProgress: {
+                  status: 'waiting_approval',
+                  specialistRole: updated.activeRole || 'core',
+                  summary: 'Paused at authorization boundary',
+                },
+              });
+            }
+          } else if (updated.state === 'COMPLETED') {
+            clearInterval(interval);
+            const outcomeSummary = updated.outcome?.summary || '';
+            const completionText = outcomeSummary || 'Task completed.';
+
+            set({ isGenerating: false, activeTaskId: null });
+            get().updateMessage(auraMsgId, {
+              text: completionText,
+              specialistRole: updated.activeRole || 'core',
+              executionProgress: {
+                status: 'verified',
+                specialistRole: updated.activeRole || 'core',
+                outcome: outcomeSummary,
+                steps: (updated.steps || []).map((s, idx) => ({
+                  id: s.id || `step-${idx}`,
+                  label: s.description,
+                  toolName: s.toolName,
+                  status: 'verified',
+                  observation: s.verificationOutcome || (s as any).observation,
+                })),
+              },
+            });
+            // Double-Audio Echo Prevention:
+            try {
+              const currentSettings = await backend.get_settings();
+              const wasapiEnabled = (currentSettings as any)?.speech_enabled === true;
+              if (!wasapiEnabled && outcomeSummary) {
+                speakAuraResponse(outcomeSummary);
+              }
+            } catch {}
+          } else if (updated.state === 'FAILED' || updated.state === 'DENIED') {
+            clearInterval(interval);
+            const failureText = `Execution stopped: ${updated.error?.message || 'Tool execution rejected or failed.'}`;
+            set({ isGenerating: false, activeTaskId: null });
+            get().updateMessage(auraMsgId, {
+              text: failureText,
+              specialistRole: updated.activeRole || 'core',
+              errorDetails: updated.error
+                ? {
+                    code: updated.error.code,
+                    message: updated.error.message,
+                    suggestedRecovery: updated.error.suggestedAction,
+                    recoverable: updated.error.recoverable,
+                  }
+                : undefined,
+              executionProgress: {
+                status: 'failed',
+                specialistRole: updated.activeRole || 'core',
+                steps: (updated.steps || []).map((s, idx) => ({
+                  id: s.id || `step-${idx}`,
+                  label: s.description,
+                  toolName: s.toolName,
+                  status: s.status,
+                  observation: s.verificationOutcome || (s as any).observation,
+                })),
+              },
+            });
+          }
+        } catch {
+          // Continue polling until resolved
+        }
+      }, 750);
+    }
+  },
+
   sendUserMessage: async (text, backend, attachedPaths) => {
     // 1. Add user message
     const userMsgId = `msg-u-${Date.now()}`;
@@ -138,10 +315,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
       sender: 'aura',
       text: initialAuraText,
       timestamp: new Date().toISOString(),
-      specialistRole: 'supervisor',
+      specialistRole: 'core',
       executionProgress: {
         status: 'planning',
-        specialistRole: 'supervisor',
+        specialistRole: 'core',
         summary: 'Formulating step plan',
       },
     };
@@ -149,9 +326,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set((s) => ({ messages: [...s.messages, auraMsg] }));
 
     try {
+      // Extract recent history (last 6 messages before in-flight response)
+      const history = get()
+        .messages.filter((m) => m.id !== auraMsgId)
+        .slice(-6)
+        .map((m) => ({ sender: m.sender, text: m.text }));
+
       // 3. Submit task to deterministic Python control plane
       const task = await backend.submit_task(text, {
         attachedFilePaths: attachedPaths,
+        history,
       });
 
       // Immediate resolution for fast conversational dialogue
@@ -164,11 +348,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set({ isGenerating: false, activeTaskId: null });
         get().updateMessage(auraMsgId, {
           linkedTaskId: task.id,
-          specialistRole: task.activeRole || 'supervisor',
+          specialistRole: task.activeRole || 'core',
           text: outcomeSummary,
           executionProgress: {
             status: 'verified',
-            specialistRole: task.activeRole || 'supervisor',
+            specialistRole: task.activeRole || 'core',
             outcome: outcomeSummary,
             steps: task.steps && task.steps.length > 0 && task.steps[0].toolName !== 'conversational_dialogue'
               ? task.steps.map((s) => ({
@@ -179,7 +363,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
               : [],
           },
         });
-        speakAuraResponse(outcomeSummary);
+
+        // Double-Audio Echo Prevention:
+        // Because backend VoiceService (voice.py:434) already plays audio on Windows speakers
+        // via WASAPI when speech_enabled is true, do NOT call speakAuraResponse() when backend
+        // WASAPI audio is enabled. Only trigger frontend /api/tts playback if speech_enabled is false.
+        try {
+          const settings = await backend.get_settings();
+          const wasapiEnabled = (settings as any)?.speech_enabled === true;
+          if (!wasapiEnabled) {
+            speakAuraResponse(outcomeSummary);
+          }
+        } catch {
+          speakAuraResponse(outcomeSummary);
+        }
         return;
       }
 
@@ -188,11 +385,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // Update A.U.R.A. message with linked task
       get().updateMessage(auraMsgId, {
         linkedTaskId: task.id,
-        specialistRole: task.activeRole,
-        text: `Task scheduled with ${task.activeRole.toUpperCase()}. Execution in progress.`,
+        specialistRole: task.activeRole || 'core',
+        text: `Task scheduled with ${(task.activeRole || 'core').toUpperCase()}. Execution in progress.`,
         executionProgress: {
           status: 'running',
-          specialistRole: task.activeRole,
+          specialistRole: task.activeRole || 'core',
           steps: task.steps.map((s) => ({
             label: s.description,
             toolName: s.toolName,
@@ -208,6 +405,44 @@ export const useChatStore = create<ChatState>((set, get) => ({
           const currentMsg = get().messages.find((m) => m.id === auraMsgId);
           if (!currentMsg) return;
 
+          // 1. Live iterative multi-step progression (Observe -> Act)
+          if (
+            updated.state === 'RUNNING' ||
+            updated.state === 'PLANNING' ||
+            (updated.state as string) === 'VERIFYING'
+          ) {
+            const previousSteps = currentMsg.executionProgress?.steps || [];
+            const mergedSteps: ChatExecutionStep[] = (updated.steps || []).map((s, idx) => {
+              const prev = previousSteps.find(
+                (p) => p.id === s.id || (p.toolName === s.toolName && p.label === s.description)
+              );
+              // Completed steps stay strictly verified and do not reset when planner dynamically adds subsequent steps
+              const isPastStep = idx < updated.currentStepIndex;
+              const status: ChatExecutionStep['status'] =
+                isPastStep || s.status === 'verified' || prev?.status === 'verified'
+                  ? 'verified'
+                  : s.status;
+
+              return {
+                id: s.id || `step-${idx}`,
+                label: s.description,
+                toolName: s.toolName,
+                status,
+                observation: s.verificationOutcome || (s as any).observation,
+              };
+            });
+
+            get().updateMessage(auraMsgId, {
+              specialistRole: updated.activeRole || task.activeRole,
+              executionProgress: {
+                status: (updated.state as string) === 'VERIFYING' ? 'verified' : 'running',
+                specialistRole: updated.activeRole || task.activeRole,
+                summary: `Step ${updated.currentStepIndex + 1} of ${Math.max(updated.totalSteps, mergedSteps.length)}: ${updated.steps[updated.currentStepIndex]?.description || 'In progress'}`,
+                steps: mergedSteps,
+              },
+            });
+          }
+
           if (updated.state === 'WAITING_FOR_APPROVAL') {
             const approvals = await backend.pending_approvals();
             const matchingAppr = approvals.find((a) => a.taskId === task.id);
@@ -217,7 +452,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
                 text: 'This action falls under high-risk security policy. Please review the parameters below and decide.',
                 executionProgress: {
                   status: 'waiting_approval',
-                  specialistRole: task.activeRole,
+                  specialistRole: task.activeRole || 'core',
                   summary: 'Paused at authorization boundary',
                 },
               });
@@ -230,18 +465,28 @@ export const useChatStore = create<ChatState>((set, get) => ({
             set({ isGenerating: false, activeTaskId: null });
             get().updateMessage(auraMsgId, {
               text: completionText,
+              specialistRole: updated.activeRole || task.activeRole || 'core',
               executionProgress: {
                 status: 'verified',
-                specialistRole: task.activeRole,
+                specialistRole: updated.activeRole || task.activeRole || 'core',
                 outcome: outcomeSummary,
-                steps: updated.steps.map((s) => ({
+                steps: (updated.steps || []).map((s, idx) => ({
+                  id: s.id || `step-${idx}`,
                   label: s.description,
                   toolName: s.toolName,
-                  status: s.status,
+                  status: 'verified',
+                  observation: s.verificationOutcome || (s as any).observation,
                 })),
               },
             });
-            speakAuraResponse(completionText);
+            // Double-Audio Echo Prevention:
+            try {
+              const currentSettings = await backend.get_settings();
+              const wasapiEnabled = (currentSettings as any)?.speech_enabled === true;
+              if (!wasapiEnabled && outcomeSummary) {
+                speakAuraResponse(outcomeSummary);
+              }
+            } catch {}
           } else if (updated.state === 'FAILED' || updated.state === 'DENIED') {
             clearInterval(interval);
             const failureText = `Execution stopped: ${updated.error?.message || 'Tool execution rejected or failed.'}`;
@@ -258,10 +503,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
                 : undefined,
               executionProgress: {
                 status: 'failed',
-                specialistRole: task.activeRole,
+                specialistRole: updated.activeRole || task.activeRole || 'core',
+                steps: (updated.steps || []).map((s, idx) => ({
+                  id: s.id || `step-${idx}`,
+                  label: s.description,
+                  toolName: s.toolName,
+                  status: s.status,
+                  observation: s.verificationOutcome || (s as any).observation,
+                })),
               },
             });
-            speakAuraResponse(failureText);
+            // Task status is presented over hardware by backend voice engine; do not double-play in browser
           }
         } catch {
           clearInterval(interval);

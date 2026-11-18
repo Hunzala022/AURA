@@ -60,8 +60,12 @@ export const HomePage: React.FC = () => {
         event.type === 'SPEECH_TRANSCRIPT'
       ) {
         const text = event.text || event.payload?.text || event.payload?.transcript;
+        const taskId = event.taskId || event.task_id || event.payload?.task_id || event.payload?.taskId;
         if (text) {
           setInstruction(text);
+          try {
+            useChatStore.getState().appendVoiceTranscript(text, taskId, backend);
+          } catch {}
         }
       }
     });

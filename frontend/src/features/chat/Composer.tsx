@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useUiStore } from '@/store/uiStore';
 import { useBackend } from '@/adapters/backendContext';
+import { useChatStore } from './chatStore';
 
 export interface ComposerProps {
   onSendMessage: (text: string, attachedPaths?: string[]) => Promise<void>;
@@ -56,8 +57,12 @@ export const Composer: React.FC<ComposerProps> = ({
         event.type === 'SPEECH_TRANSCRIPT'
       ) {
         const text = event.text || event.payload?.text || event.payload?.transcript;
+        const taskId = event.taskId || event.task_id || event.payload?.task_id || event.payload?.taskId;
         if (text) {
           setInputText(text);
+          try {
+            useChatStore.getState().appendVoiceTranscript(text, taskId, backend);
+          } catch {}
         }
       }
     });

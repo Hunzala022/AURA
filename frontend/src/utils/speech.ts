@@ -175,63 +175,22 @@ export function stopAuraSpeech(): void {
   notifySpeechState(false);
 }
 
-export async function speakAuraResponse(
-  text: string,
-  voice: 'female' | 'male' = 'female'
-): Promise<void> {
-  if (typeof window === 'undefined') return;
+export interface SpeechOptions {
+  /**
+   * Browser window.speechSynthesis is an emergency fallback ONLY.
+   * NEVER fires automatically when backend /api/tts is active.
+   * Only allowed if /api/tts explicitly returns 503 (Service Unavailable) and this option is true.
+   */
+  allowEmergencyBrowserFallback?: boolean;
+  /**
+   * Set to true if backend WASAPI audio output is already active on laptop speakers (voice.py:434).
+   * When true, frontend speech is suppressed to eliminate double-audio echo.
+   */
+  isBackendSpeechEnabled?: boolean;
+}
 
-  stopAuraSpeech();
-
-  // Clean text of markdown syntax, code blocks, file paths, and URLs
-  const cleanText = text
-    .replace(/```[\s\S]*?```/g, 'Code block output.')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/[*_#~>]/g, '')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/https?:\/\/\S+/g, 'link')
-    .replace(/[A-Za-z]:\\[\w\s\\.-]+/g, 'local path')
-    .trim();
-
-  if (!cleanText) {
-    notifySpeechState(false);
-    return;
-  }
-
-  notifySpeechState(true);
-
-  // 1. Attempt Backend Neural Piper TTS Endpoint
-  try {
-    const res = await fetch('http://127.0.0.1:8765/api/tts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: cleanText, voice }),
-    });
-
-    if (res.ok) {
-      const blob = await res.blob();
-      const audioUrl = URL.createObjectURL(blob);
-      const audio = new Audio(audioUrl);
-      currentAudio = audio;
-      audio.onended = () => {
-        URL.revokeObjectURL(audioUrl);
-        if (currentAudio === audio) currentAudio = null;
-        notifySpeechState(false);
-      };
-      audio.onerror = () => {
-        URL.revokeObjectURL(audioUrl);
-        if (currentAudio === audio) currentAudio = null;
-        notifySpeechState(false);
-      };
-      await audio.play();
-      return;
-    }
-  } catch (_piperErr) {
-    // Backend TTS unavailable, smoothly fall back to browser synthesis
-  }
-
-  // 2. Fallback to Browser Speech Synthesis with South Asian phonetic tuning
-  if (!('speechSynthesis' in window)) {
+function triggerBrowserSpeechSynthesis(cleanText: string): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     notifySpeechState(false);
     return;
   }
@@ -278,6 +237,88 @@ export async function speakAuraResponse(
 
     window.speechSynthesis.speak(utterance);
   } catch (_err) {
+    notifySpeechState(false);
+  }
+}
+
+export async function speakAuraResponse(
+  text: string,
+  voice: 'female' | 'male' = 'female',
+  options: SpeechOptions = {}
+): Promise<void> {
+  if (typeof window === 'undefined') return;
+
+  // Double-Audio Elimination:
+  // If backend VoiceService WASAPI hardware audio is active on Windows speakers,
+  // frontend stays completely silent.
+  if (options.isBackendSpeechEnabled) {
+    notifySpeechState(false);
+    return;
+  }
+
+  stopAuraSpeech();
+
+  // Clean text of markdown syntax, code blocks, file paths, and URLs
+  const cleanText = text
+    .replace(/```[\s\S]*?```/g, 'Code block output.')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/[*_#~>]/g, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, 'link')
+    .replace(/[A-Za-z]:\\[\w\s\\.-]+/g, 'local path')
+    .trim();
+
+  if (!cleanText) {
+    notifySpeechState(false);
+    return;
+  }
+
+  notifySpeechState(true);
+
+  // 1. Authoritative Backend Neural TTS Endpoint (Kokoro / Piper)
+  try {
+    const res = await fetch('http://127.0.0.1:8765/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: cleanText, voice }),
+    });
+
+    if (res.ok) {
+      const blob = await res.blob();
+      const audioUrl = URL.createObjectURL(blob);
+      const audio = new Audio(audioUrl);
+      currentAudio = audio;
+      audio.onended = () => {
+        URL.revokeObjectURL(audioUrl);
+        if (currentAudio === audio) currentAudio = null;
+        notifySpeechState(false);
+      };
+      audio.onerror = () => {
+        URL.revokeObjectURL(audioUrl);
+        if (currentAudio === audio) currentAudio = null;
+        notifySpeechState(false);
+      };
+      await audio.play();
+      return;
+    }
+
+    // Explicit check: Only if backend specifically returns 503 (Service Unavailable)
+    // AND emergency browser fallback is explicitly requested, do we allow browser fallback.
+    if (res.status === 503 && options.allowEmergencyBrowserFallback) {
+      triggerBrowserSpeechSynthesis(cleanText);
+      return;
+    }
+
+    // Backend TTS is active (or returned another code) — NEVER fire browser speech automatically
+    notifySpeechState(false);
+    return;
+  } catch (_err) {
+    // If backend daemon is entirely unreachable or request timed out:
+    // Only invoke emergency browser fallback if explicitly opted-in
+    if (options.allowEmergencyBrowserFallback) {
+      triggerBrowserSpeechSynthesis(cleanText);
+      return;
+    }
     notifySpeechState(false);
   }
 }

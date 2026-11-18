@@ -211,30 +211,38 @@ export const TaskCard: React.FC<TaskCardProps> = ({
               Execution steps
             </span>
             <div className="space-y-1">
-              {task.steps.map((step) => (
+              {task.steps.map((step, idx) => (
                 <div
-                  key={step.id}
-                  className="flex items-center justify-between text-xs py-1.5 px-2.5 rounded-lg bg-[#0B0D11]/60 border border-white/[0.04]"
+                  key={step.id || `task-step-${idx}`}
+                  className="flex flex-col gap-1 text-xs py-1.5 px-2.5 rounded-lg bg-[#0B0D11]/60 border border-white/[0.04] animate-fade-in"
                 >
-                  <div className="flex items-center gap-2 text-[11px]">
-                    {step.status === 'verified' && (
-                      <span className="text-[#43A077] font-bold">✓</span>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-[11px]">
+                      {step.status === 'verified' && (
+                        <span className="text-[#43A077] font-bold">✓</span>
+                      )}
+                      {step.status === 'running' && (
+                        <span className="text-[#3E9B9E] animate-spin">●</span>
+                      )}
+                      {step.status === 'pending' && (
+                        <span className="text-slate-600">○</span>
+                      )}
+                      {step.status === 'failed' && (
+                        <span className="text-[#C04D4A] font-bold">✗</span>
+                      )}
+                      <span className={step.status === 'running' ? 'text-slate-100 font-medium' : 'text-slate-300'}>
+                        {step.description}
+                      </span>
+                    </div>
+                    {step.toolName && (
+                      <span className="text-[10px] font-mono text-slate-500">{step.toolName}</span>
                     )}
-                    {step.status === 'running' && (
-                      <span className="text-[#3E9B9E] animate-spin">●</span>
-                    )}
-                    {step.status === 'pending' && (
-                      <span className="text-slate-600">○</span>
-                    )}
-                    {step.status === 'failed' && (
-                      <span className="text-[#C04D4A] font-bold">✗</span>
-                    )}
-                    <span className={step.status === 'running' ? 'text-slate-100 font-medium' : 'text-slate-300'}>
-                      {step.description}
-                    </span>
                   </div>
                   {step.verificationOutcome && (
-                    <span className="text-[10px] font-mono text-[#43A077]">Verified</span>
+                    <div className="ml-5 text-[10px] font-mono text-slate-400 border-l border-[#43A077]/40 pl-2 py-0.5">
+                      <span className="text-[#43A077] font-medium mr-1.5">Observation:</span>
+                      {step.verificationOutcome}
+                    </div>
                   )}
                 </div>
               ))}

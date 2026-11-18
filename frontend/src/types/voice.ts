@@ -9,7 +9,8 @@ export type SpeechLifecycleState =
   | 'LISTENING'
   | 'TRANSCRIBING'
   | 'PROCESSING'
-  | 'SPEAKING';
+  | 'SPEAKING'
+  | 'IDLE';
 
 export type LanguageMode = 'auto' | 'en' | 'roman_urdu';
 

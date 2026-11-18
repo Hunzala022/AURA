@@ -43,6 +43,13 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     SpecialistRole,
     { label: string; icon: React.ReactNode; color: string; badgeClass: string; avatarBorder: string }
   > = {
+    core: {
+      label: 'A.U.R.A.',
+      icon: <Sparkles className="w-3.5 h-3.5" />,
+      color: '#3E9B9E',
+      badgeClass: 'text-[#3E9B9E] bg-[#3E9B9E]/10 border-[#3E9B9E]/30',
+      avatarBorder: 'border-[#3E9B9E]/40 text-[#3E9B9E] bg-[#3E9B9E]/10 shadow-[0_0_12px_rgba(62,155,158,0.2)]',
+    },
     file_os: {
       label: 'File & OS Specialist',
       icon: <FolderOpen className="w-3.5 h-3.5" />,
@@ -129,7 +136,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   }
 
   // --- 2. A.U.R.A. Agent Message Render ---
-  const role = message.specialistRole ? roleMetadata[message.specialistRole] : roleMetadata.supervisor;
+  const role = (message.specialistRole && roleMetadata[message.specialistRole]) || roleMetadata.core;
 
   return (
     <div className="flex items-start gap-3.5 justify-start group animate-fade-in font-sans">
@@ -185,72 +192,83 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             <MarkdownRenderer content={message.text} />
 
             {/* Inline Unfolding Execution Ledger Stream */}
-            {message.executionProgress && (
-              <div className="pt-2 mt-2 border-t border-white/[0.06] space-y-2">
-                <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
-                  <span className="uppercase tracking-wider text-[10px] text-slate-500 font-semibold">
-                    Execution Ledger
-                  </span>
-                  <span className="text-[#3E9B9E] font-medium capitalize">
-                    {message.executionProgress.status}
-                  </span>
-                </div>
+            {message.executionProgress &&
+              message.executionProgress.steps &&
+              message.executionProgress.steps.length > 0 && (
+                <div className="pt-2 mt-2 border-t border-white/[0.06] space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+                    <span className="uppercase tracking-wider text-[10px] text-slate-500 font-semibold">
+                      Execution Ledger
+                    </span>
+                    <span className="text-[#3E9B9E] font-medium capitalize">
+                      {message.executionProgress.status}
+                    </span>
+                  </div>
 
-                {message.executionProgress.steps && (
-                  <div className="space-y-1.5 pl-1">
-                    {message.executionProgress.steps.map((step, idx) => (
-                      <div key={idx} className="flex items-center gap-2 text-[11px]">
-                        {step.status === 'verified' && (
-                          <span className="w-4 h-4 rounded-full bg-[#43A077]/10 text-[#43A077] flex items-center justify-center text-[10px] font-bold shrink-0">
-                            ✓
-                          </span>
-                        )}
-                        {step.status === 'running' && (
-                          <span className="w-4 h-4 rounded-full bg-[#3E9B9E]/10 text-[#3E9B9E] flex items-center justify-center text-[10px] shrink-0 animate-spin">
-                            ●
-                          </span>
-                        )}
-                        {step.status === 'pending' && (
-                          <span className="w-4 h-4 rounded-full bg-slate-800 text-slate-500 flex items-center justify-center text-[10px] shrink-0">
-                            ○
-                          </span>
-                        )}
-                        {step.status === 'failed' && (
-                          <span className="w-4 h-4 rounded-full bg-[#C04D4A]/10 text-[#C04D4A] flex items-center justify-center text-[10px] font-bold shrink-0">
-                            ✗
-                          </span>
-                        )}
-                        <span
-                          className={clsx(
-                            'flex-1 text-xs',
-                            step.status === 'running'
-                              ? 'text-slate-100 font-medium'
-                              : step.status === 'verified'
-                              ? 'text-slate-300'
-                              : 'text-slate-500'
+                  <div className="space-y-2 pl-0.5">
+                    {message.executionProgress.steps.map((step, idx) => {
+                      const stepKey = step.id || `${step.toolName || 'step'}-${idx}`;
+                      return (
+                        <div key={stepKey} className="flex flex-col gap-1 text-[11px] animate-fade-in">
+                          <div className="flex items-center gap-2">
+                            {step.status === 'verified' && (
+                              <span className="w-4 h-4 rounded-full bg-[#43A077]/10 text-[#43A077] flex items-center justify-center text-[10px] font-bold shrink-0">
+                                ✓
+                              </span>
+                            )}
+                            {step.status === 'running' && (
+                              <span className="w-4 h-4 rounded-full bg-[#3E9B9E]/10 text-[#3E9B9E] flex items-center justify-center text-[10px] shrink-0 animate-spin">
+                                ●
+                              </span>
+                            )}
+                            {step.status === 'pending' && (
+                              <span className="w-4 h-4 rounded-full bg-slate-800 text-slate-500 flex items-center justify-center text-[10px] shrink-0">
+                                ○
+                              </span>
+                            )}
+                            {step.status === 'failed' && (
+                              <span className="w-4 h-4 rounded-full bg-[#C04D4A]/10 text-[#C04D4A] flex items-center justify-center text-[10px] font-bold shrink-0">
+                                ✗
+                              </span>
+                            )}
+                            <span
+                              className={clsx(
+                                'flex-1 text-xs',
+                                step.status === 'running'
+                                  ? 'text-slate-100 font-medium'
+                                  : step.status === 'verified'
+                                  ? 'text-slate-300'
+                                  : 'text-slate-500'
+                              )}
+                            >
+                              {step.label}
+                            </span>
+                            {step.toolName && (
+                              <span className="text-[10px] text-slate-400 font-mono px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.06]">
+                                {step.toolName}
+                              </span>
+                            )}
+                          </div>
+                          {step.observation && (
+                            <div className="ml-6 text-[10px] font-mono text-slate-400 bg-white/[0.02] border-l-2 border-[#3E9B9E]/50 pl-2.5 py-1 rounded-r my-0.5">
+                              <span className="text-[#3E9B9E] font-medium mr-1.5">Observation:</span>
+                              <span>{step.observation}</span>
+                            </div>
                           )}
-                        >
-                          {step.label}
-                        </span>
-                        {step.toolName && (
-                          <span className="text-[10px] text-slate-500 font-mono px-1.5 py-0.5 rounded bg-white/[0.03]">
-                            {step.toolName}
-                          </span>
-                        )}
-                      </div>
-                    ))}
+                        </div>
+                      );
+                    })}
                   </div>
-                )}
 
-                {/* Outcome Proof */}
-                {message.executionProgress.outcome && (
-                  <div className="mt-2 p-2.5 rounded-xl bg-[#43A077]/10 border border-[#43A077]/20 flex items-center gap-2 text-xs text-[#43A077] font-medium shadow-xs">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span className="leading-relaxed">{message.executionProgress.outcome}</span>
-                  </div>
-                )}
-              </div>
-            )}
+                  {/* Outcome Proof */}
+                  {message.executionProgress.outcome && message.executionProgress.outcome !== message.text && (
+                    <div className="mt-2 p-2.5 rounded-xl bg-[#43A077]/10 border border-[#43A077]/20 flex items-center gap-2 text-xs text-[#43A077] font-medium shadow-xs">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span className="leading-relaxed">{message.executionProgress.outcome}</span>
+                    </div>
+                  )}
+                </div>
+              )}
 
             {/* High-Risk Authorization Gate (Linear / Raycast Grade) */}
             {message.approvalRequest && !message.approvalDecision && (

@@ -9,9 +9,11 @@ import { ApprovalRequest } from './approval';
 export type MessageSender = 'user' | 'aura' | 'system';
 
 export interface ChatExecutionStep {
+  id?: string;
   label: string;
   toolName?: string;
   status: 'pending' | 'running' | 'verified' | 'failed' | 'skipped';
+  observation?: string;
 }
 
 export interface ChatExecutionProgress {

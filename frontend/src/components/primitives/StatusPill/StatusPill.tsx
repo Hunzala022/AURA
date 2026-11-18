@@ -138,6 +138,11 @@ export const VoiceStatePill: React.FC<VoiceStatePillProps> = ({ state, className
       icon: <Volume2 className="w-3 h-3 text-accent-primary animate-bounce" />,
       colorClasses: 'bg-accent-subtle text-accent-primary border-accent-primary/30',
     },
+    IDLE: {
+      label: 'Idle',
+      icon: <MicOff className="w-3 h-3" />,
+      colorClasses: 'bg-surface-sunken text-text-disabled border-border-subtle',
+    },
   };
 
   const item = config[state] || config.MIC_OFF;

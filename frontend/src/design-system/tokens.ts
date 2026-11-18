@@ -56,6 +56,7 @@ export const TOKENS = {
       research: 'var(--aura-agent-research)',
       communication: 'var(--aura-agent-comm)',
       supervisor: 'var(--aura-agent-supervisor)',
+      core: 'var(--aura-accent-primary)',
     },
     boundary: {
       local: 'var(--aura-boundary-local)',

@@ -9,6 +9,7 @@ import {
   MessageSquare,
   Shield,
   Lock,
+  Sparkles,
 } from 'lucide-react';
 
 export type UnifiedPresenceState =
@@ -56,6 +57,12 @@ export const AuraLivingPresence: React.FC<AuraLivingPresenceProps> = ({
     SpecialistRole,
     { label: string; roleName: string; icon: React.ReactNode; color: string }
   > = {
+    core: {
+      label: 'A.U.R.A.',
+      roleName: 'Core Neural Orchestrator',
+      icon: <Sparkles className="w-3.5 h-3.5" />,
+      color: '#3E9B9E',
+    },
     file_os: {
       label: 'File & OS Specialist',
       roleName: 'Local Filesystem & Process Controller',

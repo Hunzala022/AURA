@@ -97,6 +97,12 @@ export const MicrophonePrivacyControl: React.FC = () => {
       colorClasses: 'bg-accent-subtle text-accent-primary border-accent-primary/30',
       description: 'Synthesizing voice response through local audio speakers.',
     },
+    IDLE: {
+      label: 'Idle (Standby)',
+      icon: <MicOff className="w-3.5 h-3.5 text-text-muted" />,
+      colorClasses: 'bg-surface-sunken text-text-disabled border-border-subtle hover:border-border-medium',
+      description: 'Microphone stream is idle. Complete privacy guarantee.',
+    },
   };
 
   const currentState = voice?.lifecycleState ?? 'MIC_OFF';

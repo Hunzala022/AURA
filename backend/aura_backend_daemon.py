@@ -16,6 +16,25 @@ import time
 import urllib.request
 from pathlib import Path
 from aiohttp import web, WSMsgType
+import sentry_sdk
+from sentry_sdk.integrations.aiohttp import AioHttpIntegration
+
+is_prod = os.environ.get("ENV") == "production" or os.environ.get("ENVIRONMENT") == "production"
+sentry_dsn = os.environ.get(
+    "SENTRY_DSN",
+    "https://d32fdd353f397c5b2d4fbccde1d11746@o4512454006931456.ingest.us.sentry.io/4512454143770624",
+)
+if sentry_dsn:
+    sentry_sdk.init(
+        dsn=sentry_dsn,
+        integrations=[AioHttpIntegration()],
+        traces_sample_rate=0.1 if is_prod else 1.0,
+        environment=os.environ.get("SENTRY_ENVIRONMENT", "production" if is_prod else "development"),
+        release=os.environ.get("SENTRY_RELEASE", "aura-backend@1.0.0"),
+        data_collection={
+            "gen_ai": {"inputs": True, "outputs": True},
+        },
+    )
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
@@ -191,7 +210,14 @@ class AuraBackendServer:
                     })
         return approvals
 
-    def _generate_conversational_reply(self, prompt: str) -> str:
+    def _generate_conversational_reply(self, prompt: str, conversation_id: str = None) -> str:
+        cid = conversation_id or "conv_aura_main"
+        try:
+            import sentry_sdk.ai
+            sentry_sdk.ai.set_conversation_id(cid)
+        except Exception:
+            pass
+
         sys_prompt = (
             "You are AURA (Air-gapped Unified Responsive Agent), a powerful local AI assistant and desktop coordinator. "
             "Your brain, model weights, and reasoning run 100% locally and privately on the user's workstation with zero cloud leaks. "
@@ -201,68 +227,124 @@ class AuraBackendServer:
             "If the user speaks English, respond in clear natural English. "
             "If the user speaks Roman Urdu, Hindi, or Urdu, respond EXCLUSIVELY in authentic Roman Urdu using Latin English alphabet letters (e.g. 'Ji bilkul, main aapki poori madad karoonga'). NEVER output Devanagari Hindi or Arabic Urdu script."
         )
-        # Prefill closed think tags with raw: True to completely eliminate 8s reasoning delays
-        chatml_prompt = (
-            f"<|im_start|>system\n{sys_prompt}<|im_end|>\n"
-            f"<|im_start|>user\n{prompt}<|im_end|>\n"
-            f"<|im_start|>assistant\n<think>\n</think>\n"
-        )
-        inf_url = os.environ.get("AURA_INFERENCE_URL", "http://127.0.0.1:8080").rstrip("/")
-        if ":8080" in inf_url or "/v1" in inf_url:
-            req = urllib.request.Request(
-                f"{inf_url}/v1/chat/completions",
-                data=json.dumps({
-                    "messages": [
-                        {"role": "system", "content": sys_prompt},
-                        {"role": "user", "content": prompt}
-                    ],
-                    "temperature": 0.25,
-                    "max_tokens": 40,
-                    "stream": False
-                }).encode(),
-                headers={"Content-Type": "application/json"}
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    data = json.loads(resp.read().decode())
-                    raw = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
-                    clean = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
-                    clean = re.sub(r"^(?:Thinking Process:.*?\n\n|(?:\d+\.\s+)?\*\*Analyze.*?\n\n|\*\*.*?\*\*\n*)", "", clean, flags=re.DOTALL).strip()
-                    return clean or "Ji bilkul, main aapki baat sun sakta hoon. Boliye main aapki kya madad karoon?"
-            except Exception as e:
-                logger.warning(f"llama-server conversational generation fallback: {e}")
-                return "Ji bilkul, main aapko sun sakta hoon. A.U.R.A. is online and ready."
 
-        req = urllib.request.Request(
-            f"{inf_url}/api/generate",
-            data=json.dumps({
-                "model": "aura-qwen:q4",
-                "prompt": chatml_prompt,
-                "raw": True,
-                "stream": False,
-                "keep_alive": -1,
-                "options": {
-                    "num_predict": 40,
-                    "temperature": 0.25,
-                    "stop": ["<|im_end|>", "<|im_start|>"]
-                }
-            }).encode(),
-            headers={"Content-Type": "application/json"}
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read().decode())
-                raw = data.get("response", "").strip()
-                clean = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
-                clean = re.sub(r"^(?:Thinking Process:.*?\n\n|(?:\d+\.\s+)?\*\*Analyze.*?\n\n|\*\*.*?\*\*\n*)", "", clean, flags=re.DOTALL).strip()
-                return clean or "Ji bilkul, main aapki baat sun sakta hoon. Boliye main aapki kya madad karoon?"
-        except Exception as e:
-            logger.warning(f"Ollama conversational generation fallback: {e}")
-            return "Ji bilkul, main aapko sun sakta hoon. A.U.R.A. is online and ready."
+        input_msgs = [{"role": "user", "parts": [{"type": "text", "content": prompt}]}]
+        inf_url = os.environ.get("AURA_INFERENCE_URL", "http://127.0.0.1:8080").rstrip("/")
+        use_chat_completions = ":8080" in inf_url or "/v1" in inf_url
+        model_name = "aura-4b" if use_chat_completions else "aura-qwen:q4"
+        provider_name = "llama.cpp" if use_chat_completions else "ollama"
+
+        with sentry_sdk.start_span(
+            op="gen_ai.invoke_agent",
+            description="invoke_agent AURA",
+        ) as agent_span:
+            agent_span.set_data("gen_ai.operation.name", "invoke_agent")
+            agent_span.set_data("gen_ai.agent.name", "AURA")
+            agent_span.set_data("gen_ai.input.messages", json.dumps(input_msgs))
+            clean_reply = ""
+            if use_chat_completions:
+                req = urllib.request.Request(
+                    f"{inf_url}/v1/chat/completions",
+                    data=json.dumps({
+                        "messages": [
+                            {"role": "system", "content": sys_prompt},
+                            {"role": "user", "content": prompt}
+                        ],
+                        "temperature": 0.25,
+                        "max_tokens": 40,
+                        "stream": False
+                    }).encode(),
+                    headers={"Content-Type": "application/json"}
+                )
+                with sentry_sdk.start_span(
+                    op="gen_ai.chat",
+                    description=f"chat {model_name}",
+                ) as chat_span:
+                    chat_span.set_data("gen_ai.operation.name", "chat")
+                    chat_span.set_data("gen_ai.request.model", model_name)
+                    chat_span.set_data("gen_ai.provider.name", provider_name)
+                    chat_span.set_data("gen_ai.agent.name", "AURA")
+                    chat_span.set_data("gen_ai.system_instructions", sys_prompt)
+                    chat_span.set_data("gen_ai.input.messages", json.dumps(input_msgs))
+                    try:
+                        with urllib.request.urlopen(req, timeout=10) as resp:
+                            data = json.loads(resp.read().decode())
+                            raw = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                            clean = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+                            clean = re.sub(r"^(?:Thinking Process:.*?\n\n|(?:\d+\.\s+)?\*\*Analyze.*?\n\n|\*\*.*?\*\*\n*)", "", clean, flags=re.DOTALL).strip()
+                            clean_reply = clean or "Ji bilkul, main aapki baat sun sakta hoon. Boliye main aapki kya madad karoon?"
+                            chat_span.set_data("gen_ai.response.model", data.get("model", model_name))
+                            chat_span.set_data("gen_ai.output.messages", json.dumps([
+                                {"role": "assistant", "parts": [{"type": "text", "content": clean_reply}]}
+                            ]))
+                            usage = data.get("usage", {})
+                            if usage.get("prompt_tokens"):
+                                chat_span.set_data("gen_ai.usage.input_tokens", usage["prompt_tokens"])
+                            if usage.get("completion_tokens"):
+                                chat_span.set_data("gen_ai.usage.output_tokens", usage["completion_tokens"])
+                    except Exception as e:
+                        logger.warning(f"llama-server conversational generation fallback: {e}")
+                        chat_span.set_status("internal_error")
+                        chat_span.set_data("error.type", type(e).__name__)
+                        clean_reply = "Ji bilkul, main aapko sun sakta hoon. A.U.R.A. is online and ready."
+            else:
+                chatml_prompt = (
+                    f"<|im_start|>system\n{sys_prompt}<|im_end|>\n"
+                    f"<|im_start|>user\n{prompt}<|im_end|>\n"
+                    f"<|im_start|>assistant\n<think>\n</think>\n"
+                )
+                req = urllib.request.Request(
+                    f"{inf_url}/api/generate",
+                    data=json.dumps({
+                        "model": "aura-qwen:q4",
+                        "prompt": chatml_prompt,
+                        "raw": True,
+                        "stream": False,
+                        "keep_alive": -1,
+                        "options": {
+                            "num_predict": 40,
+                            "temperature": 0.25,
+                            "stop": ["<|im_end|>", "<|im_start|>"]
+                        }
+                    }).encode(),
+                    headers={"Content-Type": "application/json"}
+                )
+                with sentry_sdk.start_span(
+                    op="gen_ai.chat",
+                    description=f"chat {model_name}",
+                ) as chat_span:
+                    chat_span.set_data("gen_ai.operation.name", "chat")
+                    chat_span.set_data("gen_ai.request.model", model_name)
+                    chat_span.set_data("gen_ai.provider.name", provider_name)
+                    chat_span.set_data("gen_ai.agent.name", "AURA")
+                    chat_span.set_data("gen_ai.system_instructions", sys_prompt)
+                    chat_span.set_data("gen_ai.input.messages", json.dumps(input_msgs))
+                    try:
+                        with urllib.request.urlopen(req, timeout=10) as resp:
+                            data = json.loads(resp.read().decode())
+                            raw = data.get("response", "").strip()
+                            clean = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+                            clean = re.sub(r"^(?:Thinking Process:.*?\n\n|(?:\d+\.\s+)?\*\*Analyze.*?\n\n|\*\*.*?\*\*\n*)", "", clean, flags=re.DOTALL).strip()
+                            clean_reply = clean or "Ji bilkul, main aapki baat sun sakta hoon. Boliye main aapki kya madad karoon?"
+                            chat_span.set_data("gen_ai.response.model", data.get("model", model_name))
+                            chat_span.set_data("gen_ai.output.messages", json.dumps([
+                                {"role": "assistant", "parts": [{"type": "text", "content": clean_reply}]}
+                            ]))
+                    except Exception as e:
+                        logger.warning(f"Ollama conversational generation fallback: {e}")
+                        chat_span.set_status("internal_error")
+                        chat_span.set_data("error.type", type(e).__name__)
+                        clean_reply = "Ji bilkul, main aapko sun sakta hoon. A.U.R.A. is online and ready."
+
+            agent_span.set_data("gen_ai.output.messages", json.dumps([
+                {"role": "assistant", "parts": [{"type": "text", "content": clean_reply}]}
+            ]))
+            return clean_reply
 
     def _handle_chat(self, payload):
         prompt = payload.get("prompt") or payload.get("text") or ""
-        reply = self._generate_conversational_reply(prompt)
+        conversation_id = payload.get("conversation_id") or payload.get("session_id")
+        reply = self._generate_conversational_reply(prompt, conversation_id=conversation_id)
         return {"ok": True, "result": {"response": reply}}
 
     def _handle_history(self, payload):

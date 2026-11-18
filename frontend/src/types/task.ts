@@ -22,7 +22,8 @@ export type SpecialistRole =
   | 'browser'
   | 'research'
   | 'communication'
-  | 'supervisor';
+  | 'supervisor'
+  | 'core';
 
 export interface TaskStep {
   id: string;
@@ -75,6 +76,7 @@ export interface TaskContext {
   activeApplication?: string;
   attachedFilePaths?: string[];
   userPersona?: string;
+  history?: Array<{ sender: string; text: string }>;
 }
 
 export type TaskFilter = 'all' | 'active' | 'waiting' | 'completed' | 'failed';
