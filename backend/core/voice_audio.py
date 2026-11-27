@@ -30,16 +30,80 @@ def _route(device, direction):
     """Prefer Windows shared-mode audio; retain explicit device selection."""
     import sounddevice as sd
     if device is None:
-        for host in sd.query_hostapis():
-            if host['name'] == 'Windows WASAPI':
-                candidate = host['default_' + direction + '_device']
-                if candidate >= 0:
-                    device = candidate
-                break
+        if direction == 'input':
+            chosen = _select_input_device()
+            if chosen is not None:
+                device = chosen
+        if device is None:
+            for host in sd.query_hostapis():
+                if host['name'] == 'Windows WASAPI':
+                    candidate = host['default_' + direction + '_device']
+                    if candidate >= 0:
+                        device = candidate
+                    break
     info = sd.query_devices(device, direction)
     host = sd.query_hostapis(info['hostapi'])
     extra = sd.WasapiSettings(auto_convert=True) if host['name'] == 'Windows WASAPI' else None
     return device, extra
+
+
+# ---- Adaptive microphone auto-selection ---------------------------------
+# Default OS endpoints (e.g. "Microsoft Sound Mapper - Input" and some USB
+# devices) frequently return digital silence even when a working built-in
+# array exists nearby. We briefly probe every real input endpoint and pick
+# the one that actually delivers a measurable signal, falling back to the
+# WASAPI default only if nothing responds. The probe result is cached for a
+# few seconds so it does not re-open the microphone on every capture.
+_INPUT_SELECTOR = {'lock': threading.Lock(), 'chosen': None, 'ts': 0.0}
+_INPUT_SELECTOR_TTL = 12.0
+
+
+def _select_input_device():
+    import sounddevice as sd
+    import numpy as np
+    now = time.monotonic()
+    with _INPUT_SELECTOR['lock']:
+        if _INPUT_SELECTOR['chosen'] is not None and (now - _INPUT_SELECTOR['ts']) < _INPUT_SELECTOR_TTL:
+            return _INPUT_SELECTOR['chosen']
+        best, best_score = None, -1.0
+        # Do not probe while audio is playing (echo would skew the reading).
+        if not is_playback_active():
+            for i, d in enumerate(sd.query_devices()):
+                try:
+                    if d['max_input_channels'] <= 0:
+                        continue
+                    # Skip raw WDM-KS endpoints that reject shared-style opens.
+                    host = sd.query_hostapis(d['hostapi'])['name']
+                    if host in ('Windows WDM-KS',):
+                        continue
+                    samples = []
+                    with sd.RawInputStream(device=i, samplerate=16000, channels=1,
+                                           dtype='int16', blocksize=320) as s:
+                        end = time.time() + 0.18
+                        while time.time() < end:
+                            data, _ovf = s.read(320)
+                            samples.append(data)
+                    if not samples:
+                        continue
+                    arr = np.concatenate(samples)
+                    f32 = np.frombuffer(arr, dtype='<i2').astype(np.float32)
+                    rms = float(np.sqrt(np.mean(f32 ** 2)))
+                    peak = float(np.max(np.abs(f32)))
+                    clipped = int(np.count_nonzero(np.abs(f32) >= 32760))
+                    # Real signal fingerprrint: some energy, low clipping ratio.
+                    if rms < 0.05:
+                        continue
+                    ratio = clipped / max(1, f32.size)
+                    score = rms * (1.0 if ratio <= 0.001 else 0.2)
+                    if score > best_score:
+                        best, best_score = i, score
+                except Exception:
+                    continue
+        if best is not None:
+            _INPUT_SELECTOR['chosen'], _INPUT_SELECTOR['ts'] = best, now
+            return best
+        # Fall back: WASAPI/Ollama default input, but never remember a mapper.
+        return None
 
 
 def devices():

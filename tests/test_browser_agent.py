@@ -364,37 +364,50 @@ def test_open_url_validation():
 
 
 def test_open_url_cdp_success():
-    """Verify open_url connects over CDP when port 9222 is active."""
+    """Verify open_url connects over CDP and navigates when port 9222 is active."""
     with patch('playwright.sync_api.sync_playwright') as mock_pw:
-        mock_p_ctx = MagicMock()
-        mock_pw.return_value.__enter__.return_value = mock_p_ctx
+        mock_driver = MagicMock()
+        mock_pw.return_value.start.return_value = mock_driver
 
         mock_browser = MagicMock()
-        mock_p_ctx.chromium.connect_over_cdp.return_value = mock_browser
+        mock_driver.chromium.connect_over_cdp.return_value = mock_browser
 
         mock_context = MagicMock()
         mock_browser.contexts = [mock_context]
+        mock_context.pages = []  # no existing tab -> a fresh page is opened
         mock_page = MagicMock()
         mock_context.new_page.return_value = mock_page
 
         success, msg = open_url({'url': 'https://web.whatsapp.com'})
         assert success is True
         assert "CDP" in msg
-        mock_page.goto.assert_called_with('https://web.whatsapp.com', timeout=15000, wait_until='domcontentloaded')
+        mock_page.goto.assert_called_with('https://web.whatsapp.com', timeout=20000, wait_until='domcontentloaded')
         mock_page.bring_to_front.assert_called_once()
+        mock_driver.stop.assert_called_once()
+
+
+def test_send_web_message_validation():
+    """Verify send_web_message rejects missing parameters."""
+    from agents.browser_agent import send_web_message
+    ok, msg = send_web_message({})
+    assert ok is False
+    assert "requires app_name, contact and text" in msg
+
+    ok, msg = send_web_message({'app_name': 'whatsapp', 'contact': 'Ali', 'text': ''})
+    assert ok is False
+    assert "requires app_name, contact and text" in msg
 
 
 def test_open_url_desktop_fallback():
     """Verify open_url falls back to desktop Chrome executable / webbrowser if CDP unavailable."""
-    with patch('playwright.sync_api.sync_playwright') as mock_pw:
-        mock_pw.return_value.__enter__.side_effect = Exception("CDP connection refused")
-
+    with patch('agents.browser_agent._ensure_cdp_page', side_effect=RuntimeError("CDP connection refused")):
         with patch('shutil.which', return_value="C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"):
             with patch('subprocess.Popen') as mock_popen:
-                success, msg = open_url({'url': 'https://web.whatsapp.com'})
-                assert success is True
-                assert "desktop Google Chrome" in msg
-                mock_popen.assert_called_once()
+                with patch.dict(os.environ, {'LOCALAPPDATA': 'C:\\x'}, clear=True):
+                    success, msg = open_url({'url': 'https://web.whatsapp.com'})
+                    assert success is True
+                    assert "desktop Google Chrome" in msg
+                    mock_popen.assert_called_once()
 
 
 # =========================================================================

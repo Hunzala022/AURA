@@ -17,6 +17,14 @@ from core.voice_language import LanguageResolver, execution_text, roman_transcri
 from core.voice_presentation import ConservativeDisplay, SCRIPT
 from core.voice_ack import AcknowledgementCache, acknowledgement
 from core.voice_literals import local_filename_review
+from core.voice_diarization import analyze
+from core.voice_audio import is_playback_active
+
+
+# Local Whisper confidence is an average log-probability score, not a calibrated
+# probability. Clear commands can score below 0.5 on quiet microphones; rejecting
+# them makes voice control look deaf. Keep a lower floor and require a real text.
+MIN_COMMAND_CONFIDENCE = 0.15
 
 
 @dataclass
@@ -134,6 +142,50 @@ class VoiceService:
 
     def release(self,session_id):self.input.stop(self._get(session_id).id)
 
+    def _schedule_relisten(self, source_session):
+        """Opt-in hands-free conversation: reopen the mic after AURA spoke.
+
+        Privacy invariant: only runs when settings.continuous_voice is explicitly
+        True and while AURA is not still generating an audio reply (echo shield).
+        A short debounce keeps the loop from fighting the tail of AURA's own
+        speech or a burst of ambient noise after a response.
+        """
+        try:
+            if self.closed:
+                return
+            s = self.backend.get_settings()
+            if not getattr(s, 'continuous_voice', False) or not getattr(s, 'speech_enabled', True):
+                return
+            if source_session.cancel.is_set() or self.active in self.sessions:
+                return
+            if is_playback_active():
+                return
+        except Exception:
+            return
+
+        def _relisten():
+            time.sleep(0.9)  # let the last audio tail and any reverb settle
+            try:
+                if self.closed or self.backend.get_settings() is None:
+                    return
+                # Guard against racing with another session start.
+                with self.lock:
+                    if self.active and self.sessions.get(self.active) is not None and \
+                       self.sessions[self.active].state in ('STARTING', 'LISTENING', 'TRANSCRIBING'):
+                        return
+                    cur = self.backend.get_settings()
+                    if not getattr(cur, 'continuous_voice', False) or self.closed:
+                        return
+                try:
+                    self.start()
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+        w = threading.Thread(target=_relisten, name='aura-continuous-listener', daemon=True)
+        w.start()
+
     def cancel(self,session_id):
         s=self._get(session_id);s.cancel.set();self.input.stop(s.id);s.speech_cancel.set()
         if s.stream_id:self.output.stop(s.stream_id)
@@ -194,8 +246,24 @@ class VoiceService:
                             if settings.language!=LanguageMode.ROMAN_URDU else
                             'Recording ki muddat poori ho gai. Poori command type karke confirm karein.')
                 raise ValueError('Potentially truncated capture requires review')
+            raw_pcm = bytes(pcm)
+            pcm.clear()
             s.metrics['decode_start']=time.perf_counter()
-            transcript=self.stt.transcribe(bytes(pcm),settings.language);pcm.clear()
+            transcript=self.stt.transcribe(raw_pcm,settings.language)
+            speaker_count, segments = analyze(raw_pcm)
+            if speaker_count > 1 and segments:
+                last = segments[-1]
+                if last.duration >= 0.30:
+                    last_transcript = self.stt.transcribe(last.pcm, settings.language)
+                    if last_transcript.raw.strip() and last_transcript.confidence >= MIN_COMMAND_CONFIDENCE:
+                        transcript = last_transcript  # command comes from the final speaker
+                s.metrics['multi_speaker']=True
+                s.metrics['speaker_count']=speaker_count
+                s.metrics['speaker_labels']=[seg.speaker for seg in segments]
+                s.metrics['utterance_duration']=transcript.duration
+            else:
+                s.metrics['multi_speaker']=False
+                s.metrics['speaker_count']=max(speaker_count, 1)
             s.metrics['decode_end']=time.perf_counter()
             s.metrics.update(transcript_ready=time.perf_counter(),utterance_duration=transcript.duration,
                              stt_seconds=transcript.processing_seconds,detected_language=transcript.language,
@@ -220,17 +288,38 @@ class VoiceService:
                         try:fn(transcript_ev)
                         except Exception:pass
             if not transcript.raw.strip():
-                self._emit(s,'IDLE')
+                # Honest, non-silent failure: the mic produced no recognisable
+                # speech phrase. Surface a clear message (and speak it only when
+                # the desktop audio output is free) instead of silently dropping
+                # the user's attempt. This block commonly fires when the OS
+                # selected a muted/near-silent input endpoint.
+                try:
+                    audio_level = s.metrics.get('rms', 0.0) or 0.0
+                    msg = ('Main aapki baat nahi sun sakoon ga. Microphone check karein ya dobara boliye.'
+                           if settings.language == LanguageMode.ROMAN_URDU else
+                           'I could not hear you clearly. Please check the microphone and try again.')
+                    s.response = msg
+                    s.response_state = 'FAILED'
+                    s.error = 'no_audible_speech'
+                    s.speech_text = msg
+                    if settings.speech_enabled and not s.speech_cancel.is_set() and not is_playback_active():
+                        resp = summary_response(msg, settings.language)
+                        self._speak(s, resp)
+                except Exception:
+                    pass
+                self._emit(s, 'IDLE')
+                self._schedule_relisten(s)
                 return
             if self._is_acoustic_echo(transcript.raw):
                 s.error='acoustic_echo_suppressed'
                 self._emit(s,'IDLE')
+                self._schedule_relisten(s)
                 return
             s.visible=self.renderer.fallback('pending').display_text if SCRIPT.search(transcript.raw) else transcript.raw
             s.metrics['normalization_start']=time.perf_counter()
             text=execution_text(transcript.raw)
             s.metrics['normalization_end']=time.perf_counter()
-            if not math.isfinite(transcript.confidence) or not .5<=transcript.confidence<=1:
+            if not math.isfinite(transcript.confidence) or transcript.confidence < MIN_COMMAND_CONFIDENCE:
                 s.requires_typed_review=True;s.review_reason='low_acoustic_confidence'
                 s.response=('Alfaaz saaf samajh nahi aaye. Command type karke confirm karein.'
                             if settings.language==LanguageMode.ROMAN_URDU else
@@ -251,7 +340,14 @@ class VoiceService:
         except Exception:
             if not s.cancel.is_set():
                 s.review_reason=s.review_reason or 'other'
-                s.error='voice_input_unavailable_or_uncertain';self._emit(s,'FAILED')
+                s.error='voice_input_unavailable_or_uncertain'
+                if s.response:
+                    response = summary_response(s.response, settings.language)
+                    s.speech_text = response.speech
+                    s.response_state = 'FAILED'
+                    if settings.speech_enabled and not s.speech_cancel.is_set():
+                        self._speak(s, response)
+                self._emit(s, 'FAILED')
 
     def _submit(self,s,text,mode,detected=None):
         decision=self.resolver.resolve(text,mode,detected=detected,recent=self.recent,habit=self.backend.language_preference())
@@ -305,11 +401,13 @@ class VoiceService:
         worker=threading.Thread(target=self._respond,args=(s,),daemon=False);self.threads.append(worker);worker.start()
         return s.id
 
-    def present_task_result(self, task_id: str, spoken_summary: str | None = None) -> str | None:
+    def present_task_result(self, task_id: str, spoken_summary: str | None = None, language: str | None = None) -> str | None:
         """Expose clean pre-summarized natural reply handoff from Orchestration.
 
         If spoken_summary is provided, it is sanitized and directly spoken.
         If omitted, summary_response() automatically cleans and summarizes raw task output.
+        The optional language lets a chat-only handoff speak in the user's language
+        instead of the last remembered voice language.
         """
         with self.lock:
             target_session = None
@@ -322,7 +420,7 @@ class VoiceService:
             settings = self.backend.get_settings()
             if settings.speech_enabled:
                 self._prepare_audio()
-            lang = getattr(self, 'recent', None) or 'roman_urdu'
+            lang = language or getattr(self, 'recent', None) or 'roman_urdu'
             target_session = _Session(str(uuid4()), task_id=task_id, language=lang)
             with self.lock:
                 self.sessions[target_session.id] = target_session
@@ -459,7 +557,12 @@ class VoiceService:
                     for pcm,fmt in cached:
                         if s.speech_cancel.is_set() or s.cancel.is_set() or self.closed or not self.backend.get_settings().speech_enabled:return
                         if self.backend.get_settings().voice!=settings.voice:return
-                        if self.backend.task_status(s.task_id).state in ('CANCELLING','CANCELLED'):return
+                        if s.task_id and not str(s.task_id).startswith('chat-'):
+                            try:
+                                task_state = self.backend.task_status(s.task_id).state
+                            except Exception:
+                                task_state = None
+                            if task_state in ('CANCELLING','CANCELLED'):return
                         self.output.play(AudioChunk(s.stream_id,sequence,pcm,fmt));sequence+=1;last_format=fmt
                     clauses=[]
                 for clause in clauses:
@@ -467,7 +570,12 @@ class VoiceService:
                     with closing(self.tts.synthesize(clause,response.language,settings.voice,s.stream_id)) as chunks:
                         for chunk in chunks:
                             if s.speech_cancel.is_set() or s.cancel.is_set() or self.closed or not self.backend.get_settings().speech_enabled:return
-                            if self.backend.task_status(s.task_id).state in ('CANCELLING','CANCELLED'):return
+                            if s.task_id and not str(s.task_id).startswith('chat-'):
+                                try:
+                                    task_state = self.backend.task_status(s.task_id).state
+                                except Exception:
+                                    task_state = None
+                                if task_state in ('CANCELLING','CANCELLED'):return
                             if chunk.stream_id!=s.stream_id:raise ValueError('Stale audio stream')
                             if not chunk.final:
                                 last_format=chunk.format
@@ -479,7 +587,12 @@ class VoiceService:
                 s.metrics[phase+'_device_open_seconds']=getattr(self.output,'open_seconds',{}).get(s.stream_id)
                 s.metrics[phase+'_first_output']=getattr(self.output,'first_audio',{}).get(s.stream_id)
                 s.metrics['speech_complete']=time.perf_counter();self._emit(s,'IDLE')
-            except Exception:s.error='speech_output_unavailable';self._emit(s,'FAILED')
+                # Hands-free conversation: re-open the mic after AURA's reply.
+                self._schedule_relisten(s)
+            except Exception as exc:
+                import logging
+                logging.getLogger('voice').exception('Speech output failed for session %s stream %s', s.id, s.stream_id)
+                s.error='speech_output_unavailable';self._emit(s,'FAILED')
             finally:
                 self.output.stop(s.stream_id)
                 if s.state=='SPEAKING':self._emit(s,'IDLE')

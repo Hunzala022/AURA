@@ -61,8 +61,8 @@ export const SpecialistAgentsSection: React.FC<SpecialistAgentsSectionProps> = (
       borderColor: 'border-agent-browser/40',
       bgColor: 'bg-agent-browser/10',
       icon: <Globe className="w-5 h-5 text-agent-browser" />,
-      desc: 'Automates local headless Chromium to retrieve documentation, extract public web data, and fill forms under human review.',
-      tools: ['browser_navigate', 'extract_page_content', 'click_element'],
+      desc: 'Opens any app or site in the user browser (WhatsApp, Facebook, YouTube, or any URL), switches tabs, and fills/clicks pages with human-like curved pointer movement under human review.',
+      tools: ['open_url', 'open_browser', 'focus_browser_tab', 'browser_click', 'browser_fill', 'navigate_and_read'],
       canDisable: true,
     },
     {
@@ -73,8 +73,8 @@ export const SpecialistAgentsSection: React.FC<SpecialistAgentsSectionProps> = (
       borderColor: 'border-agent-research/40',
       bgColor: 'bg-agent-research/10',
       icon: <BookOpen className="w-5 h-5 text-agent-research" />,
-      desc: 'Parses local PDF/Markdown documents, summarizes transcripts, and synthesizes multi-source answers within memory limits.',
-      tools: ['read_document', 'synthesize_summary', 'extract_tables'],
+      desc: 'Runs web research across Reddit, GitHub, Hugging Face, X and general sources with per-source icons, plus local PDF/Markdown extraction and multi-source synthesis.',
+      tools: ['research_web', 'fetch_source', 'read_document', 'synthesize_summary', 'extract_tables'],
       canDisable: true,
     },
     {

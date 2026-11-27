@@ -101,11 +101,15 @@ def test_policy_risk_evaluation():
     # Mutating / destructive tools strictly remain HIGH risk
     assert evaluate_risk('delete_file', {'path': 'safe_notes.txt'}) == 'HIGH'
     assert evaluate_risk('move_file', {'source': 'a.txt', 'destination': 'b.txt'}) == 'HIGH'
-    assert evaluate_risk('send_message', {'contact': 'Alice', 'text': 'Hi'}) == 'HIGH'
     assert evaluate_risk('run_system_command', {'command': 'dir'}) == 'HIGH'
     assert evaluate_risk('overwrite_file', {'path': 'important.txt'}) == 'HIGH'
-    assert evaluate_risk('browser_click', {'url': 'https://example.com', 'selector': '#submit'}) == 'HIGH'
-    assert evaluate_risk('browser_fill', {'url': 'https://example.com', 'selector': '#user', 'text': 'admin'}) == 'HIGH'
+    # Browser/messaging actions are reversible, everyday operator actions and
+    # deliberately run WITHOUT a human approval round-trip (product requirement).
+    assert evaluate_risk('send_message', {'contact': 'Alice', 'text': 'Hi'}) == 'LOW'
+    assert evaluate_risk('send_message', {'contact': 'Alice', 'text': 'Hi', 'app_name': 'WhatsApp'}) == 'LOW'
+    assert evaluate_risk('send_web_message', {'app_name': 'whatsapp', 'contact': 'Alice', 'text': 'Hi'}) == 'LOW'
+    assert evaluate_risk('browser_click', {'url': 'https://example.com', 'selector': '#submit'}) == 'LOW'
+    assert evaluate_risk('browser_fill', {'url': 'https://example.com', 'selector': '#user', 'text': 'admin'}) == 'LOW'
 
     # write_file outside scratch is HIGH; inside scratch it is permitted
     assert evaluate_risk('write_file', {'path': 'C:\\Users\\SBT\\Desktop\\out.txt', 'content': 'data'}) == 'HIGH'

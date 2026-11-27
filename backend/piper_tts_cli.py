@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import wave
+import numpy as np
 from pathlib import Path
 
 # Add backend directory to path
@@ -34,6 +35,27 @@ def get_voice_models_dir() -> Path:
         if p.exists() and (p / "piper-female").exists():
             return p
     return candidates[0]
+
+
+class _DtypeSafeSession:
+    """kokoro_onnx 0.4.x feeds int32 input_ids, but the kokoro-v1.0 ONNX export
+    requires int64. Wraps the ORT session and casts the token input so English
+    synthesis does not crash with 'Unexpected input data type'."""
+    def __init__(self, sess):
+        self._sess = sess
+
+    def run(self, names, inputs, *args, **kwargs):
+        feed = dict(inputs)
+        if "input_ids" in feed and getattr(feed["input_ids"], "dtype", None) in (np.int32, np.int64):
+            # kokoro ONNX export requires int64 tokens.
+            feed["input_ids"] = feed["input_ids"].astype(np.int64)
+        if "speed" in feed and getattr(feed["speed"], "dtype", None) == np.int32:
+            # Model expects float speed; kokoro_onnx 0.4.x feeds int32.
+            feed["speed"] = feed["speed"].astype(np.float32)
+        return self._sess.run(names, feed, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._sess, name)
 
 
 def synthesize_speech(text: str, voice_type: str = "female", out_wav: str | None = None) -> bytes:
@@ -88,10 +110,9 @@ def synthesize_speech(text: str, voice_type: str = "female", out_wav: str | None
             options.intra_op_num_threads = 4
             session = ort.InferenceSession(str(kokoro_model), sess_options=options, providers=['CPUExecutionProvider'])
             kokoro = Kokoro(str(kokoro_model), str(kokoro_voices))
-            kokoro.sess = session
+            kokoro.sess = _DtypeSafeSession(session)
             kokoro_voice = "am_michael" if voice_type.lower() == 'male' else "af_nicole"
             audio_arr, sample_rate = kokoro.create(text, voice=kokoro_voice, speed=1.0, lang='en-us')
-            import numpy as np
             raw_pcm = (np.clip(audio_arr, -1, 1) * 32767).astype('<i2').tobytes()
         else:
             # Fallback to Piper

@@ -32,10 +32,18 @@ OPERATION_TOOLS = {
     'edit': frozenset({'write_file', 'verify_file'}),
     'find': frozenset({'search_files_by_name', 'search_files_by_content'}),
     'search': frozenset({'search_files_by_name', 'search_files_by_content'}),
+    'research': frozenset({'research_web', 'fetch_source'}),
     'draft': frozenset(),
-    'send': frozenset({'send_message'}),
+    'send': frozenset({'send_message', 'send_web_message'}),
     'organize': frozenset({'move_file', 'copy_file', 'create_folder'}),
-    'open': frozenset(),
+    'open': frozenset({'open_url', 'navigate_and_read', 'open_browser'}),
+    'open_url': frozenset({'open_url', 'navigate_and_read', 'open_browser'}),
+    'navigate': frozenset({'open_url', 'navigate_and_read', 'browser_click', 'browser_fill', 'focus_browser_tab', 'open_browser'}),
+    'browse': frozenset({'open_url', 'navigate_and_read', 'browser_click', 'browser_fill', 'focus_browser_tab', 'open_browser'}),
+    'navigate_and_read': frozenset({'navigate_and_read', 'verify_file', 'write_file'}),
+    'browser_click': frozenset({'browser_click'}),
+    'browser_fill': frozenset({'browser_fill'}),
+    'focus_browser_tab': frozenset({'focus_browser_tab'}),
     'schedule': frozenset(),
 }
 
@@ -53,10 +61,19 @@ PRIMARY_TOOLS = {
     'edit': frozenset({'write_file'}),
     'find': frozenset({'search_files_by_name', 'search_files_by_content'}),
     'search': frozenset({'search_files_by_name', 'search_files_by_content'}),
+    'research': frozenset({'research_web', 'fetch_source'}),
     'draft': frozenset(),
-    'send': frozenset({'send_message'}),
+    'send': frozenset({'send_message', 'send_web_message'}),
     'organize': frozenset({'move_file', 'copy_file', 'create_folder'}),
-    'open': frozenset(),
+    'open': frozenset({'open_url', 'navigate_and_read', 'open_browser'}),
+    'open_url': frozenset({'open_url', 'navigate_and_read', 'open_browser'}),
+    'navigate': frozenset({'open_url', 'navigate_and_read', 'browser_click', 'browser_fill', 'open_browser'}),
+    'browse': frozenset({'open_url', 'navigate_and_read', 'browser_click', 'browser_fill', 'open_browser'}),
+    'navigate_and_read': frozenset({'navigate_and_read'}),
+    'browser_click': frozenset({'browser_click'}),
+    'browser_fill': frozenset({'browser_fill'}),
+    'focus_browser_tab': frozenset({'focus_browser_tab'}),
+    'open_browser': frozenset({'open_browser'}),
     'schedule': frozenset(),
 }
 
@@ -138,7 +155,13 @@ def validate_plan_tools(intent, steps):
         if tool in forbidden:
             return False, 'prohibited_operation_selected', tool
     unsupported = [clause['operation'] for clause in intent['clauses']
-                   if not clause['prohibited'] and not OPERATION_TOOLS[clause['operation']]]
+                   if not clause['prohibited'] and (
+                       not OPERATION_TOOLS[clause['operation']] or
+                       (clause['operation'] == 'open' and not (
+                           clause['parameters'].get('url') or
+                           (isinstance(clause['parameters'].get('path'), str) and clause['parameters']['path'].startswith(('http://', 'https://')))
+                       ))
+                   )]
     if unsupported:
         return False, 'unsupported_capability', ','.join(sorted(set(unsupported)))
     permitted = allowed_tools(intent)
@@ -155,21 +178,34 @@ def validate_plan_tools(intent, steps):
         operation=clause['operation'];expected=clause['parameters'];actual=step.get('parameters',{})
         if step.get('tool') not in PRIMARY_TOOLS[operation]:
             return False,'operation_order_mismatch',operation
+        if operation == 'open':
+            url_target = expected.get('url') or (expected.get('path') if isinstance(expected.get('path'), str) and expected.get('path').startswith(('http://', 'https://')) else None)
+            if not url_target:
+                return False, 'unsupported_capability', 'open'
         if expected.get('target_kind')=='folder' and operation in ('show','inspect','read','status') and step.get('tool')!='list_directory':
             return False,'operation_tool_mismatch','folder observation requires list_directory'
         if 'unresolved_target' in expected:
             return False,'unresolved_target','trusted absolute target required'
         if 'number' in expected and operation=='read' and step.get('tool')!='read_line':
             return False,'operation_tool_mismatch','specific line requires read_line'
-        for key in ('path','source','destination','directory','number','recipient','content','query','pattern'):
+        for key in ('path','source','destination','directory','number','recipient','content','query','pattern','url','tab_query','selector'):
             if key not in expected:continue
             value=actual.get(key);wanted=expected[key]
             if key in ('path','source','destination','directory'):
+                if isinstance(wanted, str) and wanted.startswith(('http://', 'https://')):
+                    actual_url = actual.get('url') or actual.get('path')
+                    if actual_url != wanted:
+                        return False, 'operation_parameter_mismatch', 'url'
+                    continue
                 if not isinstance(value,str) or ntpath.normcase(ntpath.normpath(value))!=ntpath.normcase(ntpath.normpath(wanted)):
                     # Copy/move may name the file inside the exact destination folder.
                     inside=(key=='destination' and operation in ('copy','move') and isinstance(value,str)
                             and ntpath.normcase(ntpath.normpath(value))==ntpath.normcase(ntpath.join(wanted,ntpath.basename(expected.get('source','')))))
                     if not inside:return False,'operation_parameter_mismatch',key
+            elif key == 'url':
+                actual_url = actual.get('url') or actual.get('path')
+                if str(actual_url) != str(wanted):
+                    return False, 'operation_parameter_mismatch', 'url'
             elif str(value)!=str(wanted):return False,'operation_parameter_mismatch',key
         if expected.get('constraints'):
             return False,'unimplemented_constraint','ordered/conditional execution requires review'

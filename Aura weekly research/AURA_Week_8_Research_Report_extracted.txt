@@ -1,0 +1,1476 @@
+=== PAGE 1 ===
+A.U.R.A. Week 8 Master Research Report | Page 1
+A.U.R.A. — Week 8 Master Research Report
+Complete Browser-Verified Forensic Audit of All 58 Instagram Reels & Posts • Next-Gen Local Models (LFM3,
+Spark-X2.6, BitNet, ZONOS3-Mini, Edge0-35B) • Pydantic Monty Rust Sandbox • Antigravity "Iron-Grip"
+Architecture & QA Gate
+Document Classification: Principal Systems Architecture & Adversarial Engineering Review (Week 8 Complete
+Deliverable)
+Date: November 13, 2026  |  Target Platform: Windows 11 Workstation (Intel Core i7 12th Gen, 16 GB DDR5
+RAM, ~6 GB NVIDIA GPU VRAM)
+Executive Scope & Top 12 Week 8 Architectural Breakthroughs
+Every single one of the 58 Instagram Reels and Posts in your Week 8 batch was inspected in live remote
+browser sessions and cross-verified against its primary GitHub repository, Hugging Face checkpoint, or arXiv
+paper. Alongside all 58 audited items, this report includes the complete Wave 3 Antigravity "Iron-Grip"
+Architecture, QA & Security Enforcement Stack (.agents/hooks.json Stop Gate + import-linter + OpenSpec).
+Below are the 12 highest-leverage breakthroughs identified across all 58 items:
+Breakthrough &
+Reel #
+Verified Primary Source Why It Matters for A.U.R.A. or
+Antigravity IDE
+Actionable Verdict
+1. Pydantic Monty
+(Reel #39)
+pydantic/monty &
+Pydantic Technical Blog
+Microsecond (~25 µs) Rust-based
+Python 3.14 bytecode sandbox with
+zero ambient authority (no
+file/net/env access unless paused
+and validated by host code).
+Replaces 440 ms / 512 MB Docker
+containers on Windows 11.
+ADOPT IN A.U.R.A.
+CONTROL PLANE
+2. Google EGM
+Plugin
+(Reel #5)
+google/elephant-
+goldfish-model (Google
+Blog)
+Official Google plugin for Antigravity
+(agy plugin install) pairing deep-
+memory "Elephant" spec drafting
+(/egm-draft) with zero-context
+"Goldfish" adversarial review (/egm-
+review) and /egm-drift-report.
+ADOPT IN ANTIGRAVITY
+IDE
+3. Understand-
+Anything +
+Archify +
+Floorplan
+(Reels #53, #33,
+#43)
+Understand-Anything, tt-
+a1i/archify, floorplan
+Deterministic Tree-sitter AST graph
+(.ua/knowledge-graph.json) + Git-
+pinned (SRC n) runtime architecture
+delta verification (archify compare
+architecture) + Caldo's /untangle-
+codebase (Reel #28).
+ADOPT IN ANTIGRAVITY
+IDE
+4. Liquid AI LFM3-
+1.7B & LFM3-
+Omni-2B
+(Reels #27 & #44)
+LiquidAI/LFM3-1.7B &
+LFM3-Omni-2B (Blog)
+Tri-hybrid 1.7B–2B models (~1.0–1.5
+GB Q4 GGUF, 256K ctx) that beat
+Qwen3.5-4B on BFCL V4 (71.39 vs
+55.12) and IFEval (96.66), with
+native <tool_reference> deferred
+schema loading.
+BENCHMARK FOR FAST
+ROUTING & OMNI
+
+=== PAGE 2 ===
+A.U.R.A. Week 8 Master Research Report | Page 2
+Breakthrough &
+Reel #
+Verified Primary Source Why It Matters for A.U.R.A. or
+Antigravity IDE
+Actionable Verdict
+5. Zyphra
+ZONOS3-Mini
+GGUF
+(Reel #18)
+Zyphra/ZONOS3-Mini &
+ZONOS3-Mini-GGUF
+Apache-2.0 voice-cloning TTS (800M
+total / 100M active MoE parameters
+per frame, 44.1 kHz ZAC codec) with
+native llama.cpp GGUF weights
+(<800 MB).
+BENCHMARK IN A.U.R.A.
+VOICE PIPELINE
+6. Microsoft
+BitNet CPU
+Stack
+(Reel #10)
+microsoft/BitNet
+(BitNet-embedding-
+270M & VibeASR.cpp)
+1.58-bit ternary AVX2 I2_S CPU
+kernels run embeddings, multilingual
+speech-to-text (VibeASR.cpp), and
+BitNet-b1.58-2B-4T on i7-12th Gen
+CPU with 0 MB GPU VRAM.
+BENCHMARK FOR ZERO-
+VRAM CPU OFFLOAD
+7. cactus-
+compute/cactus
+(Mirage + Needle
+3)
+(Reels #29 & #58)
+cactus-compute/cactus &
+Cactus-Compute/mirage
+Sub-50MB Apache-2.0 Python
+package combining 22 MB Mirage
+VLM (107 ms CPU OCR/boxes/masks)
+and Needle 3 with
+agent.complete() pre-execution
+tool inspection.
+ADOPT FOR ZERO-
+VRAM UI VISION
+8. llama.cpp
+Speculative
+Decoding (draft-
+dflash / DSpine /
+ngram-mod)
+(Reels #20, #23,
+#37)
+llama.cpp speculative.md
+& tencent/dspine
+ngram-mod uses only 16 MB RAM for
+zero-weight speculative drafting,
+while draft-dflash (z-lab/dflash)
+and DSpine (b16) deliver 3x–4.6x
+decode speedups on Qwen models.
+ADOPT IN LOCAL
+LLAMA-SERVER
+9. Edge0-
+AI/edge0 SSD
+Streaming
+(Reel #51 vs. Reel
+#19)
+Edge0-AI/edge0 &
+Edge0-35B-A3B-preview
+While standard llama.cpp 35B
+offloading (Reel #19) requires ~20 GB
+RAM and swap-thrashes on 16 GB
+RAM, edge0-infer streams 35B-A3B
+experts from NVMe SSD in ~2.9 GB
+RAM via a trained lookahead router.
+BENCHMARK ON
+WINDOWS NVMe SSD
+10. Stanford
+OpenJarvis +
+Grounding Gate
+(Reel #16)
+open-jarvis/OpenJarvis &
+arXiv:2610.18684
+5-primitive local agent spec + critical
+discovery from arXiv:2610.18684:
+personal agents falsely store 86–
+100% of unconfirmed assistant
+suggestions as "user facts" unless
+gated by confirmed_by_user status
+tags.
+ADOPT GROUNDING TAG
+IN MEMORY
+11. Andrew Ng's
+OpenWorker +
+n8n Nod Security
+(Reels #25 & #1)
+andrewyng/openworker &
+n8n-io/nod
+Hard human-only floors, earned-
+autonomy circuit breakers, Windows
+hidden local account sandboxing, and
+memory provenance rules (never
+write external web/email text into
+user profile memory).
+BORROW GOVERNANCE
+RULES
+12. Kinetic
+Determinism
+Warning
+(Reel #11)
+Veloresearch/kinetic &
+r/LocalLLM Audit
+Independent RTX 4060 testing
+proved kinetic v0.1.0 fails greedy
+determinism on Qwen3.5-4B Q4_K_M
+(identical to plain decoding:
+NO at temp 0, top_k 1).
+REJECT UNTIL PATCHED
+(Keep llama.cpp)
+
+=== PAGE 3 ===
+A.U.R.A. Week 8 Master Research Report | Page 3
+Figure 1: Resident memory footprint of models audited across Week 8 Reels vs. A.U.R.A.'s 6.0 GB NVIDIA GPU VRAM ceiling.
+Ultra-compact CPU/edge models (Cactus Mirage 22MB, BitNet-b1.58-2B, ZONOS3-Mini, LFM3-1.7B, and Spark-X2.6-1.7B)
+coexist effortlessly with Qwen3.5-4B inside 6 GB VRAM.
+Part I: Complete 58-Item Forensic Audit of All Week 8 Instagram Reels & Posts
+Below is the complete, item-by-item technical evaluation of all 58 numbered links from your Week 8 batch,
+divided into four tables (Items 1–15, 16–30, 31–44, and 45–58).
+Table 1A: Week 8 Forensic Audit — Items 1 to 15
+# & Creator Featured Tool / Repo &
+Primary Link
+Claim in Reel vs. Verified Technical Reality A.U.R.A. /
+Antigravity
+Verdict
+1
+DfnKqs2OSzV
+@asharasjad
+Nod (n8n Labs)
+n8n-io/nod · Docs
+Claim: Open-source local personal agent from
+n8n Labs.
+Reality: Full stack requires Electron + Node 24
++ PostgreSQL + 2 Docker containers (too
+heavy for 16 GB RAM) and uses an LLM judge
+for safety (Claude Haiku let 8/240 unsafe
+actions pass). However, its server-enforced
+policy, untrusted data tagging (0/216
+WhisperBench injections), and user-only
+memory provenance are top-tier.
+BORROW
+SECURITY RULES
+/ REJECT
+RUNTIME
+2
+DfXjg59jeSf
+@gittrend.io
+Beamer
+kalkman-code/beamer
+Claim: One mouse/keyboard across Mac,
+Windows, Linux.
+Reality: GPL-3.0 Python/Qt software KVM.
+Documents critical Windows 11 OS input
+boundaries: normal-privilege SendInput
+cannot drive elevated/UAC windows or
+Winlogon Secure Desktop.
+BORROW
+WINDOWS UAC
+DETECTION /
+REJECT TOOL
+
+=== PAGE 4 ===
+A.U.R.A. Week 8 Master Research Report | Page 4
+# & Creator Featured Tool / Repo &
+Primary Link
+Claim in Reel vs. Verified Technical Reality A.U.R.A. /
+Antigravity
+Verdict
+3
+DfoioTRhRTr
+@githubprojects
+Claude-BugHunter
+elementalsouls/Claude-
+BugHunter
+Claim: 82 bug-hunting and red-team skills
+across 5 harnesses including AntiGravity.
+Reality: Native --antigravity PowerShell
+installer (`~/.gemini/config/skills/`). Loading all
+83 offensive recon skills bloats coding context,
+but its 7-Question Triage Validation Gate and
+OWASP pattern catalog are great for defensive
+code audits.
+ADOPT 7-
+QUESTION GATE
+IN ANTIGRAVITY
+4
+DfmpqOQDDwp
+@amd_vietnam
+AMD Ryzen AI Max+
+Hybrid Stack
+SUPERFAST Repo ·
+Video
+Claim: Hybrid agent stack cutting cloud API
+costs with Qwen 3.8 27B + Ornith 35B.
+Reality: Hardware is a 128 GB unified RAM Strix
+Halo APU (models won't fit 6 GB VRAM).
+However, the repo proves 3 key rules: (1)
+keyword table + 229 MB LFM2.5-350M router
+first, (2) pin --parallel 1 in llama.cpp to
+preserve KV prefix cache (20x faster), and (3)
+add a local PEG parser retry wrapper.
+ADOPT --
+parallel 1 &
+TINY ROUTER
+5
+Dfo5nRzS-nk
+@v.i.s.h.ai
+Google Elephant-
+Goldfish Model (EGM)
+google/elephant-
+goldfish-model
+Claim: Google open-sourced a tool to cut AI
+code errors.
+Reality: Official Google Spec-Driven
+Development plugin for Antigravity (agy
+plugin install
+https://github.com/google/elephant-
+goldfish-model). Uses deep-context
+"Elephant" (/egm-draft) to write specs in
+docs/designs/, then spawns a zero-context
+"Goldfish" subagent swarm (/egm-review) to
+catch architectural blind spots, plus /egm-
+drift-report.
+ADOPT
+IMMEDIATELY IN
+ANTIGRAVITY IDE
+6
+DfoU9n2Bx0e
+@asharasjad
+Qwen3.5-4B-3D-
+Coder
+ccore/Qwen3.5-4B-
+3D-Coder
+Claim: Type a sentence, get a 3D world locally.
+Reality: Apache-2.0 fine-tune of Qwen3.5-4B
+on 4,146 Three.js r160 scenes (Ollama GGUF).
+Fits 6 GB VRAM easily, but specialized for
+Three.js visualization rather than voice/tool
+orchestration.
+OPTIONAL FOR
+3D ORB UI
+PROTOTYPING
+7
+DfmN9VOBeXm
+@asharasjad
+ARLoop-1.2B
+OSU-NLP-
+Group/ARLoop ·
+arXiv:2611.05234
+Claim: AI gets smarter by reusing its own
+layers.
+Reality: 1.2B looped transformer with sliding-
+window depth attention residuals matching
+Qwen3.5-2B Base. However, osunlp/ARLoop-
+1.2B is an unaligned base model requiring
+custom Triton Flash-Linear-Attention kernels
+(no GGUF/tool-calling support).
+MONITOR
+RESEARCH /
+REJECT BASE
+WEIGHTS
+8
+DfnKmAPIoAW
+@louis_rlee
+Rune UI Framework
+anomalyco/rune
+(PLAN.md)
+Claim: OpenCode's Rust GPU UI framework
+your AI agent can see and test headlessly.
+Reality: Pre-release Rust 1.99.1 framework (do
+not rewrite React aura-desktop). However, its
+headless PNG render + semantic element tree
+dump + scripted click loop is easily replicated
+in Playwright for Antigravity UI debugging!
+BORROW
+HEADLESS
+PNG+TREE QA
+LOOP
+
+=== PAGE 5 ===
+A.U.R.A. Week 8 Master Research Report | Page 5
+# & Creator Featured Tool / Repo &
+Primary Link
+Claim in Reel vs. Verified Technical Reality A.U.R.A. /
+Antigravity
+Verdict
+9
+Dfa9b-asDPI
+@asharasjad
+webAI TwIL-8B
+webAI-Official/TwIL-8B
+(GGUF)
+Claim: 8.8B model claims 93% of frontier
+coding performance.
+Reality: Scores 81.6 on LiveCodeBench and
+74.4 on IFBench in 4.98 GiB (Q4_K_M), beating
+Qwen3.5-9B on code/IFEval. However, it emits
+19.5k–32.9k <think> tokens per problem (6–9
+min TTFT on laptop GPU!), is English-only,
+lacks tool-use training, and uses a non-
+commercial license.
+BENCHMARK
+OFFLINE CODE /
+REJECT VOICE
+10
+Dfm-uSbODMo
+@zerosaas_tech
+Microsoft BitNet
+(bitnet.cpp)
+microsoft/BitNet
+Claim: 1.58-bit ternary weights ({-1, 0, +1})
+eliminate matrix multiply and hit 45+ tok/s on
+CPU.
+Reality: Verified MIT repo. Its July 2026 release
+added AVX2 CPU-native BitNet-embedding-
+270M/0.6B, VibeASR.cpp (multilingual CPU
+STT with RTF < 1), and BitNet-b1.58-2B-4T
+(~480 MB RAM, 0 MB GPU VRAM).
+BENCHMARK FOR
+ZERO-VRAM CPU
+EMBED/ASR
+11
+Dfm99D3ulqZ
+@asharasjad
+Kinetic Inference
+Engine
+Veloresearch/kinetic ·
+r/LocalLLM Audit
+Claim: Rust GGUF engine hits 1,033 tok/s on
+RTX 4060 Laptop.
+Reality: Independent audit in r/LocalLLM
+proved: (1) 1,033 tok/s was session replay on
+repeated prompts (cold first-run speedup is
+1.06x–1.38x), and (2) Qwen3.5-4B Q4_K_M
+failed greedy determinism (3 identical temp
+0, top_k 1 requests returned 3 different
+answers!).
+REJECT UNTIL
+DETERMINISM
+BUG IS FIXED
+12
+DfsAEdXh0ig
+@euro_maxxing
+Ultramarine 1 Flash
+Paper Instruments Blog
+Claim: New open-source frontier model from
+America.
+Reality: Proprietary cloud API (not open
+weights), and its non-verifiable RL post-
+training actually regressed coding scores on
+Terminal-Bench 2.1 (84.3% → 83.2%) and
+DeepSWE 1.1 (63.4% → 61.5%).
+REJECT (Cloud
+API + Coding
+Regression)
+13
+DfmnvwdvK6b
+@ashenonebot
+Oh-My-Pi (omp) +
+TensorFold
+can1357/oh-my-pi ·
+Qwen3.8-27B
+Claim: 700 tok/s running Qwen3.8-27B NVFP4
+on one RTX 5090 inside omp.
+Reality: Qwen3.8-27B NVFP4 requires a 32 GB
+RTX 5090 Blackwell GPU (~14 GB weights).
+However, the terminal harness can1357/oh-my-
+pi (MIT, Windows/Linux/Mac) features built-in
+LSP verification, debugger wiring, and context
+notes.
+BORROW omp
+LSP/DEBUGGER
+HARNESS
+14
+DfnxHilMCwP
+@asharasjad
+Qwen4-Max-Preview
+Alibaba Cloud Docs
+Claim: Qwen4-Max is live at 80–88% off.
+Reality: Closed-weight cloud API preview
+retiring on November 25, 2026 (YottaLabs).
+Cannot run in air-gapped A.U.R.A.
+REJECT FOR AIR-
+GAPPED A.U.R.A.
+
+=== PAGE 6 ===
+A.U.R.A. Week 8 Master Research Report | Page 6
+# & Creator Featured Tool / Repo &
+Primary Link
+Claim in Reel vs. Verified Technical Reality A.U.R.A. /
+Antigravity
+Verdict
+15
+DfnRRcyy63m
+@ninzaverse
+Memorilla (MIT &
+Stanford)
+arXiv:2610.21375
+Claim: Compresses memory into 16 soft tokens
+(4,000x fewer tokens, 27x faster), beating RAG
+on 20/21 metrics.
+Reality: Requires custom continuous
+embedding projection adapters per model
+backbone (not supported in standard GGUF
+APIs) and loses exact entity/quote recall.
+BORROW HYBRID
+SUMMARY +
+EXACT RAG
+Table 1B: Week 8 Forensic Audit — Items 16 to 30
+# & Creator Featured Tool / Repo &
+Primary Link
+Claim in Reel vs. Verified Technical
+Reality
+A.U.R.A. /
+Antigravity Verdict
+16
+DfnRuZfAHXg
+@gittrend.io
+Stanford OpenJarvis
+open-jarvis/OpenJarvis
+· arXiv:2605.17172
+Claim: Stanford's local-first personal
+AI assistant on your laptop.
+Reality: Clean 5-primitive typed
+architecture + Rust extension
+(openjarvis-python). Critical
+Security Finding (arXiv:2610.18684):
+OpenJarvis and Hermes falsely store
+86–100% of unacknowledged assistant
+proposals as "confirmed user facts."
+ADOPT 5-PRIMITIVE
+SPEC +
+confirmed_by_user
+GATE
+17
+DfKquhHHK3B
+@chase.h.ai
+Claude Agentic OS
+(TypeSafe Jev Router)
+TypeSafeAI/typesafe-
+router
+Claim: 5-layer Agentic OS with Jev
+router + Whisper + Kokoro-82M +
+Obsidian.
+Reality: Validates A.U.R.A.'s exact
+Whisper + Kokoro-82M + local vault
+stack! Borrow Jev's (WSO2 Policy)
+calibrated intent-probability routing
+with deterministic confidence
+thresholds.
+BORROW TYPED
+PROBABILITY
+ROUTING
+18
+DflW-4-uxrk
+@asharasjad
+Zyphra ZONOS3-Mini
+Zyphra/ZONOS3-Mini ·
+GGUF
+Claim: Tiny open voice-cloning model
+(800M total, 100M active, Apache 2.0).
+Reality: Verified! Uses an 11-layer MoE
+backbone (64 experts, top-2) with
+only ~100M active parameters per
+frame and 44.1 kHz ZAC audio codec,
+plus ready-to-run llama.cpp GGUF
+weights (<800 MB).
+BENCHMARK IN
+A.U.R.A. VOICE
+PIPELINE
+19
+Dfe6_y4uwaV
+@asharasjad
+Qwen3.8-35B-A3B on
+12GB RTX 3060
+Qwen3.8-35B-A3B-
+GGUF
+Claim: 12 GB RTX 3060 + 16 GB RAM
+runs 35B-A3B at 50 tok/s.
+Reality: That desktop has 28 GB
+combined memory (12 GB VRAM + 16
+GB RAM) to hold a 20 GB Q4_K_M file.
+On your 6 GB VRAM + 16 GB RAM
+laptop (22 GB total minus ~5 GB
+Windows/UI), a 20 GB mmap file
+triggers severe Windows pagefile
+swap thrashing (<3 tok/s).
+REJECT RAM-
+RESIDENT 35B (Use
+Edge0 SSD Stream
+Instead)
+
+=== PAGE 7 ===
+A.U.R.A. Week 8 Master Research Report | Page 7
+# & Creator Featured Tool / Repo &
+Primary Link
+Claim in Reel vs. Verified Technical
+Reality
+A.U.R.A. /
+Antigravity Verdict
+20
+DfkkIAZjJC0
+@thebitstoday
+qwen-warp + DFlash2
+tuan3w/qwen-warp · z-
+lab/dflash
+Claim: DFlash2 boosts Qwen3.8-27B
+from 201 to 296 tok/s on RTX 3090.
+Reality: qwen-warp is Linux-only for
+24 GB RTX 3090 and breaks
+structured JSON outputs (returns
+HTTP 400). However, the underlying
+z-lab/dflash block-diffusion drafter is
+supported natively in llama.cpp for
+4B models!
+REJECT qwen-warp
+/ ADOPT dflash IN
+LLAMA.CPP
+21
+DfQ8DO7RWeH
+@ravate_official_
+Apple "The Illusion of
+Thinking"
+arXiv:2506.06941 ·
+Rebuttal
+Claim: Reasoning models collapse on
+hard puzzles and overthink simple
+ones.
+Reality: Both Apple's paper and the
+peer rebuttal (arXiv:2506.09250)
+prove two rules for A.U.R.A.: (1) disable
+<think> on low-complexity voice
+commands (faster & more accurate),
+and (2) delegate state tracking/math
+to deterministic Python tools.
+VALIDATES A.U.R.A.
+think=False +
+CODE GATES
+22
+DfmvHjGEYHa
+@skilltreeos
+SkillTree OS (137
+Agents Map)
+skilltreeos.ai · Docs
+Claim: 137 single-job AI agents across
+7 departments reading one SOP
+knowledge base with phone approval.
+Reality: Cloud SaaS, but its 4
+architectural rules (1 job per skill, 1
+read-only SOP base, walled-off app
+sandboxes, mandatory human
+approval before external actions)
+match A.U.R.A. and Antigravity.
+BORROW SINGLE-
+JOB SKILL
+ISOLATION
+23
+Dfh4i8gDjVw
+@thebitstoday
+syv-ai/qwen38-27b-
+rtx3090 & llama.cpp
+Speculative
+llama.cpp
+speculative.md
+Claim: Qwen3.8-27B hits 381 tok/s on
+RTX 3090 via MTP, DFlash2, and
+context lookup.
+Reality: The 27B stack (W4A16) uses
+21.9 GiB VRAM on vLLM. For 6 GB
+VRAM, use upstream llama.cpp's --
+spec-type draft-dflash (z-
+lab/Qwen3-4B-DFlash) and 16 MB --
+spec-type ngram-mod!
+ADOPT draft-
+dflash & ngram-mod
+FOR 4B
+24
+DfhVf5Mhe_R
+@aiguruji97
+Spark-X2.6-1.7B & 4B
+XHToken/Spark-X2.6 ·
+GGUF
+Claim: 1.7B on-device model (3.4 GB
+BF16) running on any computer.
+Reality: Apache-2.0 model (~1.1 GB in
+Q4_K_M GGUF) supported in
+llama.cpp (b10828+) with
+controllable per-request thinking
+budgets (none, low, high).
+BENCHMARK AS
+FAST INTENT
+ROUTER
+
+=== PAGE 8 ===
+A.U.R.A. Week 8 Master Research Report | Page 8
+# & Creator Featured Tool / Repo &
+Primary Link
+Claim in Reel vs. Verified Technical
+Reality
+A.U.R.A. /
+Antigravity Verdict
+25
+DfkUISAMnPb
+@bobbby.rn
+Andrew Ng's
+OpenWorker
+andrewyng/openworker
+· SECURITY.md
+Claim: Andrew Ng open-sourced an AI
+coworker.
+Reality: MIT-licensed Tauri 2 + React +
+Python + Rust STT desktop app. Its 4-
+Tier "Governed by Design" framework
+(hard human-only floors, earned-
+autonomy circuit breaker, ephemeral
+sidecar token, and Windows hidden
+local account sandbox) is gold for
+A.U.R.A.
+ADOPT 4-TIER
+GOVERNANCE &
+SIDECAR TOKEN
+26
+DfiCc9ojLAR
+@gittrend.io
+BrowserKitten
+(PawWork)
+Player-
+YN/BrowserKitten
+Claim: Chrome side-panel agent
+working on signed-in pages.
+Reality: Unpacked MV3 extension
+using sys.eval and sys.cdp on
+authenticated tabs (high indirect
+prompt-injection risk). Borrow only its
+tab-lease binding and user-selection
+DOM scoping.
+BORROW TAB
+LEASES / REJECT
+sys.eval
+27
+DfmANbxB5iC
+@asharasjad
+LiquidAI LFM3-1.7B
+LiquidAI/LFM3-1.7B ·
+GGUF
+Claim: 1.7B AI agent with 256K context
+that fits in your phone.
+Reality: Tri-hybrid architecture (~1 GB
+at Q4_0) that prefills 2.5x faster and
+decodes 1.8x faster than Qwen3.5-4B
+at 32K ctx while beating it on BFCL V4
+(71.39 vs 55.12) and IFEval (96.66),
+with native <tool_reference>
+deferred tool loading.
+BENCHMARK FOR
+TOOL ROUTING &
+DEFERRED TOOLS
+28
+Dfhmo5eBFFX
+@theaiskool
+Caldo /untangle-
+codebase
+caldoai/skills SKILL.md
+Claim: Open-source skill that
+untangles messy codebases and
+removes duplicate logic.
+Reality: 142-line SKILL.md that
+skeletonizes modules, checks git co-
+change history, classifies coupling into
+Hidden links, Needless links, and
+Surplus, and prunes tautological tests.
+ADOPT IN
+ANTIGRAVITY IDE
+29
+DflHQPhDLmp
+@gittrend.io
+Cactus Compute
+(Needle 3, Whistle,
+Mirage)
+cactus-
+compute/cactus
+Claim: Text, speech, and vision
+models locally in under 50 MB.
+Reality: Apache-2.0 package
+(`CACTUS_TELEMETRY=0`) bundling
+22 MB Mirage VLM, Whistle STT,
+and Needle 3 with
+agent.complete() pre-execution tool
+inspection.
+ADOPT FOR ZERO-
+VRAM VISION &
+PRE-GATE
+30
+DfAIfLiNq45
+@realrobertgutierrez
+Block's Dessa Speech
+Model
+block.xyz/dessa
+Claim: Jack Dorsey's company trained
+an AI on human speech alone.
+Reality: Waitlist-only, requires
+MacBook Pro M4 Max+, and operates
+audio-to-audio without intermediate
+text transcripts (bypassing A.U.R.A.'s
+deterministic text security gate).
+REJECT (Closed +
+No Text Gate)
+
+=== PAGE 9 ===
+A.U.R.A. Week 8 Master Research Report | Page 9
+Table 1C: Week 8 Forensic Audit — Items 31 to 44
+# & Creator Featured Tool / Repo &
+Primary Link
+Claim in Reel vs. Verified Technical Reality A.U.R.A. /
+Antigravity
+Verdict
+31
+DfkolMFx_xr
+@proj.ectjarvis
+"@proj.ectjarvis" Reel
+(vs. pronzzz/jarvis-v)
+Claim: "How to Automaxx — Comment Jarvis
+to get the link."
+Reality: Generic ManyChat engagement-bait
+clip with no public repo (unlike pronzzz/jarvis-
+v audited in Week 6).
+REJECT BAIT
+REEL
+32
+DfjLL97zUK6
+@the_aipill
+DeepSeek GRPO
+arXiv:2402.03300 ·
+arXiv:2501.12948
+Claim: GRPO deletes the critic model, cutting
+RL memory in half.
+Reality: Verified paper breakdown. Eliminating
+the value network allows single-GPU GRPO
+fine-tuning (after teacher SFT distillation) for
+1.7B–4B Roman Urdu tool-calling models.
+BORROW FOR
+CUSTOM 1.7B–
+4B FINE-TUNING
+33
+DfjwDgCPhsZ
+@mind.yourai
+Archify v3.2.0
+tt-a1i/archify
+(README_EN)
+Claim: Turns your codebase into an interactive
+runtime architecture & tool-calling flow
+diagram.
+Reality: Apache-2.0 zero-dependency Node
+CLI
+(`ARCHIFY_UPDATE_CHECK_DISABLED=1`)
+with Git-pinned source citations (`SRC n`),
+atomic JSON IR validation, and `compare
+architecture` PR delta receipts.
+ADOPT IN
+ANTIGRAVITY
+IDE
+34
+DfivXS1hpEr
+@dank.ai.papers
+Tsinghua Coca-Cola
+arXiv:2611.06500 · THU-
+Agent/Coca-cola
+Claim: Latent context compression for agents
+cuts tokens by 70–89%.
+Reality: Injects continuous latent vectors from
+a secondary encoder into a frozen LLM's
+embedding layer (incompatible with standard
+GGUF APIs and hides human-auditable tool
+text). Borrow its Action-Preserving Pruning
+concept via deterministic JSON field stripping.
+BORROW JSON
+PRUNING /
+REJECT LATENT
+ADAPTER
+35
+Dfj9syGxuI5
+@artyomita
+NousResearch Arete-
+27B
+NousResearch/Arete-
+27B
+Claim: SFT of Qwen3.8-27B on 20k prompts
+cuts framing bias from 22% to 0.9%.
+Reality: Q4_K_M weighs 17.2 GB
+(r/LocalLLaMA), exceeding 6 GB VRAM and 16
+GB RAM. Borrow the 20k-prompt teacher-SFT
+recipe for smaller 4B models.
+REJECT 27B
+WEIGHTS /
+BORROW SFT
+RECIPE
+36
+Dfj-JqdNXD2
+@nine.agents
+webAI TwIL-8B
+webAI-Official/TwIL-8B
+Claim: 8.8B model delivers 93% of frontier
+coding in ~5 GB.
+Reality: Duplicate of Reel #9 (and #49/#55).
+Strong offline coding helper (4.98 GiB
+Q4_K_M), but 19.5k-token <think> chains
+break live voice TTFT.
+BENCHMARK
+OFFLINE CODE /
+REJECT VOICE
+37
+DffywFtu1WW
+@asharasjad
+Tencent DSpine (b16)
+tencent/dspine · Qwen3-
+8B-DSpine-b16
+Claim: Parallel 16-token drafter makes Qwen
+3x–4x faster than baseline and beats DFlash2.
+Reality: Verified (MindStudio Benchmark):
+accepts 7.3–7.6 tokens/step on code & math.
+Reject the 27B target model, but benchmark
+DSpine on 4B/8B Qwen GGUFs in llama.cpp.
+BENCHMARK
+4B/8B DSPINE IN
+LLAMA.CPP
+
+=== PAGE 10 ===
+A.U.R.A. Week 8 Master Research Report | Page 10
+# & Creator Featured Tool / Repo &
+Primary Link
+Claim in Reel vs. Verified Technical Reality A.U.R.A. /
+Antigravity
+Verdict
+38
+DeZavC3DVD2
+@valohai
+4 Small Specialist
+Models
+Shieldstral 1.0 (3B) ·
+VibeVoice · HunyuanOCR
+Claim: 4 small models for jobs an LLM is too
+expensive for.
+Reality: Shieldstral-1.0-3B-GGUF (Apache-
+2.0) is a fast single-token (yes/no logprob)
+policy-moderation classifier;
+microsoft/VibeVoice is worth testing for
+speech; skip YOLO26-Depth.
+BENCHMARK
+SHIELDSTRAL-
+3B & VIBEVOICE
+39
+DffoeX6uqd7
+@zerosaas_tech
+Pydantic Monty
+pydantic/monty ·
+Pydantic Blog
+Claim: Microsecond Python bytecode engine
+in Rust replacing 400 ms / 512 MB Docker
+sandboxes.
+Reality: Verified first-party Pydantic project.
+Zero ambient access (filesystem/network/env
+blocked unless explicitly yielded to host
+functions).
+ADOPT IN
+A.U.R.A.
+SECURITY GATE
+40
+DfhjNV9BYJz
+@aiguruji97
+SenseNova-Loop-9B-
+Preview
+SenseNova-Loop-9B-
+Preview
+Claim: 9B model loops layers to compute like a
+14.6B model (56 layer executions).
+Reality: Apache-2.0 looped multimodal model,
+but executing 56 layers/token increases
+latency by ~1.6x and current GGUFs
+(notfakerv) are unofficial text-only ports.
+MONITOR /
+REJECT FOR
+LOW-LATENCY
+VOICE
+41
+Dfhz_XcANBu
+@superskillstv
+NVIDIA gpu-unlock
+Zagitta/gpu-unlock ·
+Tom's Hardware
+Claim: Removes NVIDIA's 50% Tensor Core
+cap for 2x faster AI.
+Reality: Requires Linux kernel patching or a
+risky Windows UEFI boot patch (Windows-
+GPU-UNLOCK) that breaks Secure Boot, and
+batch_size=1 GGUF decoding is memory-
+bandwidth bound (not FP32-accumulate
+GEMM bound).
+STRICT REJECT
+(Breaks Secure
+Boot, 0 Gain at
+BS=1)
+42
+DfgHvFdSBxu
+@builtbynus
+Nūs Desktop
+potlakai/nus-desktop
+Claim: Speed-testing JARVIS desktop
+assistant.
+Reality: Electron + SQLite + local
+whisper.cpp, but routes LLM/vision to cloud
+Claude/Gemini. Borrow its 3 UX gems: (1)
+floating Esc to stop HUD pill, (2) pre-send
+confirmation modal, and (3) transparent click-
+through pointer arrow.
+BORROW 3
+DESKTOP UX
+PATTERNS
+43
+DfR2RE8ALIA
+@gittrend.io
+Floorplan
+haydenschmitty/floorplan
+Claim: Draws an interactive plain-English map
+of your codebase and highlights post-change
+diffs.
+Reality: MIT-licensed coding-agent plugin with
+built-in codebase Health Check and visual diff
+auditing of AI-modified components.
+ADOPT IN
+ANTIGRAVITY
+IDE
+44
+DfgXsPOBXih
+@aiguruji97
+Liquid AI LFM3 Family
+(LFM3-Omni-2B)
+Liquid AI Blog · LFM3-
+Omni-2B
+Claim: Every Modality for Specialized
+Intelligence (text, vision, audio, omni).
+Reality: Trained on 22T tokens; LFM3-Omni-2B
+(~1.45 GB quantized) processes text, image,
+and audio in one model well inside 6 GB
+VRAM.
+BENCHMARK
+LFM3-Omni-2B
+ON LAPTOP
+
+=== PAGE 11 ===
+A.U.R.A. Week 8 Master Research Report | Page 11
+Table 1D: Week 8 Forensic Audit — Items 45 to 58
+# & Creator Featured Tool / Repo &
+Primary Link
+Claim in Reel vs. Verified Technical
+Reality
+A.U.R.A. /
+Antigravity
+Verdict
+45
+DfWoVUrpEua
+@worldof.aix
+Insomnia
+krishhgg/Insomnia
+Claim: Open-source Mac tool keeps AI
+coding sessions running 24/7 with lid
+closed.
+Reality: macOS 26+ Apple Silicon only
+(audited in Week 7). Borrow its disk-
+backed crash-recovery journal and
+Windows SetThreadExecutionState
+awake lock.
+BORROW CRASH
+JOURNAL +
+WIN32 AWAKE
+LOCK
+46
+DfCRr86jGEK
+@blumbuilds
+Orbit / Orbitagents
+Peerlist · TrustMRR
+Claim: "Obsidian is trash compared to
+this."
+Reality: Paid cloud Go-To-Market
+outreach SaaS (audited in Week 7), not
+a local note/memory vault.
+REJECT (Cloud
+Marketing SaaS)
+47
+DffJDq9hen-
+@drcintas
+6-in-1 Weekly AI Roundup
+Unslop · Craft Anything ·
+Kimi K3.1 Pro
+Claim: OpenMontage, Unslop, 49-Agent
+Game Studio, OpenMausBot, Kimi K3.1
+Pro, Craft Anything.
+Reality: Adopt Unslop and borrow
+Craft Anything's 3-viewport SSIM
+check loop; reject 2.8T-param Kimi
+K3.1 Pro (>1.4 TB RAM) on 6 GB
+VRAM.
+ADOPT unslop &
+SSIM CHECK
+LOOP
+48
+DfdJ7fPs6RE
+@samdev_official1
+Agent-Reach v1.6.1
+Panniantong/agent-reach
+Claim: Free MIT tool (111k+ stars) lets
+your CLI agent search web, YouTube,
+Reddit, GitHub read-only.
+Reality: Clones Chrome login cookies
+into ~/.agent-reach/ (unsafe for air-
+gapped A.U.R.A.), but its Ordered Tool
+Fallback Chain and strict read-only
+wrapper are useful patterns for
+Antigravity research.
+BORROW READ-
+ONLY FALLBACK
+CHAIN
+49 & 55
+DfevuYyvCTB
+@aiadventureryt
+webAI TwIL-8B
+webAI-Official/TwIL-8B
+(MarkTechPost)
+Claim: 8B model gets within a few
+points of GPT-5.5/Claude Opus at
+coding in 5.35 GB.
+Reality: Duplicate URL across #49 and
+#55 (and matches #9 & #36). High
+coding/IFEval scores, but 19.5k+
+thinking tokens and non-commercial
+license block real-time voice use.
+BENCHMARK
+OFFLINE CODE /
+REJECT VOICE
+50
+Dfd90o3RX32
+@gauravmotionn
+Local LLM RAM Sizing Tier
+List
+Qwen3-4B to Kimi-K3
+Claim: 8 GB → Qwen 4B (2.5 GB); 16 GB
+→ 8B–20B; 32 GB → 32B; 64 GB → 70B;
+Kimi K3 → 600 GB+.
+Reality: Confirms that on a discrete 6
+GB VRAM laptop GPU, 4B–8B Q4/Q8
+models stay 100% GPU-resident without
+PCIe DDR5 spillover.
+CONFIRMS 6 GB
+VRAM
+RESIDENCY RULE
+
+=== PAGE 12 ===
+A.U.R.A. Week 8 Master Research Report | Page 12
+# & Creator Featured Tool / Repo &
+Primary Link
+Claim in Reel vs. Verified Technical
+Reality
+A.U.R.A. /
+Antigravity
+Verdict
+51
+DfchkCOMAEF
+@repo_xray
+Edge0 (Edge0-AI/edge0)
+Edge0-AI/edge0 · Edge0-
+35B-A3B
+Claim: Runs a 35B MoE model in ~2.5
+GB RAM by streaming weights from SSD
+using a trained lookahead router.
+Reality: Verified Apache-2.0 C++/GGML
+engine (arXiv:2609.18063) supporting
+Windows CPU/Vulkan for Edge0-35B-
+A3B-preview (~2.9 GB RAM). (Reject its
+120B/145B tiers which need 16 GB
+VRAM + 20 GB RAM).
+BENCHMARK
+edge0-35b ON
+WINDOWS NVMe
+52
+DfcrET_uc6i
+@asharasjad
+Underdog Woof (31.7 MB
+TTS)
+ConwayResearch/Underdog-
+Woof
+Claim: 31.7 MB local English TTS
+running offline.
+Reality: Audited in Week 6: 30.7M-
+param numpy-only CPU TTS running at
+18x real-time (2.06% WER, ArtRealmAI).
+KEEP AS ULTRA-
+LIGHT ENGLISH
+FALLBACK
+53
+Dfc6u7ZDvsz
+@motionreel.dev
+Understand Anything
+Egonex-AI/Understand-
+Anything (Site)
+Claim: Free plugin (92.5k stars) reads
+every file and untangles your codebase
+into an interactive impact map.
+Reality: First-class Windows PowerShell
+(`install.ps1`) support for Antigravity +
+MCP server (`understand-anything-
+mcp.mjs`). Combines Tree-sitter AST
+with /understand-diff blast-radius
+checks.
+ADOPT IN
+ANTIGRAVITY
+IDE
+54
+DfdOfxrT29X
+@gogreen_ai
+Obsidian CEO's 7 GitHub
+Repos
+obsidianmd/jsoncanvas
+Claim: Steph Ango's (@kepano) 7 open-
+source Obsidian repositories.
+Reality: Audited in Week 6:
+obsidianmd/jsoncanvas (MIT) is the
+open `.canvas` spatial graph format
+adopted for A.U.R.A.
+ALREADY
+ADOPTED
+(jsoncanvas
+Export)
+56
+DffO10avOdF
+@krisd.ai
+Chroma Vector/Hybrid DB
+chroma-core/chroma ·
+chroma-mcp
+Claim: Open-source RAG data
+infrastructure (`chroma-core/chroma`).
+Reality: Apache-2.0 Rust-core
+embedded vector + BM25 hybrid DB
+with telemetry no-op'd by default and
+trust_remote_code blocked. Pairs
+cleanly with CPU-only BitNet-
+embedding-270M.
+ADOPT FOR
+ZERO-VRAM
+HYBRID RAG
+57
+Dfg2jIUhqSl
+@aiguruji97
+Groot System-Two Family
+Groot-65B-A6B · Groot-19B-
+A3B
+Claim: 4 reasoning checkpoints (reel
+graphic misprints decimal points as
+1.5B · 6.7B · 23.8B · 28.9B).
+Reality: Actual checkpoints are 19B-A3B
+(needs 16 GB VRAM), 65B-A6B (78.8 GB
+GGUF), 238B-A18B, and 280B-A16B.
+Borrow its preserve_thinking=True
+multi-turn KV-cache pattern.
+REJECT
+WEIGHTS
+(>16GB VRAM) /
+BORROW KV
+PATTERN
+
+=== PAGE 13 ===
+A.U.R.A. Week 8 Master Research Report | Page 13
+# & Creator Featured Tool / Repo &
+Primary Link
+Claim in Reel vs. Verified Technical
+Reality
+A.U.R.A. /
+Antigravity
+Verdict
+58
+DfpZk1xl3op
+@asharasjad
+Cactus Compute Mirage
+(22 MB VLM)
+Cactus-Compute/mirage
+Claim: 22 MB visual-language model
+running OCR, detection, segmentation,
+and decisions in 107 ms on CPU.
+Reality: Verified Apache-2.0 model
+(cactus-compute/cactus). Runs in ~100
+ms on Intel Core i7 CPU with 0 MB GPU
+VRAM.
+ADOPT AS
+A.U.R.A. CPU
+VISION SENSOR
+Figure 2: Left — Verified speculative decoding throughput gains from DFlash2 and Tencent DSpine (b16) (Reels #20, #23, #37).
+Right — Cold-start latency comparison (log scale) between a 440 ms Docker container sandbox and Pydantic Monty's 25-
+microsecond Rust bytecode VM (Reel #39) alongside Cactus Mirage's 107 ms CPU vision pass (Reel #58).
+Part II: Deep-Dive Architectural Blueprints on the Top Week 8 Upgrades for
+A.U.R.A.
+1. Replacing Heavy Sandboxes with Pydantic Monty (Reel #39) + OpenWorker / OpenJarvis Security
+Gates (Reels #1, #16, #25)
+Zero-Ambient-Authority Bytecode Execution (pydantic/monty): Whenever A.U.R.A. executes dynamic
+data transformations, math, or multi-step tool pipelines, spinning up a Docker container on Windows 11
+adds ~440 ms latency and 512 MB+ RAM overhead. Embedding Pydantic Monty runs Python 3.14
+bytecode inside a Rust VM in ~25 microseconds with zero access to os, subprocess, sockets, or filesystem
+unless explicitly yielded to A.U.R.A.'s deterministic host policy gate.
+Memory Grounding Status Gate (arXiv:2610.18684 on OpenJarvis & n8n-io/nod): To prevent two lethal
+personal-agent vulnerabilities—(a) storing unconfirmed assistant suggestions as confirmed user facts
+(which occurs in 86–100% of unguarded OpenJarvis/Hermes turns per arXiv:2610.18684) and (b) indirect
+prompt injection from scraped web pages—enforce two schema columns on A.U.R.A.'s SQLite/Chroma
+memory table:
+ provenance_source: Only turns where provenance_source == "authenticated_user_input" may write
+to persistent user preferences or standing rules (borrowed from n8n-io/nod).
+ grounding_status: Assistant-proposed plans start as "proposed_by_assistant" and can only transition
+to "confirmed_by_user" after an explicit user confirmation turn or SHA-256 Action Digest approval.
+
+=== PAGE 14 ===
+A.U.R.A. Week 8 Master Research Report | Page 14
+2. Next-Gen 6 GB VRAM Runtime Stack: llama.cpp Speculative Decoding + LFM3-1.7B Deferred Tools
++ BitNet CPU Offload
+Immediate Speculative Decoding Speedup on Your Current Model (Reels #4, #20, #23, #37): Keep ggml-
+org/llama.cpp / Ollama (do not switch to Veloresearch/kinetic v0.1.0 until its Qwen3.5-4B greedy non-
+determinism bug is fixed). Pin --parallel 1 so prompt prefix KV caches are never evicted across turns,
+and enable llama.cpp's native speculative decoding using --spec-type ngram-mod (requires only 16 MB
+RAM and zero draft weights) or --spec-type draft-dflash with z-lab/Qwen3-4B-DFlash.
+Deferred Tool Schema Loading (LiquidAI/LFM3-1.7B, Reel #27): Instead of injecting 30+ full JSON tool
+schemas into every voice turn, adopt LFM3-1.7B's defer_loading=True pattern—list compact one-line
+<tool_reference> summaries in the base prompt and inject the full Pydantic JSON schema only for the 1–2
+tools matched for the current turn.
+Zero-VRAM CPU Subsystems (microsoft/BitNet + chroma-core/chroma + Cactus Mirage): Run BitNet-
+embedding-270M (AVX2 I2_S CPU), embedded Rust-core chromadb (Reel #56), and 22 MB Cactus Mirage UI
+vision (Reels #29 & #58) entirely on your Intel Core i7-12th Gen CPU so 100% of your 6 GB NVIDIA GPU
+VRAM remains dedicated to your LLM and ZONOS3-Mini-GGUF / Kokoro-82M voice pipeline.
+Part III: Wave 3 Antigravity IDE "Iron-Grip" Architecture, QA & Security
+Enforcement Pack
+To prevent Antigravity IDE from violating software architecture, skipping QA test cases, or ignoring security
+guidelines, combine the new Week 8 Antigravity plugins—google/elephant-goldfish-model (Reel #5),
+Egonex-AI/Understand-Anything (Reel #53), tt-a1i/archify (Reel #33), caldoai/skills /untangle-codebase
+(Reel #28), and haydenschmitty/floorplan (Reel #43)—with our Wave 3 Deterministic Enforcement Stack:
+Wave 3 Tool / EnforcerHow It Physically Prevents Architecture
+Drift, Skipped QA & Security Bugs
+Install / Activation Command
+1. Antigravity Native
+Stop Hook
+(.agents/hooks.json)
+Fires automatically whenever Antigravity
+tries to finish a coding turn. If lint-
+imports, ruff, bandit, or pytest fails, the
+hook returns {"decision": "continue",
+"reason": "..."}—physically blocking
+the agent from stopping until every test
+and architectural rule passes.
+Create .agents/hooks.json +
+scripts/aura_iron_gate.py (exact code
+below).
+2. google/elephant-
+goldfish-model (Reel
+#5)
+Official Google plugin that pairs deep-
+memory spec writing (/egm-draft) with a
+fresh, zero-context adversarial subagent
+review swarm (/egm-review) and weekly
+code-vs-spec drift audits (/egm-drift-
+report).
+agy plugin install
+https://github.com/google/elephant-
+goldfish-model
+3. Understand-
+Anything (Reel #53) +
+Archify (Reel #33)
+Builds a local Tree-sitter AST impact graph
+(.ua/knowledge-graph.json) for pre-edit
+blast-radius checks (/understand-diff)
+and generates Git-pinned (SRC n)
+Before/Delta/After architecture receipts
+(archify compare architecture).
+Run install.ps1 targeting antigravity
+(Understand-Anything) + npx skills add
+tt-a1i/archify
+
+=== PAGE 15 ===
+A.U.R.A. Week 8 Master Research Report | Page 15
+Wave 3 Tool / EnforcerHow It Physically Prevents Architecture
+Drift, Skipped QA & Security Bugs
+Install / Activation Command
+4. Fission-
+AI/OpenSpec (74.3k
+★)
+Generates machine-checked WHEN / THEN
+requirement scenarios in openspec/ before
+coding and audits every single scenario via
+/opsx:verify so edge cases are never
+skipped.
+npm install -g @fission-
+ai/openspec@latest && openspec init
+5. seddonym/import-
+linter (v2.16)
+Enforces hard mathematical layer
+boundaries in Python (ui → orchestrator
+→ core/skills → models) and forbids
+llm_engine from importing skills directly.
+pip install import-linter + create
+.importlinter in project root.
+6. Semgrep Guardian
+MCP + aurite-
+ai/agent-verifier
+Scans every AI edit for OWASP
+vulnerabilities, command injection,
+hallucinated tool names, missing
+MAX_ITERATIONS loop bounds, and
+hardcoded secrets.
+pip install semgrep + npx skills
+add aurite-ai/agent-verifier --all
+7.
+microsoft/playwright-
+mcp + /untangle-
+codebase (Reel #28)
+Connects Antigravity to live headless
+Playwright accessibility trees for real E2E QA
+verification while pruning
+tautological/mocked tests and hidden
+coupling.
+npx @playwright/mcp@latest + npx
+skills add caldoai/skills --skill
+untangle-codebase
+Copy-Paste Implementation: The Antigravity .agents/hooks.json Iron Gate
+Drop this .agents/hooks.json configuration and scripts/aura_iron_gate.py script into your A.U.R.A.
+repository root. Per Google Antigravity's official Hooks specification, returning "decision": "continue" on
+the Stop event prevents the agent from finishing its turn whenever any architectural, lint, security, or QA check
+fails:
+// File 1: .agents/hooks.json
+{
+  "aura-iron-architecture-qa-gate": {
+    "enabled": true,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python scripts/aura_iron_gate.py",
+        "timeout": 30
+      }
+    ]
+  }
+}
+# File 2: scripts/aura_iron_gate.py
+import json, subprocess, sys
+payload = json.loads(sys.stdin.read() or "{}")
+if payload.get("executionNum", 1) > 5:
+    print(json.dumps({"decision": "allow"}))
+    sys.exit(0)
+CHECKS = [
+    ("ARCHITECTURE LAYER CONTRACT (import-linter)", ["lint-imports"]),
+    ("STATIC BUG & IMPORT CHECK (ruff)", ["ruff", "check", "."]),
+    ("SECURITY SAST GATE (bandit)", ["bandit", "-r", ".", "-ll", "-q", "-x", 
+"./tests,./.venv,./venv"]),
+
+=== PAGE 16 ===
+A.U.R.A. Week 8 Master Research Report | Page 16
+    ("QA TEST SUITE GATE (pytest)", ["pytest", "-q", "--tb=short"]),
+]
+failures = []
+for name, cmd in CHECKS:
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+        if res.returncode != 0:
+            out = (res.stdout + "\n" + res.stderr).strip()[-1200:]
+            failures.append(f"[{name} FAILED]:\n{out}")
+    except FileNotFoundError:
+        pass
+if failures:
+    print(json.dumps({
+        "decision": "continue",
+        "reason": "IRON GATE BLOCKED COMPLETION — Fix all architecture, security, and QA failures 
+before stopping:\n\n" + "\n\n".join(failures)
+    }))
+else:
+    print(json.dumps({"decision": "allow"}))
+A.U.R.A. WEEK 8 MASTER VERDICT: ADOPT (pydantic/monty Rust bytecode sandbox, google/elephant-
+goldfish-model, Egonex-AI/Understand-Anything, tt-a1i/archify, caldoai/skills /untangle-codebase,
+haydenschmitty/floorplan, Cactus-Compute/mirage + cactus package, chroma-core/chroma, llama.cpp
+draft-dflash/ngram-mod, arXiv:2610.18684 memory grounding tags, and the .agents/hooks.json Stop Gate
++ import-linter + OpenSpec) / BENCHMARK (LiquidAI/LFM3-1.7B & LFM3-Omni-2B, XHToken/Spark-X2.6-
+1.7B, Zyphra/ZONOS3-Mini-GGUF, microsoft/BitNet CPU embeddings/ASR, Edge0-35B-A3B-preview SSD
+streaming, and mistralai/Shieldstral-1.0-3B) / REJECT (Veloresearch/kinetic v0.1.0 due to Qwen3.5-4B
+non-determinism, Zagitta/gpu-unlock, closed-source AppuBot/Dessa/Ultramarine, and 19B–280B dense/MoE
+weights that exceed 6 GB VRAM).
+

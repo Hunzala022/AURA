@@ -9,9 +9,8 @@ import hashlib
 import json
 import math
 import time
-import urllib.request
 
-OPERATIONS = ('open','show','inspect','find','read','size','draft','send','copy','move','delete','edit','organize','search','status','schedule')
+OPERATIONS = ('open','show','inspect','find','read','size','draft','send','copy','move','delete','edit','organize','search','research','status','schedule')
 ROLES = ('object','filename','source','destination','recipient','application','number','date','content','query','selection','excluded_object','excluded_recipient','excluded_number','excluded_date','excluded_destination')
 CONSTRAINTS = ('prohibit','read_only','only','exclude','before','after','confirm_before','confirm_after')
 
@@ -90,14 +89,13 @@ class LocalSemanticInterpreter:
 
     def propose(self,evidence,context):
         if not isinstance(evidence,ASREvidence):raise ValueError('ASR evidence required')
-        payload={'model':'aura-qwen:latest','stream':False,'think':False,'format':PROPOSAL_SCHEMA,'messages':[{'role':'system','content':PROMPT},{'role':'user','content':json.dumps({'primary':evidence.primary,'trusted_candidates':context.as_model_data()},ensure_ascii=False)}],'options':{'temperature':0,'seed':17,'num_ctx':4096,'num_predict':768},'keep_alive':'20m'}
-        request=urllib.request.Request('http://127.0.0.1:11434/api/chat',data=json.dumps(payload).encode(),headers={'Content-Type':'application/json'})
-        class NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self,*args,**kwargs):return None
+        from core import inference
         start=time.perf_counter()
-        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
-        with opener.open(request,timeout=self.timeout) as response:
-            body=response.read(131073)
-        if len(body)>131072:raise ValueError('Response too large')
-        proposal=validate_proposal(json.loads(json.loads(body)['message']['content']))
-        return proposal,{'interpretation_seconds':time.perf_counter()-start,'model':'aura-qwen:latest','schema_version':1,'evidence_digest':evidence.digest}
+        content,profile=inference.chat_json(
+            [{'role':'system','content':PROMPT},
+             {'role':'user','content':json.dumps({'primary':evidence.primary,'trusted_candidates':context.as_model_data()},ensure_ascii=False)}],
+            schema=PROPOSAL_SCHEMA,timeout=self.timeout,temperature=0,num_predict=768)
+        proposal=validate_proposal(json.loads(content))
+        return proposal,{'interpretation_seconds':round(time.perf_counter()-start,3),
+                         'model':inference.MODEL_NAME,'endpoint':inference.AURA_INFERENCE_URL,
+                         'schema_version':1,'evidence_digest':evidence.digest, **profile}

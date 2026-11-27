@@ -39,12 +39,24 @@ from agents.research_agent import (
 from contracts.interfaces import IResearchToolProvider
 
 
+CANONICAL_RESEARCH_TOOLS = {
+    "search_files_by_name",
+    "search_files_by_content",
+    "research_web",
+    "fetch_source",
+}
+
+
 def test_research_registry_strictly_canonical():
     """Verify tool registry contains exactly the registered canonical tools."""
     assert "search_files_by_name" in TOOL_REGISTRY
     assert "search_files_by_content" in TOOL_REGISTRY
+    assert "research_web" in TOOL_REGISTRY
+    assert "fetch_source" in TOOL_REGISTRY
     # Enforce NO unregistered tools in TOOL_REGISTRY
-    assert len(TOOL_REGISTRY) == 2, f"Expected 2 tools in TOOL_REGISTRY, found {len(TOOL_REGISTRY)}: {list(TOOL_REGISTRY.keys())}"
+    assert set(TOOL_REGISTRY) == CANONICAL_RESEARCH_TOOLS, (
+        f"Expected canonical research tools, found {list(TOOL_REGISTRY.keys())}"
+    )
 
 
 def test_research_protocol_conformance():

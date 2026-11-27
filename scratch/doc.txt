@@ -1,1 +1,169 @@
-alpha ready beta
+﻿. Brain (Planner)
+Local AI model running fully offline (no internet access — the reason for the "air-gapped" designation).
+
+
+Runs inside a sandbox.
+
+
+Sole responsibility: planning. Based on its internal knowledge, it decides:
+
+
+What task needs to be performed
+
+
+How it should be executed
+
+
+Which agent will execute it
+
+
+Which tool will be used
+
+
+What the expected result should look like
+
+
+2. Manager (Orchestrator)
+Performs multi-agent orchestration — manages and monitors all agents.
+
+
+Tracks which agent is doing what in real time.
+
+
+Has authority to assign tasks and halt tasks.
+
+
+Context distribution logic (critical):
+
+
+If a task requires 2–3 agents → gives them the shared task context.
+
+
+If a task belongs to a single agent → gives only that agent's relevant context. No cross-agent context leakage (prevents hallucination and task corruption).
+
+
+Agents (5)
+1. Browser Agent
+Handles all browser operations: tab switching, opening sites in Chrome, clicking, typing — full "hands and feet" control of the browser.
+
+
+Can operate any web app (WhatsApp Web, Facebook, or anything else) exactly like a human.
+
+
+Uses human-like curved mouse movement to evade bot detection.
+
+
+Must be driven by generalizable logic, not hardcoded per-site rules.
+
+
+2. Research Agent
+Dedicated to deep research using modern research tooling.
+
+
+Does not rely solely on the browser — performs in-chat deep research like frontier AI "deep research" features.
+
+
+Knows the best sources for any query (Reddit, GitHub, Hugging Face, X, official docs, etc.) and routes to the correct source for the best, most accurate answer.
+
+
+3. OS Agent
+Handles all OS-level operations: open, edit, delete, create, launch files and applications — reliably and without error.
+
+
+4. Security Agent
+Manages entire software security posture.
+
+
+High-risk tasks require explicit UI confirmation — voice approval alone is not sufficient; the user must click "OK" in the UI before execution.
+
+
+Includes a sanitizer that prevents any tool or agent from interpreting malicious text pulled from the internet as commands (prompt-injection defense).
+
+
+Manages memory encryption.
+
+
+5. Reasoning Agent
+Judges every task — evaluates whether each agent completed its work correctly.
+
+
+Holds strong, rigorous logic (logical in a way that keeps the software genuinely useful).
+
+
+Also performs reasoning over user inputs and responses.
+
+
+Supporting Systems
+Memory
+Encrypted and continuously maintained.
+
+
+Learns user habits.
+
+
+Records past failures/issues and plans how to avoid them in future — preventing recurring problems.
+
+
+Covers all categories of memory.
+
+
+Extremely fast access.
+
+
+Zero hallucination tolerance.
+
+
+Vision Fallback
+Triggers when OS or Browser agent cannot recognize a UI element or encounters unfamiliar/new software.
+
+
+Takes a screenshot at lightning speed, analyzes which element to interact with, executes the action, and learns for future use.
+
+
+Voice Engine
+Two modes: English and Roman Urdu.
+
+
+English mode: English in → English out.
+
+
+Roman Urdu mode: User speaks Roman Urdu → system internally understands as Hindi → replies in Hindi phonetics rendered with authentic Roman Urdu accent → screen transcript always displays Roman Urdu (user never sees Hindi).
+
+
+Multi-speaker awareness: identifies the real/primary speaker in a room with many voices.
+
+
+Self-echo prevention (security): the system must never hear its own voice (echo cancellation), even in reverberant rooms.
+
+
+Human-like latency & full-duplex: can think while speaking, and can be interrupted mid-sentence — exactly like a human.
+
+
+Emotion support: planned for a later phase.
+
+
+
+
+
+
+Hardware
+GPU: NVIDIA GeForce RTX 3060 — 6 GB VRAM
+
+
+RAM: 16 GB DDR5
+
+
+CPU: Intel i7 (12th Gen)
+
+
+Constraints
+No external APIs. Everything runs locally.
+
+
+No hardcoded task logic. Example: "open WhatsApp" must not be a special case — the same logic must open Facebook, or any other site, via strong general-purpose reasoning and modern code.
+
+
+All existing bugs and issues in the software, code, architecture, and workflow must be fixed.
+
+
+Codebase must be rewritten/refactored to be robust, modern, and logically sound — not patchwork tied to the examples above.

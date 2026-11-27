@@ -1,0 +1,709 @@
+INDEPENDENT TECHNICAL AUDIT & PRIMARY-SOURCE VERIFICATION
+AI & Local-Agent Deep Research Report:
+Complete Audit of 30 Instagram Reels
+Full extraction of every claim, benchmark, tool, and architecture presented across 30
+AI-focused Instagram Reels and posts (October 25 – November 19, 2026), cross-
+checked against primary arXiv papers, Hugging Face model cards, GitHub repositories,
+and independent evaluations.
+Scope: 30 Reels / Posts
+Compiled: November 21, 2026
+Coverage: 5 Technical Themes
+Method: Direct Reel Audit + Primary Verification
+Executive Overview
+Across all 30 reels, one clear architectural shift stands out: AI engineering in late 2026 is
+moving aggressively from cloud-bound, text-heavy, brute-force scaling toward sub-6 GB
+quantized local models, native full-duplex speech, latent-token memory compression,
+accessibility-tree & code-mode agent execution, and zero-token calibrated routing.
+While most featured projects are real and open-source, primary-source verification
+uncovered critical caveats omitted from short-form videos—including non-commercial
+licenses, thinking-mode score inflation, unmentioned KV-cache RAM overhead,
+checkpoint-size mismatches, and anti-bot limitations.
+Contents
+1. Executive Synthesis & Top Fact-Check Caveats
+2
+2. Complete 30-Reel Master Index
+3
+3. Theme 1: Edge, Quantized & Reasoning Local Models (12 Reels)
+5
+4. Theme 2: Full-Duplex & Ultra-Light Voice AI (4 Reels)
+8
+5. Theme 3: Agentic Memory, Compression & Knowledge Graphs (5 Reels)
+9
+6. Theme 4: Agent Execution, Browsers & OS Tooling (7 Reels)
+10
+7. Theme 5: Zero-Token Routing & Modular Adapter Models (2 Reels)
+12
+8. Consolidated Primary Sources & Reference Links
+13
+
+Page 2 of 14
+AI & Local-Agent Deep Research Report (30 Reels)
+1. Executive Synthesis & Top Fact-Check Caveats
+The 30 Instagram links span 29 Reels and 1 seven-slide carousel posted between October 25
+and November 19, 2026. Several major releases—notably LiquidAI's LFM3 family (3 reels: #3,
+#18, #24) and webAI's TwIL-8B (2 reels: #13, #21)—appear multiple times from different
+creators with varying levels of skepticism. Grouping the 30 reels reveals five distinct
+engineering frontiers: 12 reels on edge/quantized local models, 7 on agent execution and
+OS/browser tooling, 5 on agentic memory and latent compression, 4 on full-duplex or CPU-
+native voice AI, and 2 on zero-token decision routing and modular adapter updates.
+Figure 1: Verified on-device storage and runtime RAM footprints of nine local models featured across the 30 reels
+(sources: Hugging Face model cards, Cactus Compute, Edge0, and webAI).
+Five Critical Caveats Uncovered by Primary-Source Verification
+LFM3-VL-2B benchmark selectivity (#3, #18, #24): Matching Gemma 4 12B (71.4 vs. 71.7
+across 62 vision tests) requires thinking mode enabled; disabling it drops the average to 62.1,
+Gemma 4 still leads math by 10.5 points, and LiquidAI's own model card lists Qwen3.5-4B at
+73.4 despite omitting it from the launch blog's table.
+TwIL-8B licensing & hidden KV-cache cost (#13, #21): Built on IBM Granite 4.2 8B, TwIL-8B
+carries a non-commercial license, relies on vendor-reported bf16 benchmarks (where Q4
+scores may drop), and consumes ~3 GiB of f16 KV cache per AIME trace on top of its 5.35 GB
+weight file.
+GrootTeam checkpoint size discrepancy (#16): The reel's graphic lists checkpoints as 15B,
+66B, 238B, and 283B, whereas GrootTeam on Hugging Face actually hosts Mixture-of-Experts
+checkpoints sized 19B-A3B, 65B-A6B, 238B-A18B, and 280B-A16B.
+Stanford NCM prototype scale (#1): Stanford Hazy Research's Next-Concept Modeling
+(arXiv:2610.14162) genuinely cuts sequential steps up to 31x vs. diffusion baselines, but as
+
+Page 3 of 14
+AI & Local-Agent Deep Research Report (30 Reels)
+independent analysis notes, it is a 725M-parameter research prototype—not a production LLM
+replacement.
+Runtime & anti-bot limits (#25, #28): IBM Granite Switch 4.1.1 currently runs in Decision-only
+mode on Ollama (no chat or audio ingestion yet), and Lightpanda 1.0 benchmarks show AI-
+native headless browsers still fail Cloudflare Turnstile challenges despite viral claims in
+unnamed-browser reels.
+2. Complete 30-Reel Master Index
+Every Instagram URL submitted for this audit is cataloged below in original order with creator
+handle, approximate post date, core subject, thematic group, and verification outcome.
+#
+Creator & Date
+Subject / Featured Tool
+Theme
+Verification
+1
+@mayankshah_ai
+(Nov 16)
+Stanford Hazy Research NCM
+(coarse-to-fine)
+Edge / Local
+LLMs
+Verified (725M
+proto)
+2
+@artyomita (Nov
+7)
+PrismML Ternary Bonsai 2 (27B in
+5.95 GB)
+Edge / Local
+LLMs
+Verified (HF +
+Docs)
+3
+@artyomita (Nov
+19)
+LiquidAI LFM3 family (4 models,
+~1.1 GB)
+Edge / Local
+LLMs
+Verified
+(caveats)
+4
+@aiguruji97 (Nov
+16)
+Higurashi AI Haru-4B full-duplex
+speech
+Voice AI
+Verified (base
+model)
+5
+@aiguruji97 (Nov
+18)
+Adventists AI Sophon-Realtime v1
+(32B)
+Voice AI
+Verified
+(GitHub/MS)
+6
+@technospark.ai
+(Nov 17)
+n4ze3m/tiny-voca (4.5M / 18 MB
+CPU TTS)
+Voice AI
+Verified (HF)
+7
+@gittrend.io (Nov
+15)
+Vercel Labs UI SDK (@ui-
+sdk/core)
+Agent Tooling
+Verified (Beta
+v0.1)
+8
+@theneildave.ai
+(Nov 14)
+Google Gemini Decision 1 (0
+output tokens)
+Routing / Modular
+Verified
+($0.10/1M)
+9
+@jaysonbrg (Nov
+14)
+Agentic knowledge graph vs.
+Obsidian
+Memory & Graphs
+Concept (DM-
+gated)
+10
+@artyomita (Nov
+14)
+DeepSeek-V4-Pro-Qwen3.5-9B &
+heretic
+Edge / Local
+LLMs
+Verified (HF)
+11
+@aiexplained412
+(Oct 25)
+Hermes Agent: 5 free Jarvis add-
+ons
+Agent Tooling
+Verified (Herald
+OS)
+
+Page 4 of 14
+AI & Local-Agent Deep Research Report (30 Reels)
+#
+Creator & Date
+Subject / Featured Tool
+Theme
+Verification
+12
+@asharasjad (Nov
+12)
+Cactus Compute Mirage (22 MB
+VLM)
+Edge / Local
+LLMs
+Verified (OCR
+caveat)
+13
+@asharasjad (Nov
+7)
+webAI TwIL-8B (93% frontier
+coding claim)
+Edge / Local
+LLMs
+Verified (non-
+comm.)
+14
+@ninzaverse (Nov
+11)
+MIT/Stanford Memorilla (16
+memory tokens)
+Memory & Graphs
+Verified (arXiv)
+15
+@dank.ai.papers
+(Nov 9)
+Tsinghua Coca-Cola latent tool
+compression
+Memory & Graphs
+Verified (arXiv)
+16
+@aiguruji97 (Nov
+9)
+GrootTeam open-weight MoE
+reasoning
+Edge / Local
+LLMs
+Size mismatch
+noted
+17
+@aiguruji97 (Nov
+9)
+SenseNova-Loop-9B-Preview (56
+layers)
+Edge / Local
+LLMs
+Verified (HF)
+18
+@aiguruji97 (Nov
+8)
+LiquidAI LFM3 (6 models, 1.7B
+backbone)
+Edge / Local
+LLMs
+Verified (HF)
+19
+@blumbuilds (Oct
+28)
+Orbit Agents workspace vs.
+Obsidian
+Memory & Graphs
+Verified (paid
+cloud)
+20
+@samdev_official1
+(Nov 8)
+Panniantong/Agent-Reach CLI
+(MIT)
+Agent Tooling
+Verified (113k
+stars)
+21
+@aiadventureryt
+(Nov 8)
+webAI TwIL-8B local Ollama Mac
+demo
+Edge / Local
+LLMs
+Verified (non-
+comm.)
+22
+@repo_xray (Nov
+7)
+Edge0-AI/Edge0 (35B MoE in 2.5
+GB RAM)
+Agent Tooling
+Verified (12.1k
+stars)
+23
+@aiwithunnati
+(Nov 7)
+Cloudflare MCP Code Mode vs.
+direct calls
+Agent Tooling
+Verified (CF
+Blog)
+24
+@souryatalks
+(Nov 1)
+LiquidAI LFM3-VL-2B critical audit
+Edge / Local
+LLMs
+Verified
+(accurate)
+25
+@drcintas (Oct
+26)
+Unnamed open-source AI agent
+browser
+Agent Tooling
+DM-gated;
+caveats
+26
+@ninzaverse (Nov
+2)
+Vercel Labs agent-desktop (Rust,
+A11y tree)
+Agent Tooling
+Verified
+(GitHub)
+27
+@imrickboers
+(Oct 28)
+Block Dessa (waitlist) & Kyutai
+Moshi
+Voice AI
+Verified
+(Official)
+
+Page 5 of 14
+AI & Local-Agent Deep Research Report (30 Reels)
+#
+Creator & Date
+Subject / Featured Tool
+Theme
+Verification
+28
+@trendcanvas.ai
+(Oct 31)
+IBM Granite Switch 4.1.1 modular
+adapters
+Routing / Modular
+Verified (Ollama
+lim.)
+29
+@meow.codes
+(Oct 30)
+thedotmack/claude-mem
+persistent memory
+Memory & Graphs
+Verified
+(GitHub)
+30
+@amanarya.ai
+(Oct 30)
+Nanbeige4.3-33B (512K context,
+Apache-2.0)
+Edge / Local
+LLMs
+Verified (HF)
+3. Theme 1: Edge, Quantized & Reasoning Local Models
+Twelve of the 30 reels focus on compressing frontier-level reasoning, vision, and coding into
+consumer laptops, smartphones, and single-GPU workstations using ternary weights,
+distillation, looped depth, and coarse-to-fine decoding.
+Reel #1 — Stanford Hazy Research: Next-Concept Modeling (NCM)
+Creator: @mayankshah_ai · ~Nov 16, 2026 · View Reel
+What the reel claims: Autoregressive LLMs generate one word at a time, forcing a full memory-
+to-GPU weight transfer per token. Stanford's Hazy Research lab built a model that drafts the
+entire answer first and sharpens it layer by layer in far fewer steps, shifting bottlenecks from
+memory bandwidth to GPU compute.
+Deep-research verification: Published in October 2026 by Stanford Hazy Research and
+Together AI (arXiv:2610.14162; MIT code at HazyResearch/ncm), Next-Concept Modeling
+encodes text into hierarchical discrete residual code levels and predicts all codes per level in
+parallel.
+Key caveats: As technical audits highlight, NCM is a 725M-parameter research prototype (not a
+frontier LLM). For production parallel decoding today, Google DeepMind's DiffusionGemma
+(25.2B total / 3.8B active MoE) writes 15–20 tokens/pass (~1,500 tok/s on H100) but trades 8–19
+quality points on math/code benchmarks.
+Reel #2 — PrismML Ternary Bonsai 2 (27B in 5.95 GB & 9B in 2 GB)
+Creator: @artyomita · Nov 7, 2026 · View Reel
+What the reel claims: Built on Qwen3.8-27B with ternary weights (-1, 0, +1), Ternary Bonsai 2
+shrinks a 27B model from 54 GB (FP16) and 17.6 GB (4-bit) to 5.95 GB, scoring 84.78 across 14
+benchmarks (vs. 85.18 for 4-bit and 72.59 for 2-bit), hitting 129.9 tok/s on RTX 5090 and 91.1
+tok/s on RTX 4090. A 2 GB 9B version runs at 84 tok/s on a GTX 1080 and improved with LoRA
+fine-tuning (agent decisions 75.8% to 93.5%; ScreenSpot-v2 37.0% to 71.5%).
+Deep-research verification: Confirmed via prism-ml/Ternary-Bonsai-2-27B-gguf, Ternary-
+Bonsai-2-9B-gguf, and PrismML Docs (Apache-2.0, released Sept 17, 2026). Independent
+
+Page 6 of 14
+AI & Local-Agent Deep Research Report (30 Reels)
+reviews confirm the 84.78 average retains 98.2% of FP16's 86.32 score without the reasoning
+collapse typical of standard 2-bit quants, though exact GGUF file sizes vary by packing format
+(5.95 GB to ~7.67 GB for 27B; 2.42–2.56 GB for 9B PQ2_0/Q2_0).
+Reels #3, #18 & #24 — LiquidAI LFM3 Family (6 Models on One 1.7B Backbone)
+Creators: @artyomita (#3, Nov 19), @aiguruji97 (#18, Nov 8), @souryatalks (#24, Nov 1) · #3 · #18 · #24
+What the reels claim: Reel #3 compares four ~1.1 GB Q4_K_M GGUF models against 4–6x larger
+rivals on llama.cpp: LFM3-1.7B (256K context) beats Qwen3.5-9B on 14/29 tests
+(AutomationBench 41.3 vs. 15.1); LFM3-VL-2B wins 28/62 vision tests vs. Gemma 4 12B
+(ScreenSpot-Pro 55.5 vs. 25.2, VSI-Bench 63.1 vs. 31.2); LFM3-Omni-2B wins 6/10 vs. Qwen2.5-
+Omni 10.7B (Daily-Omni 70.1 vs. 61.3); LFM3-Audio-2B wins 4/5 vs. Gemma 4 E4B. Reel #18
+maps the 6-model branching tree from LFM3-1.7B-Base. Reel #24 critically audits the vision
+headline.
+Deep-research verification: Confirmed on the LiquidAI LFM3 Collection (released Oct 27–28,
+2026 under LFM Open License v1.0) and NYU RITS coverage. Reel #24's audit is accurate:
+LFM3-VL-2B's 71.4 average requires thinking mode (dropping to 62.1 when off), trails Gemma 4
+12B in math by 10.5 points, and trails Qwen3.5-4B (73.4) listed on its own model card.
+Reel #10 — DeepSeek-V4-Pro-Qwen3.5-9B Distillation & Heretic
+Creator: @artyomita · ~Nov 14, 2026 · View Reel
+What the reel claims: Jackrong/DeepSeek-V4-Pro-Qwen3.5-9B (5.78 GB Q4_K_M, Apache-
+2.0) distills ~250K (228,493) math/STEM answers from the 1.6T DeepSeek-V4-Pro teacher,
+beating the teacher on GSM8K (94.50% vs. 92.60%) while using fewer MMLU-Pro reasoning
+tokens than base Qwen3.5-9B (2,858 vs. 4,425). A community heretic variant ablates refusal
+directions in layers 9–24, cutting refusals from 100/100 to 3/100.
+Deep-research verification: Both Jackrong/DeepSeek-V4-Pro-Qwen3.5-9B (plus MTP-GGUF
+builds) and the decensored xtools-at/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic
+are verified live on Hugging Face. Note that beating a 1.6T teacher on a saturated grade-school
+math benchmark (GSM8K) does not imply parity across broad reasoning or coding domains.
+Reel #12 — Cactus Compute Mirage (22 MB On-Device VLM)
+Creator: @asharasjad · Nov 12, 2026 · View Reel
+What the reel claims: Mirage is a 22 MB open-source VLM that executes scene description,
+object detection, OCR, segmentation, spatial relations, extraction, and decisions in one forward
+pass in 74 ms on a Samsung Galaxy S26 NPU or 107 ms on CPU.
+Deep-research verification: Confirmed via the official Cactus Compute Mirage blog (Nov 6,
+2026; 51.3M parameters at 2-bit Cactus Quants, Apache-2.0, installable via pip install 
+cactus-compute). AlphaSignal testing adds an important limitation: Mirage is weak on
+
+Page 7 of 14
+AI & Local-Agent Deep Research Report (30 Reels)
+accented Latin text and non-Latin scripts (early testers reported 0/8 accuracy on accented
+words) and is designed as a structured JSON perception front-end for a downstream text LLM.
+Reels #13 & #21 — webAI TwIL-8B (Compact Coding & Math Reasoner)
+Creators: @asharasjad (#13, Nov 7), @aiadventureryt (#21, Nov 8) · #13 · #21
+What the reels claim: Open-sourced by webAI CEO David Stout, TwIL-8B (8.79B parameters,
+5.35 GB Q4 in Ollama) claims 93% of frontier performance on LiveCodeBench, 90% on contest
+mathematics, and a 12-point lead over Claude Opus 4.8 on IFBench. Reel #21 runs it locally on
+Mac at 15 tok/s and transparently flags its non-commercial license and vendor-sourced
+benchmarks.
+Deep-research verification: Deep technical analysis confirms TwIL-8B is a post-trained IBM
+Granite 4.2 8B using SFT + GRPO/DAPO RL with a length-aware RL stage (cutting AIME 2026
+thinking tokens by ~38% vs. Qwen3.5-9B). However, general world knowledge trails larger
+models, IFBench actually appears lower than base in some checks, bf16 weights were used for
+official scores, and long traces need ~3 GiB of f16 KV cache (160 KiB/token; set
+max_new_tokens >= 24K).
+Reel #16 — GrootTeam Open-Weight Reasoning Family
+Creator: @aiguruji97 · Nov 9, 2026 · View Reel
+What the reel claims: Presents GrootTeam's four open-weight reasoning checkpoints
+(`261023`) labeled on-screen as 15B, 66B, 238B, and 283B for compact, token-efficient
+deployment.
+Deep-research verification: Confirmed on Hugging Face (GrootTeam) as Apache-2.0 Mixture-
+of-Experts multimodal models built on Qwen3.5 MoE architecture. Crucially, the actual Hugging
+Face checkpoint sizes differ slightly from the reel's graphic: Groot-19B-A3B (19B total / 3B
+active), Groot-65B-A6B, Groot-238B-A18B, and Groot-280B-A16B.
+Reel #17 — SenseNova-Loop-9B-Preview (Looped Depth Multimodal)
+Creator: @aiguruji97 · Nov 9, 2026 · View Reel
+What the reel claims: An Apache-2.0 looped multimodal model with 9B total parameters that
+executes 56 layer passes (14.6B effective inference parameters) for long-context and agentic
+workflows.
+Deep-research verification: Confirmed at sensenova/SenseNova-Loop-9B-Preview (released
+Oct 31, 2026) with companion GGUF weights (SenseNova-Loop-9B-GGUF) supported via
+OpenSenseNova's fork of llama.cpp. Weight-tying / looped layer execution trades extra
+compute per token for higher reasoning depth without inflating VRAM.
+
+Page 8 of 14
+AI & Local-Agent Deep Research Report (30 Reels)
+Reel #30 — Nanbeige4.3-33B (512K Context Local Agentic Model)
+Creator: @amanarya.ai · Oct 30, 2026 · View Reel
+What the reel claims: Built by Nanbeige LLM Lab (BOSS Zhipin's research team), Nanbeige4.3-
+33B is a free Apache-2.0 33B model with a 512K-token context window for coding, reasoning,
+and agent tasks, runnable locally in 4-bit via LM Studio (noting hardware RAM/storage
+requirements).
+Deep-research verification: Confirmed on Nanbeige/Nanbeige4.3-33B (Llama-architecture
+agentic teacher model, ~25K downloads in its first month, with official INT8/INT4 and
+community MLX 4-bit builds starting at 13.1 GB and running ~13.9 tok/s on Apple Silicon).
+4. Theme 2: Full-Duplex & Ultra-Light Voice AI
+Four reels highlight the rapid collapse of traditional cascaded voice pipelines (ASR → LLM →
+TTS) in favor of end-to-end full-duplex speech models that listen, interrupt, laugh, and speak
+concurrently—alongside ultra-tiny browser TTS engines.
+Reel #4 — Higurashi AI Haru-4B (7.5 Hz Full-Duplex Speech Model)
+Creator: @aiguruji97 · ~Nov 16, 2026 · View Reel
+What the reel claims: Haru-4B is an open-source, real-time, end-to-end full-duplex speech
+model operating at 7.5 Hz that handles simultaneous listening/speaking, backchanneling,
+overlapping speech, dynamic tone shifts, and mid-sentence user barge-in.
+Deep-research verification: Confirmed at higurashi-ai/Haru-4B (Apache-2.0, 9 languages, 133
+ms frame stride at 24 kHz, requiring ~12 GB NVIDIA VRAM or native macOS MLX). Important
+caveat: Haru-4B is a pretrained base research model, not an instruction-tuned assistant out of
+the box, and requires a clean 3 s–3 min single-speaker voice reference clip.
+Reel #5 — Adventists AI Sophon-Realtime v1 (32B Full-Duplex Voice)
+Creator: @aiguruji97 · ~Nov 18, 2026 · View Reel
+What the reel claims: Shows a full-duplex voice AI waveform labeled "SOPHON..." speaking and
+listening concurrently ("More than words"), without a written caption.
+Deep-research verification: Identified as Sophon-Realtime v1 by Adventists AI (Apache-2.0,
+released Nov 8, 2026; v1.1 added zero-shot 3–10 s voice cloning on Nov 12). It pairs a 32B
+reasoning "brain" with a ~350M continuous-vector talker (~6.5 fps, 24 kHz audio) generating
+native laughs, sighs, breaths, and emphasis in 0.25–0.6 s time-to-first-audio. Full 32B-E2E fits
+on one 80 GB GPU, while Flash-4bit runs locally on Apple Silicon Macs.
+Reel #6 — tiny-voca (4.5M-Parameter / 18 MB CPU & Browser TTS)
+Creator: @technospark.ai · ~Nov 17, 2026 · View Reel
+
+Page 9 of 14
+AI & Local-Agent Deep Research Report (30 Reels)
+What the reel claims: Open-source English TTS built from scratch at 4.5M parameters (~18
+MB), generating speech ~70x faster than real time on 4 CPU threads or directly inside a web
+browser with no server via PyTorch, ONNX Runtime, and ONNX Runtime Web, with F2/M2 voices
+and speed/pitch controls.
+Deep-research verification: Fully verified at n4ze3m/tiny-voca (4,537,291 parameters, 18.2 MB
+FP32 checkpoint, Apache-2.0, full code, weights, training recipe, and dataset released Nov 14–
+15, 2026). Community forks (such as a 21 MB German ONNX port) have already appeared.
+Reel #27 — Block's Dessa & Kyutai's Moshi
+Creator: @imrickboers · Oct 28, 2026 · View Reel
+What the reel claims: Jack Dorsey's Block built Dessa, a speech-only full-duplex voice AI
+trained directly on human recordings without text pipelines so it laughs and reacts naturally
+(waitlist only); recommends Kyutai's Moshi as a free, open-source, locally runnable alternative
+available today.
+Deep-research verification: Confirmed via Block's official Dessa page and TechCrunch (Oct 24,
+2026)—Dessa is indeed trained purely on speech and remains closed/waitlist-only. Kyutai Moshi
+(open-sourced Sept 2024 with the Mimi neural audio codec, plus newer MoshiRAG extensions)
+remains a proven local PyTorch/MLX full-duplex baseline.
+5. Theme 3: Agentic Memory, Compression & Knowledge Graphs
+Five reels tackle the context-window bottleneck: why stuffing raw transcripts, search results,
+or static Markdown vaults into prompts wastes tokens, and how latent memory tokens and
+cross-session compression fix it.
+Reel #14 — MIT & Stanford Memorilla (16 Soft Memory Tokens)
+Creator: @ninzaverse · Nov 11, 2026 · View Reel
+What the reel claims: Memorilla compresses long histories into just 16 soft memory tokens
+injected into the LLM, beating Full-Context, RAG, and Mem0 on 20/21 metrics with up to 4,000x
+fewer tokens and 27x higher speed, while noting RAG still wins on exact recall (names, quotes).
+Deep-research verification: Confirmed via arXiv:2610.21375 (Memorilla: Latent Semantic
+Memory for LLMs) and MarkTechPost (Nov 14, 2026). Open-sourced as a 194M-parameter
+memory module for frozen LLMs (e.g., Qwen3-8B), it reaches 84.33% vs. 80.43% full-context on
+FactKG using 108x fewer document tokens, and lifts TextWorld agent success from 18.6% to
+24.2%. Reel #14's exact-recall caveat is well-grounded.
+Reel #15 — Tsinghua University Coca-Cola (Latent Tool Compression)
+Creator: @dank.ai.papers · Nov 9, 2026 · View Reel
+
+Page 10 of 14
+AI & Local-Agent Deep Research Report (30 Reels)
+What the reel claims: Tsinghua's paper "Tools Need Not Speak in Text" introduces Coca-Cola, a
+small encoder that compresses raw search results into continuous latent tokens using action-
+preserving training, cutting token consumption by 70.01%–89.24% while improving accuracy.
+Deep-research verification: Exact numbers confirmed in arXiv:2611.06500 (Tsinghua AI Agent
+Group, Nov 4, 2026): Coca-Cola cuts total token usage by 70.01%–89.24% and end-to-end
+runtime by 24.45%–55.97% across four web-search QA benchmarks while consistently beating
+uncompressed agents in EM and F1.
+Reel #29 — claude-mem (Persistent Cross-Session Coding Memory)
+Creator: @meow.codes · Oct 30, 2026 · View Reel
+What the reel claims: TypeScript open-source memory system
+(github.com/thedotmack/claude-mem) that captures tool observations, compresses them
+into semantic summaries, and retrieves context via a 3-layer SQLite + Chroma search workflow
+(~10x lower token overhead) with <private> tags across Claude Code, OpenClaw, Codex,
+OpenCode, and Gemini.
+Deep-research verification: Confirmed active repository at thedotmack/claude-mem (regular
+releases through Nov 21, 2026, supporting Claude Code, OpenClaw, Codex, Gemini, Hermes,
+Copilot, and OpenCode). Note: the reel's visual claim of "Over 100,000 developers starring
+claude-mem" could not be independently verified from public star counts and should be treated
+as promotional framing.
+Reels #9 & #19 — Agentic Knowledge Graphs & Orbit Agents vs. Obsidian
+Creators: @jaysonbrg (#9, ~Nov 14), @blumbuilds (#19, Oct 28) · #9 · #19
+What the reels claim: Both reels critique local Obsidian graphs as passive "procrastination"
+compared to live agent-readable knowledge graphs synced with Gmail, Slack, Notion, GitHub,
+Claude, and ChatGPT. Reel #9 gates its setup behind commenting "SYSTEM"; Reel #19 explicitly
+showcases Orbit Agents.
+Deep-research verification: Orbit Agents (built by Fraima; see Obsidian comparison) is a
+commercial cloud platform, not a free local Obsidian replacement. It bills usage via credits
+($0.005/credit at model/API cost) and targets multi-client marketing/GTM agencies (up to 500
+workspaces) with daily outreach caps across LinkedIn, Gmail, WhatsApp, and X.
+6. Theme 4: Agent Execution, Browsers & OS Tooling
+Seven reels cover the infrastructure layer letting AI agents interact with GUIs, websites,
+hardware, and local storage without burning tokens on screenshots or bloated tool schemas.
+Reel #7 — Vercel Labs UI SDK (@ui-sdk/core)
+Creator: @gittrend.io · ~Nov 15, 2026 · View Reel
+
+Page 11 of 14
+AI & Local-Agent Deep Research Report (30 Reels)
+What the reel claims: Open-source Apache-2.0 library (github.com/vercel-labs/ui) giving
+AI coding agents tested keyboard navigation, focus, selection, dismissal, popups, drag-and-
+drop, and ARIA accessibility behaviors across React, Vue, Svelte, Solid, and Web Components
+(installable as a skill via npx skills add vercel-labs/ui --skill ui-sdk).
+Deep-research verification: Confirmed live at github.com/vercel-labs/ui and covered by InfoQ
+(Nov 18, 2026). Currently in early beta (v0.1) with 50+ behavior primitives so coding agents
+avoid shipping broken accessibility interactions.
+Post #11 — Hermes Agent: 5 Free "Jarvis" Add-Ons (Carousel)
+Creator: @aiexplained412 · Oct 25, 2026 · View Carousel
+What the post claims: Showcases five free add-ons for Hermes Agent: (1) Herald OS (by Luke
+The Dev, alpha desktop OS with Hermes as interface), (2) Hermes Gadget (ESP32/Pi push-to-
+talk walkie-talkie with hardware confirmation), (3) Cua Spaces (MIT plugin running Hermes in
+live Linux/Windows VMs), (4) Home Assistant (official Nous Research plugin with 4 REST/event-
+bus tools and phone notifications), and (5) Hermes Newswire (zero-token, zero-API-key live
+news ticker).
+Deep-research verification: Herald-OS on GitHub is verified as an independent open-source
+agent-native OS wrapping Hermes Agent (unaffiliated with Nous Research; still alpha status).
+Together, the five plugins represent a rapidly maturing open-source personal-agent ecosystem.
+Reel #20 — Agent-Reach (Zero-API Internet Eyes for CLI Agents)
+Creator: @samdev_official1 · Nov 8, 2026 · View Reel
+What the reel claims: Free MIT-licensed tool with 110k+ GitHub stars giving Claude Code,
+Codex, and CLI agents read-only access to the web, YouTube, Reddit, and GitHub without paid
+APIs via one-line self-installation.
+Deep-research verification: Verified at Panniantong/Agent-Reach—and unlike many
+exaggerated reels, the star count is genuinely verified at ~113k GitHub stars (Star History,
+Global Rank #116). It acts as an MIT Python CLI alternative to paid scraping APIs like Firecrawl
+and Bright Data.
+Reel #22 — Edge0 (Run 35B MoE Models in ~2.5 GB RAM via SSD Streaming)
+Creator: @repo_xray · Nov 7, 2026 · View Reel
+What the reel claims: edge0-ai/edge0 (Apache-2.0, 9,000+ stars) runs 35B MoE models in
+~2.5 GB of RAM on Mac, iPhone, Android, and Windows by streaming weights from SSD with a
+trained router that predicts next-token experts one step ahead.
+Deep-research verification: Confirmed at Edge0-AI/Edge0 (C++, Apache-2.0, now over 12,170
+GitHub stars as of Nov 20, 2026, with accompanying technical paper and 8B/35B/145B model
+docs). Real-world throughput still depends heavily on NVMe SSD random-read bandwidth.
+
+Page 12 of 14
+AI & Local-Agent Deep Research Report (30 Reels)
+Reel #23 — Cloudflare MCP Code Mode (Moving Beyond Direct Tool Calls)
+Creator: @aiwithunnati · Nov 7, 2026 · View Reel
+What the reel claims: Companies are moving away from direct Model Context Protocol (MCP)
+tool calls toward a newer architecture detailed in a Cloudflare blog and build guide (audio not
+transcribed; guide gated behind comments).
+Deep-research verification: Confirmed as Cloudflare's MCP Code Mode (see Build a Code
+Mode MCP Server). Instead of injecting dozens of bulky MCP tool schemas into context, Code
+Mode converts the server schema into a TypeScript API and collapses tools into a single code-
+execution tool—fitting an entire API into ~1,000 tokens.
+Reel #25 — AI-Native Open-Source Agent Browser (Unnamed / DM-Gated)
+Creator: @drcintas · Oct 26, 2026 · View Reel
+What the reel claims: Promotes an unnamed open-source browser built from scratch for AI
+agents (gated behind commenting "BROWSER"), claiming it finishes 40 tasks in the time Chrome
+finishes 3, bypasses Cloudflare, and has 28,000+ GitHub stars.
+Deep-research verification: Leading AI-native headless browsers in late 2026 include
+Lightpanda (Zig-based, CDP/MCP compatible) and Obscura. However, independent benchmarks
+of Lightpanda 1.0 directly contradict blanket "bypasses Cloudflare" claims: Cloudflare Turnstile
+challenges fail to issue tokens, Lightpanda's maintainers state defeating anti-bot systems is not
+their goal, and DOM-approximated layouts can break visual/scroll-dependent automation.
+Reel #26 — Vercel Labs agent-desktop (Rust Accessibility-Tree Control)
+Creator: @ninzaverse · Nov 2, 2026 · View Reel
+What the reel claims: Instead of taking 1080p screenshots and guessing pixel coordinates with
+vision models, Vercel Labs' Rust-based agent-desktop reads OS Accessibility Trees (macOS,
+Windows, Linux) as structured JSON so agents click UI elements by reference faster and
+cheaper.
+Deep-research verification: Confirmed at github.com/vercel-labs/agent-desktop (Apache-2.0
+Rust CLI + C library, also installable as an agent skill). Accessibility-tree control dramatically cuts
+vision-token cost for native desktop apps, though canvas-rendered or non-accessible UIs still
+require vision fallback.
+7. Theme 5: Zero-Token Routing & Modular Adapter Models
+The final two reels spotlight a major production-AI shift: eliminating expensive autoregressive
+text generation for classification/routing decisions, and patching deployed LLMs like software
+via hot-swappable adapters.
+
+Page 13 of 14
+AI & Local-Agent Deep Research Report (30 Reels)
+Reel #8 — Google Gemini Decision 1 (0 Output Tokens, 1,000 Decisions/Call)
+Creator: @theneildave.ai · ~Nov 14, 2026 · View Reel
+What the reel claims: Gemini Decision 1 generates 0 text tokens and instead outputs calibrated
+probabilities across a 262K multimodal context window (text, image, video, PDF), scoring up to
+1,000 yes/no, choice, or rubric questions in a single API call for ultra-fast agent routing and
+policy checks.
+Deep-research verification: Fully confirmed via OpenRouter and VentureBeat (Nov 12, 2026).
+Launched Nov 11, 2026 at $0.10 per 1M input tokens and $0 output, achieving the lowest
+calibration error in Google's benchmarks and directly targeting "System-1" routing alternatives
+like TypeSafe AI's Jev.
+Reel #28 — IBM Granite Switch 4.1.1 (Composable Adapter Patching)
+Creator: @trendcanvas.ai · Oct 31, 2026 · View Reel
+What the reel claims: Released Oct 29, 2026, IBM Granite Switch 4.1.1 updates speech
+transcription (10 languages with punctuation) and its decision adapter without retraining the
+base model, with a third-party Adapter SDK planned.
+Deep-research verification: Confirmed via IBM's Hugging Face blog (Oct 29, 2026). Available in
+8B and 30B (128K context), Granite Switch activates specialized aLoRA adapters (Decision,
+Guardian safety, Speech ASR) via control tokens on an untouched base model. Key deployment
+caveat: Per Ollama's model page, Ollama currently supports only the Decision pipeline (--ask)
+and rejects open-ended chat or audio waveform ingestion.
+8. Consolidated Primary Sources & Reference Links
+All external facts, benchmarks, licenses, and caveats in this report are grounded in the verified
+primary sources below:
+1. Stanford Hazy Research — Next-Concept Modeling (arXiv:2610.14162):
+https://arxiv.org/abs/2610.14162 & GitHub: https://github.com/HazyResearch/ncm
+2. NCM & DiffusionGemma Independent Audit: https://inamdaraditya.medium.com/stanfords-ncm-
+writes-31x-faster-than-diffusion-models-it-is-not-the-end-of-llms-1e00f80c6c0d
+3. PrismML Ternary Bonsai 2 (27B & 9B): https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf
+· https://docs.prismml.com/models/bonsai-2-27b · https://www.mindstudio.ai/blog/ternary-bonsai-
+2-27b-benchmarks
+4. LiquidAI LFM3 Collection & LFM3-VL-2B: https://huggingface.co/collections/LiquidAI/lfm3 ·
+https://huggingface.co/LiquidAI/LFM3-VL-2B · https://rits.shanghai.nyu.edu/ai/liquid-ai-opens-six-
+lfm3-models-on-one-1-7b-backbone/
+5. Higurashi AI Haru-4B: https://huggingface.co/higurashi-ai/Haru-4B · https://dev.to/aimodels-fyi/a-
+beginners-guide-to-the-haru-4b-model-by-higurashi-ai-on-huggingface-4nfg
+6. Adventists AI Sophon-Realtime v1: https://github.com/adventists-ai/sophon-realtime ·
+https://www.modelscope.ai/models/AdventistsAI/Sophon-Realtime-32B-E2E
+
+Page 14 of 14
+AI & Local-Agent Deep Research Report (30 Reels)
+7. n4ze3m/tiny-voca (4.5M TTS): https://huggingface.co/n4ze3m/tiny-voca
+8. Vercel Labs UI SDK: https://github.com/vercel-labs/ui ·
+https://www.infoq.com/news/2026/11/vercel-ui-sdk/
+9. Google Gemini Decision 1: https://openrouter.ai/google/gemini-decision-1 ·
+https://venturebeat.com/technology/googles-gemini-decision-1-model-scores-up-to-1-000-
+questions-in-one-api-call
+10. DeepSeek-V4-Pro-Qwen3.5-9B & Heretic: https://huggingface.co/Jackrong/DeepSeek-V4-Pro-
+Qwen3.5-9B · https://huggingface.co/xtools-at/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-
+heretic
+11. Herald OS (Hermes Agent OS): https://github.com/iamlukethedev/Herald-OS
+12. Cactus Compute Mirage (22 MB VLM): https://cactuscompute.com/blog/mirage ·
+https://alphasignal.ai/model/cactus-compute-s-mirage-squeezes-six-vision-tasks-into-a-22-mb-
+phone-model
+13. webAI TwIL-8B Analysis: https://www.snackonai.com/p/twil-8b-shows-the-reasoning-budget-that-
+matters-is-tokens-not-parameters
+14. MIT/Stanford Memorilla (arXiv:2610.21375): https://arxiv.org/html/2610.21375v1 ·
+https://www.marktechpost.com/2026/11/14/stanford-memorilla-memory-system-16-memory-
+tokens/
+15. Tsinghua Coca-Cola (arXiv:2611.06500): https://arxiv.org/html/2611.06500v1
+16. GrootTeam Models on Hugging Face: https://huggingface.co/GrootTeam/models ·
+https://huggingface.co/GrootTeam/Groot-238B-A18B-261023-GGUF
+17. SenseNova-Loop-9B-Preview: https://huggingface.co/sensenova/SenseNova-Loop-9B-Preview
+18. Orbit Agents: https://orbitagents.com/ · https://orbitagents.com/blog/obsidian-alternative-for-ai-
+agents
+19. Panniantong/Agent-Reach: https://github.com/Panniantong/agent-reach · https://www.star-
+history.com/panniantong/agent-reach/
+20. Edge0-AI/Edge0: https://github.com/Edge0-AI/edge0
+21. Cloudflare MCP Code Mode: https://blog.cloudflare.com/code-mode-mcp/ ·
+https://developers.cloudflare.com/agents/model-context-protocol/guides/build-codemode-mcp-
+server/
+22. AI-Native Browsers (Lightpanda & Obscura): https://github.com/lightpanda-io/browser ·
+https://ai.sulat.com/i-benchmarked-lightpanda-1-0-against-chrome-for-ai-agents-4885bf841f75 ·
+https://github.com/h4ckf0r0day/obscura
+23. Vercel Labs agent-desktop: https://github.com/vercel-labs/agent-desktop
+24. Block Dessa & Kyutai Moshi: https://block.xyz/dessa · https://techcrunch.com/2026/10/24/blocks-
+new-voice-model-sounds-eerily-human/ · https://github.com/kyutai-labs/moshi
+25. IBM Granite Switch 4.1.1: https://huggingface.co/blog/ibm-granite/granite-switch-4-1-1 ·
+https://ollama.com/mrutkows/granite4.1-switch:30b
+26. thedotmack/claude-mem: https://github.com/thedotmack/claude-mem
+27. Nanbeige4.3-33B: https://huggingface.co/Nanbeige/Nanbeige4.3-33B ·
+https://huggingface.co/DJLougen/Nanbeige4.3-33B-MLX

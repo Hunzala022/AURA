@@ -275,38 +275,20 @@ class ApplicationService:
         return self._default_dialogue(prompt)
 
     def _default_dialogue(self, prompt: str) -> str:
-        import urllib.request
-        chatml_prompt = (
-            "<|im_start|>system\n"
-            "You are AURA, a responsive local AI assistant. "
-            "Respond naturally, warmly, and concisely in 1 to 2 spoken sentences.\n"
-            "<|im_end|>\n"
-            f"<|im_start|>user\n{prompt}<|im_end|>\n"
-            "<|im_start|>assistant\n<think>\n</think>\n"
-        )
-        req = urllib.request.Request(
-            "http://127.0.0.1:11434/api/generate",
-            data=json.dumps({
-                "model": "aura-qwen:q4",
-                "prompt": chatml_prompt,
-                "raw": True,
-                "stream": False,
-                "keep_alive": -1,
-                "options": {
-                    "num_predict": 40,
-                    "temperature": 0.25,
-                    "stop": ["<|im_end|>", "<|im_start|>"]
-                }
-            }).encode(),
-            headers={"Content-Type": "application/json"}
-        )
+        """Conversational reply over the canonical local inference path.
+
+        Uses structured chat messages instead of a hand-built chat template, so
+        untrusted user text cannot forge role boundaries.
+        """
+        from core import inference
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                data = json.loads(resp.read().decode())
-                raw = data.get("response", "").strip()
-                clean = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
-                clean = re.sub(r"^(?:Thinking Process:.*?\n\n|(?:\d+\.\s+)?\*\*Analyze.*?\n\n|\*\*.*?\*\*\n*)", "", clean, flags=re.DOTALL).strip()
-                return clean or "A.U.R.A. is online and ready."
+            content, _profile = inference.chat_json(
+                [{'role': 'system', 'content': 'You are AURA, a responsive local AI assistant. '
+                                              'Respond naturally, warmly and concisely in 1 to 2 spoken sentences.'},
+                 {'role': 'user', 'content': prompt}],
+                timeout=5.0, temperature=0.25, num_predict=40)
+            clean = re.sub(r"<think(?:ing)?>.*?</think(?:ing)?>", "", content, flags=re.DOTALL).strip()
+            return clean or "A.U.R.A. is online and ready."
         except Exception:
             return "A.U.R.A. is online and ready."
 

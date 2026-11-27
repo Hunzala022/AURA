@@ -11,25 +11,9 @@ class Tool:
     agent: str
     parameters: type[BaseModel]
     def execute(self, name, parameters):
-        try:
-            import json
-            import sentry_sdk
-            with sentry_sdk.start_span(
-                op="gen_ai.execute_tool",
-                description=f"execute_tool {name}",
-            ) as span:
-                span.set_data("gen_ai.operation.name", "execute_tool")
-                span.set_data("gen_ai.tool.name", name)
-                span.set_data("gen_ai.agent.name", self.agent)
-                span.set_data("gen_ai.tool.input", json.dumps(parameters) if isinstance(parameters, dict) else str(parameters))
-                res = import_module('agents.' + self.agent).TOOL_REGISTRY[name](parameters)
-                try:
-                    span.set_data("gen_ai.tool.output", json.dumps(res) if isinstance(res, (dict, list)) else str(res))
-                except Exception:
-                    pass
-                return res
-        except Exception:
-            return import_module('agents.' + self.agent).TOOL_REGISTRY[name](parameters)
+        # Air-gapped: no external telemetry. Tool execution is audited by the
+        # pipeline, not by a remote tracing SDK.
+        return import_module('agents.' + self.agent).TOOL_REGISTRY[name](parameters)
 TOOLS = {}
 def add(agent, name, required, **optional):
     fields = {k: (Text, ...) for k in required.split()}
@@ -42,20 +26,24 @@ for name in ('copy_file','move_file'): add('os_agent',name,'source destination')
 add('os_agent','file_size','path')
 add('os_agent','read_line','path number')
 add('os_agent','verify_file','path',expected_content=(str | None,None))
-add('os_agent','open_application','app_name window_title')
+add('os_agent','open_application','app_name',window_title=(str,''))
 add('os_agent','type_in_window','window_title text')
 add('os_agent','read_ui_tree','window_title')
 add('os_agent','click_ui_element','window_title element_name expected_element')
 add('os_agent','verify_window','window_title',expected_text=(str,''))
 add('browser_agent', 'open_url', 'url')
+add('browser_agent', 'open_browser', 'app_name')
 add('browser_agent', 'focus_browser_tab', 'tab_query', browser=(str, 'Chrome'))
 add('browser_agent','navigate_and_read','url')
 add('browser_agent','browser_click','url selector expected_selector')
 add('browser_agent','browser_fill','url selector',text=(str,...))
+add('browser_agent','send_web_message','app_name contact text',recipient_control_name=(str | None,None),search_bar_name=(str | None,None),message_box_name=(str | None,None))
 add('comm_agent','send_message','app_name contact text recipient_control_name',search_bar_name=(Text,'Search'),message_box_name=(Text,'Type a message'))
 add('comm_agent','read_latest_message','app_name')
 add('research_agent','search_files_by_name','directory pattern')
 add('research_agent','search_files_by_content','directory query',extension=(str,'.txt'))
+add('research_agent','research_web','query',site=(str,None),max_sources=(int,8))
+add('research_agent','fetch_source','url',max_chars=(int,4000))
 add('vision_agent','vision_locate_element','window_title element_description')
 add('vision_agent','capture_screenshot','output_path')
 AGENT_REGISTRY = {}

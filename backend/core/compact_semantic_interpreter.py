@@ -13,12 +13,13 @@ asks for the smallest sufficient object (empty arrays optional), keeps a bounded
 retry for recoverable transport/contract failures, and records the server's own
 timing counters so reliability is measured rather than assumed.
 """
-import json,re,time,urllib.request
+import json,re,time
+from core import inference
 from core.bilingual_semantic_bridge import (ASREvidence,CONSTRAINTS,OPERATIONS,ROLES,
     validate_proposal)
 
-ENDPOINT='http://127.0.0.1:11434/api/chat'
-MODEL='aura-qwen:latest'
+ENDPOINT=inference.AURA_INFERENCE_URL
+MODEL=inference.MODEL_NAME
 TOKEN=re.compile(r"https?://\S+|[\w-]+\.[A-Za-z]{1,8}|[\w]+(?:['\u2019][\w]+)?|[^\w\s]")
 
 def _enum(values):return {'type':'string','enum':list(values)}
@@ -118,16 +119,13 @@ class CompactSemanticInterpreter:
         self.timeout=timeout;self.attempts=attempts;self.last_profile={}
 
     def _request(self,messages,num_predict):
-        payload={'model':MODEL,'stream':False,'think':False,'format':SCHEMA,'messages':messages,
-                 'options':{'temperature':0,'seed':17,'num_ctx':4096,'num_predict':num_predict},'keep_alive':'20m'}
-        body=json.dumps(payload,ensure_ascii=False).encode()
-        class NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self,*args,**kwargs):return None
-        request=urllib.request.Request(ENDPOINT,data=body,headers={'Content-Type':'application/json'})
-        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
-        with opener.open(request,timeout=self.timeout) as response:raw=response.read(65537)
-        if len(raw)>65536:raise ValueError('Oversized interpretation response')
-        return json.loads(raw),len(body)
+        # Canonical local inference boundary: llama-server (8080) by default,
+        # Ollama only when AURA_INFERENCE_URL is explicitly configured to :11434.
+        body_size=len(json.dumps({'messages':messages,'num_predict':num_predict},ensure_ascii=False))
+        content,profile=inference.chat_json(
+            messages,schema=SCHEMA,timeout=self.timeout,temperature=0,num_predict=num_predict)
+        if not content.strip():raise ValueError('Empty interpretation response')
+        return {'message':{'content':content},**profile},body_size
 
     def warm(self):
         """Load the model without paying the cold start on the user's first command."""

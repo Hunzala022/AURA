@@ -10,13 +10,15 @@ import csv
 import fnmatch
 import sqlite3
 import time
+import json
 import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Dict, Any, List, Tuple, Optional, Set
+from urllib.parse import quote, urlparse
 
-# Optional PyMuPDF, pypdf, and python-docx integration
+# ---- Optional local-only document libraries (unchanged) ----
 try:
     import pymupdf as fitz  # PyMuPDF
     _HAS_PYMUPDF = True
@@ -950,10 +952,261 @@ def search_files_by_content(parameters: Dict[str, Any]) -> Tuple[bool, str]:
         return False, f"Error searching file contents: {e}"
 
 
+SOURCE_ICONS = {
+    'reddit.com': 'reddit',
+    'github.com': 'github',
+    'huggingface.co': 'huggingface',
+    'x.com': 'x',
+    'twitter.com': 'x',
+    'stackoverflow.com': 'stackoverflow',
+    'arxiv.org': 'arxiv',
+    'news.ycombinator.com': 'hackernews',
+    'youtube.com': 'youtube',
+    'wikipedia.org': 'wikipedia',
+}
+
+USER_AGENT = 'AURA-1.0/1.0 local research client'
+
+
+def _domain(url: str) -> str:
+    try:
+        return urlparse(url).netloc.casefold()
+    except Exception:
+        return ''
+
+
+def _decode_bing_redirect(url: str) -> str:
+    """Decode the real destination from Bing /ck/a redirect links."""
+    try:
+        if '/ck/a' not in url:
+            return url
+        parsed = urlparse(url)
+        u = None
+        for pair in parsed.query.split('&'):
+            if pair.startswith('u='):
+                u = pair[2:]
+                break
+        if not u:
+            return url
+        import base64
+        decoded = base64.urlsafe_b64decode(u + '===' if len(u) % 4 else u).decode('utf-8', 'replace')
+        if decoded.startswith(('http://', 'https://')):
+            return decoded.rstrip('!')
+        return url
+    except Exception:
+        return url
+
+
+def _source_icon(url: str) -> str:
+    domain = _domain(url)
+    for key, icon in SOURCE_ICONS.items():
+        if domain == key or domain.endswith('.' + key):
+            return icon
+    return 'web'
+
+
+def _clean_html(text: str, max_chars: int) -> str:
+    """Strip scripts/styles and collapse whitespace without interpreting markup."""
+    try:
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(text, 'html.parser')
+        for tag in soup(['script', 'style', 'noscript']):
+            tag.decompose()
+        text = soup.get_text(' ', strip=True)
+    except Exception:
+        text = re.sub(r'<[^>]+>', ' ', text)
+    text = re.sub(r'\s+', ' ', text).strip()
+    return text[:max_chars]
+
+
+def research_web(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
+    """
+    Deep web research across general search and named communities.
+    Fetches real pages (Reddit, GitHub, Hugging Face, X and other sites) and returns
+    structured sources. This is web-page retrieval, not an external API service.
+    """
+    params = parameters if isinstance(parameters, dict) else kwargs
+    query = (params.get('query') or '').strip()
+    site = (params.get('site') or '').strip().casefold()
+    try:
+        max_sources = int(params.get('max_sources') or 8)
+    except Exception:
+        max_sources = 8
+    if not query:
+        return False, 'Research query is required'
+    if max_sources < 1 or max_sources > 20:
+        return False, 'max_sources must be between 1 and 20'
+
+    sites = {'reddit': 'site:reddit.com', 'github': 'site:github.com',
+             'huggingface': 'site:huggingface.co', 'x': 'site:x.com',
+             'twitter': 'site:twitter.com'}
+    q = query
+    if site in sites:
+        q = sites[site] + ' ' + query
+    elif site:
+        q = f'site:{site} ' + query
+
+    try:
+        import requests
+        response = requests.get(
+            'https://html.duckduckgo.com/html/?q=' + quote(q),
+            headers={'User-Agent': USER_AGENT, 'Accept-Language': 'en-US,en'},
+            timeout=20,
+        )
+        response.raise_for_status()
+    except Exception as e:
+        return False, f'Web research unavailable: {type(e).__name__}'
+
+    hrefs = []
+    # Primary engine: DuckDuckGo HTML.
+    try:
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(response.text, 'html.parser')
+        for link in soup.select('a.result__a'):
+            href = link.get('href') or ''
+            title = link.get_text(' ', strip=True)
+            if not href:
+                continue
+            snippet = ''
+            parent = link.find_parent('div', class_='result')
+            if parent:
+                sn = parent.select_one('.result__snippet')
+                if sn:
+                    snippet = sn.get_text(' ', strip=True)
+            hrefs.append({'title': title, 'url': href, 'snippet': snippet})
+            if len(hrefs) >= max_sources:
+                break
+    except Exception as e:
+        return False, f'Research result parse failed: {type(e).__name__}'
+
+    # Resilient fallback chain for networks that bot-block scraped HTML engines.
+    if not hrefs:
+        # Engine 2: Bing HTML (works on some networks).
+        try:
+            from bs4 import BeautifulSoup
+            bing_url = 'https://www.bing.com/search?q=' + quote(q) + '&setlang=en'
+            bing_response = requests.get(
+                bing_url,
+                headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                                       'AppleWebKit/537.36 (KHTML, like Gecko) '
+                                       'Chrome/124.0.0.0 Safari/537.36',
+                         'Accept-Language': 'en-US,en'},
+                timeout=20,
+            )
+            bing_response.raise_for_status()
+            bs = BeautifulSoup(bing_response.text, 'html.parser')
+            for li in bs.select('li.b_algo'):
+                a = li.select_one('h2 a')
+                if not a:
+                    continue
+                href = a.get('href') or ''
+                title = a.get_text(' ', strip=True)
+                p = li.select_one('.b_caption p, .b_algoSlug')
+                snippet = p.get_text(' ', strip=True) if p else ''
+                hrefs.append({'title': title, 'url': href, 'snippet': snippet})
+                if len(hrefs) >= max_sources:
+                    break
+        except Exception:
+            hrefs = []
+
+    # Engine 3 (final): real Playwright-driven web search (Browser Agent tool).
+    # Works even when HTML engines return bot challenges (DDG 202 / Bing empty).
+    if not hrefs:
+        try:
+            from agents.browser_agent import web_search as _browser_web_search
+            _ok, _msg = _browser_web_search({'query': query, 'site': site or None,
+                                             'max_results': max_sources})
+            if _ok:
+                parsed = json.loads(_msg) if isinstance(_msg, str) else _msg
+                if isinstance(parsed, list):
+                    hrefs = [{'title': (r.get('title') or '')[:200],
+                              'url': r.get('url') or '',
+                              'snippet': (r.get('snippet') or '')[:300]}
+                             for r in parsed if r.get('url')]
+        except Exception:
+            hrefs = []
+
+    rows = []
+    for row in hrefs:
+        url = row['url']
+        if url.startswith('/'):
+            continue
+        if url.startswith('//'):
+            url = 'https:' + url
+        url = _decode_bing_redirect(url)
+        if not url.startswith(('http://', 'https://')):
+            continue
+        rows.append({
+            'title': row['title'][:200],
+            'url': url,
+            'domain': _domain(url),
+            'icon': _source_icon(url),
+            'snippet': row['snippet'][:300],
+        })
+
+    payload = {'query': query, 'site': site or None, 'sources': rows, 'source_count': len(rows)}
+    return True, json.dumps(payload, ensure_ascii=False)
+
+
+def _is_public_http_url(url: str) -> bool:
+    """Reject loopback, link-local, private and non-public hosts for outbound fetches."""
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+            return False
+        host = parsed.hostname.casefold().strip('.')
+        if host in ('localhost', '127.0.0.1', '::1', '0.0.0.0'):
+            return False
+        if host.endswith('.local') or host.endswith('.localhost'):
+            return False
+        import ipaddress
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                return False
+        except ValueError:
+            pass
+        return True
+    except Exception:
+        return False
+
+
+def fetch_source(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
+    """Fetch one source page and return cleaned, length-bounded text."""
+    params = parameters if isinstance(parameters, dict) else kwargs
+    url = (params.get('url') or '').strip()
+    if not _is_public_http_url(url):
+        return False, 'A public http(s) URL is required'
+    try:
+        max_chars = int(params.get('max_chars') or 4000)
+        max_chars = max(200, min(max_chars, 12000))
+    except Exception:
+        max_chars = 4000
+    try:
+        import requests
+        response = requests.get(
+            url,
+            headers={'User-Agent': USER_AGENT, 'Accept-Language': 'en-US,en'},
+            timeout=25,
+        )
+        response.raise_for_status()
+        content_type = response.headers.get('content-type', '')
+        if 'text' not in content_type and 'html' not in content_type:
+            return False, f'Unsupported content type: {content_type}'
+        text = _clean_html(response.text, max_chars)
+    except Exception as e:
+        return False, f'Source fetch unavailable: {type(e).__name__}'
+    if not text:
+        return False, 'Source returned no readable text'
+    return True, text
+
+
 # TOOL REGISTRY strictly aligned with backend/core/tools.py canonical contract
 TOOL_REGISTRY = {
     "search_files_by_name": search_files_by_name,
     "search_files_by_content": search_files_by_content,
+    "research_web": research_web,
+    "fetch_source": fetch_source,
 }
 
 
@@ -983,6 +1236,20 @@ class ResearchToolProvider:
             "extension": extension,
             "output": message
         }
+
+    def research_web(self, query: str, site: Optional[str] = None, max_sources: int = 8) -> Dict[str, Any]:
+        success, message = research_web({'query': query, 'site': site, 'max_sources': max_sources})
+        parsed = {}
+        if success:
+            try:
+                parsed = json.loads(message)
+            except Exception:
+                parsed = {'sources': message}
+        return {'success': success, 'query': query, 'result': parsed}
+
+    def fetch_source(self, url: str, max_chars: int = 4000) -> Dict[str, Any]:
+        success, message = fetch_source({'url': url, 'max_chars': max_chars})
+        return {'success': success, 'url': url, 'text': message}
 
     def read_document(self, path: str, page: Optional[int] = None, max_chars: int = 4000) -> Dict[str, Any]:
         doc = DocumentExtractor.extract_document(path)

@@ -115,7 +115,7 @@ export class MockAuraBackendAdapter implements AuraBackendAdapter {
           totalSteps: 2,
           description: 'Execute planned steps with verified outcome',
           specialistRole: isHighRisk ? 'file_os' : 'research',
-          toolName: isHighRisk ? 'delete_file' : 'execute_research',
+          toolName: isHighRisk ? 'delete_file' : 'research_web',
           status: 'pending',
         },
       ],

@@ -1,0 +1,413 @@
+INDEPENDENT TECHNICAL AUDIT & ARCHITECTURE REVERSE-ENGINEERING
+AI & Edge-Agent Deep Research Report:
+Batch 2 Audit of 9 Instagram Reels
+Complete extraction, primary-source verification, and critical fact-checking of 9 AI-
+focused Instagram Reels (November 18–25, 2026), featuring a dedicated engineering
+reverse-engineering of @builtbynus 's high-speed Windows 11 JARVIS desktop voice and
+GUI-action assistant.
+Scope: 9 Instagram Reels
+Compiled: November 25, 2026
+Special Deep Dive: Reel #4 Reverse-Engineering
+Sources: arXiv, Hugging Face, Official Blogs & Win32 APIs
+Executive Overview
+These 9 reels capture four fast-moving fronts in late-November 2026 AI engineering:
+provenance-preserving agent memory (MIRIX-2.0), harness-tuned & looped local
+coding models ( Qwen3.8-27B-pi-adapted , Inkling-2-Mini , Olala Mini 7A1B , and
+Jetson-hosted Senik ), low-latency full-duplex & multilingual voice AI (Zyphra ZONOS3-
+Mini and Fish Audio Live 3 ), and sub-second Windows desktop automation
+( JARVIS ). Primary-source verification confirms most headline architectures are real and
+open-weight, while surfacing key real-world caveats omitted from short-form videos—
+including self-owned enterprise case studies, non-standard runtimes, live-agent looping
+bugs, and DM-gated demos.
+Contents
+1. Executive Synthesis & Top Fact-Check Caveats
+2
+2. Complete 9-Reel Master Index
+3
+3. Special Deep Dive: Reverse-Engineering Reel #4 (JARVIS Windows Assistant)
+4
+4. Detailed Audit: Memory, Frontier Evaluation & Local Models (#1, #2, #3, #5, #6, #7)
+5
+5. Detailed Audit: Multilingual & Full-Duplex Voice AI (#8, #9)
+8
+6. Consolidated Primary Sources & Reference Links
+8
+
+Page 2 of 9
+AI & Edge-Agent Deep Research Report (Batch 2 · 9 Reels)
+1. Executive Synthesis & Top Fact-Check Caveats
+All 9 reels in this batch were posted between November 18 and November 25, 2026. Eight of
+the nine correspond to verifiable research papers, open-weight model releases, or commercial
+API launches; Reel #4 ( @builtbynus 's Windows 11 JARVIS app) is a DM-gated demo with no
+public repository, making architectural reverse-engineering essential to separate genuine
+systems optimization from demo theater.
+Figure 1: Verified benchmark improvements reported in primary papers and model cards across Batch 2 reels
+(sources: arXiv:2611.12068, Hugging Face harness-hub, Thinking Machines Lab).
+Five Critical Caveats Uncovered by Primary-Source Verification
+OVHcloud Olala's "Qwant production proof" & runtime lock-in (#3): While OVHcloud reports
+20% faster responses and 3x lower costs at Qwant, ActuIA notes Qwant is 75% owned by
+OVHcloud's founders (the Klaba family) with no unnamed baseline disclosed. Additionally,
+independent Apple Silicon testing confirms Olala's hybrid Mamba-3 architecture does not run on
+standard upstream llama.cpp yet.
+Inkling-2-Mini live-agent gap & 32 GB RAM requirement (#7): Although Inkling-2-Mini scores
+79.2% on SWE-bench Verified, its ~20 GB mixed NVFP4/MXFP8 checkpoint officially requires 32
+GB+ RAM/VRAM (not 16 GB as implied by on-screen reel graphics), and MindStudio's live
+debugging audit observed it looping for over an hour on a real pricing bug.
+Zyphra ZONOS3-Mini self-authored benchmark & quality trade-off (#8): MarkTechPost's
+review highlights that Zyphra built ZTTS2-Eval itself, its score drops sharply from 66.2 (speaker-
+embedding mode) to 44.7 (reference-clip mode), and its clean-set MSR-UTMOS audio quality
+(3.07) trails Fish S2 Pro (3.16) and Qwen3-TTS 1.7B (3.54).
+
+Page 3 of 9
+AI & Edge-Agent Deep Research Report (Batch 2 · 9 Reels)
+Fish Audio Live 3 language & benchmark limits (#9): While Fish Audio's Agents platform
+supports multilingual cascaded pipelines, its headline 186 ms full-duplex Live 3 model is
+currently English-only with no published public benchmark scores yet, and promotional pricing
+($0.035/min) doubles to $0.07/min after December 31, 2026.
+OpenAI perplexity speed-limit comparability (#2): OpenAI's Nov 23 post proposes perplexity
+as a shared safety yardstick, but technical critiques note perplexity cannot be compared across
+labs with different tokenizers or datasets without a sealed, normalized bits-per-byte corpus—
+and no binding limit exists.
+2. Complete 9-Reel Master Index
+All 9 submitted Instagram Reels are indexed below in original order with creator handle,
+approximate post date, core topic, and primary-source verification status.
+#
+Creator & Date
+Subject / Featured Tool
+Category
+Verification
+1
+@dankaipapers
+(~Nov 18)
+MIRIX-2.0 Multi-Agent Memory
+(AutoDream)
+Agent Memory
+Verified (arXiv +
+GH)
+2
+@ninzaverse
+(~Nov 24)
+OpenAI Internal Perplexity Chart &
+2027
+AI Safety /
+Policy
+Verified (OpenAI
+Blog)
+3
+@ninzaverse
+(~Nov 24)
+OVHcloud Olala Mini 7A1B (CPU
+MoE)
+Edge / CPU
+LLM
+Verified (caveats)
+4
+@builtbynus
+(~Nov 23)
+JARVIS Windows 11 Voice & GUI
+Assistant
+Desktop Agent
+DM-gated;
+reverse-eng.
+5
+@askantis.ch
+(~Nov 22)
+Qwen3.8-27B-pi-adapted (~600
+MB RL LoRA)
+Coding Agent
+Verified (HF +
+GGUF)
+6
+@senik_perez
+(~Nov 23)
+Senik 1.7B Edge AI on Jetson Orin
+Nano
+Edge / Voice AI
+Partial (LFM3 HF
+live)
+7
+@ninzaverse
+(~Nov 23)
+Thinking Machines Inkling-2-Mini
+(Looped)
+Local Coding
+LLM
+Verified (32GB
+caveat)
+8
+@aiguruji97
+(~Nov 19)
+Zyphra ZONOS3-Mini (35/43-lang
+TTS)
+Voice AI (TTS)
+Verified (caveats)
+9
+@aiguruji97
+(~Nov 19)
+Fish Audio Live 3 & Voice Agents
+Full-Duplex
+Voice
+Verified (EN-only)
+
+Page 4 of 9
+AI & Edge-Agent Deep Research Report (Batch 2 · 9 Reels)
+3. Special Deep Dive: Reverse-Engineering Reel #4 (JARVIS
+Windows Assistant)
+Creator: @builtbynus · ~Nov 23, 2026 · View Reel · Distribution: DM-gated ("comment JARVIS", no public
+GitHub repo found)
+Observed Behavior in the Reel (Ground Truth)
+Because @builtbynus shows no source code, backend logs, or public GitHub repository, we
+first isolate the exact UI states observed on Windows 11: a compact, top-center floating dark
+pill (Dynamic Island style) sits over Windows 11 Notepad. It transitions through four visible
+states— Thinking (glowing orb) → super fast (rapidly inserting "I just built an app that lets
+you type at the speed of light" into Notepad) → done (with live audio waveform) → Acting
+displaying "Now do click don't save" —which immediately clicks the native Don't save
+button on Notepad's unsaved-changes modal and collapses back to a circular idle icon.
+1. Audio + VAD
+Global Hotkey
+Silero VAD trim
+~20–50 ms
+2. Ultra-Fast STT
+Groq Whisper Turbo
+(216x RT) / Stream
+~120–250 ms
+3. Intent Router
+Dictate vs. Act?
+Fast LLM / Regex
+~80–180 ms
+4A. Instant Text Inject
+Clipboard Ctrl+V / SendInput
+< 5 ms (KEYEVENTF_UNICODE)
+4B. OS UI Automation
+UIAutomationCore Tree
+~15 ms (InvokePattern)
+Figure 2: Reverse-engineered dual-path Windows 11 execution pipeline explaining sub-second dictation and modal
+button clicks without vision-model latency.
+Why It Is So Fast: 4 Core Engineering Mechanisms
+1. Sub-300 ms Speech-to-Text (Avoiding Slow Batch Pipelines): Instead of running heavy FP16
+Whisper locally on CPU (2–5 seconds), fast desktop dictation tools stream microphone PCM
+audio through Voice Activity Detection (VAD) and hit hardware-accelerated endpoints such as
+Groq's Whisper Large v3 Turbo (216x real-time speed factor at $0.04/hr—transcribing a 3-
+second sentence in ~15 ms of compute plus network RTT) or streaming WebSocket ASR.
+2. Zero-Delay Text Injection (No Simulated Typing): Slow automation scripts emit individual
+keystrokes with sleep timers. Instant injection uses either atomic clipboard swapping (save
+clipboard → copy text → send Ctrl+V → restore clipboard in <5 ms) or the native Win32
+SendInput API with KEYEVENTF_UNICODE , which dispatches VK_PACKET messages directly
+into the foreground thread's message queue without keyboard-layout overhead.
+3. Windows UI Automation (Accessibility Tree) Instead of Screenshots + VLM: Vision-based
+computer-use agents take a 1080p screenshot, upload it to a Vision-Language Model (2–6
+seconds), and guess (x, y) coordinates. On Windows 11, native modals like Notepad's "Don't
+save" dialog expose every button's exact Name property through Microsoft UI Automation
+( UIAutomationCore.dll ). Querying only the active foreground window's control tree takes
+
+Page 5 of 9
+AI & Edge-Agent Deep Research Report (Batch 2 · 9 Reels)
+~10–30 ms, and calling IInvokeProvider::Invoke clicks the button deterministically without
+moving the mouse or invoking vision inference (the same principle used by open-source tools
+like AIBridge's Windows dialog helper and Devolutions Jiffshot).
+4. Lightweight Dual-Mode Routing & Non-Focus-Stealing Overlay: The floating pill uses a native
+Win32 WS_EX_NOACTIVATE | WS_EX_TOPMOST window (via Tauri, Electron, or C#/WinUI) so
+activating the pill never steals keyboard focus from Notepad. A fast small LLM or regex/classifier
+routes pure speech straight to Path 4A (text inject) and command phrases ("click don't save") to
+Path 4B ( Acting state + UIA tree match).
+What Other Capabilities This Exact Architecture Unlocks (and Its Limits)
+Capability
+How the Same Pipeline Executes It
+Real-World Limitation
+Universal Dictation
+Injects cleaned, punctuated text into any
+focused editor (VS Code, Slack, Chrome,
+Word) via Ctrl+V or SendInput .
+Blocked on Admin/elevated
+windows unless the app
+runs elevated (Windows
+UIPI).
+Selected-Text
+Rewriting
+Sends Ctrl+C silently, reads highlighted
+text, transforms it via fast LLM (fix
+grammar, translate, format), pastes back.
+Adds 300–800 ms LLM
+latency depending on
+output length.
+Modal & Dialog
+Handling
+Reads foreground Win32/WinUI controls
+via UIA and triggers InvokePattern on
+Save, Cancel, Allow, or Delete buttons.
+Fails on custom-drawn
+DirectX/OpenGL/Canvas UIs
+lacking UIA providers.
+Multi-Step App Control
+Combines UIA tree JSON (element IDs,
+roles, names) with a fast tool-calling LLM
+to fill forms, toggle switches, and switch
+tabs.
+Complex web apps with
+deeply nested DOMs can
+produce noisy UIA trees.
+Voice-to-CLI / MCP
+Routes developer voice intents directly to
+local shell commands, file search, or MCP
+servers without touching GUI pixels.
+Requires confirmation
+guards before destructive
+shell or file actions.
+4. Detailed Audit: Memory, Frontier Evaluation & Local Models
+Reel #1 — MIRIX-2.0: Multi-Agent Memory System
+Creator: @dankaipapers · ~Nov 18, 2026 · View Reel
+What the reel claims: MIRIX AI built a word-for-word agent memory using six typed memory
+agents (events, facts, skills, etc.), a provenance map linking every fact back to its exact record,
+and an offline AutoDream pass that merges duplicate entities without rewriting records—hitting
+91.4% on LoCoMo.
+
+Page 6 of 9
+AI & Edge-Agent Deep Research Report (Batch 2 · 9 Reels)
+Deep-research verification: Fully verified in arXiv:2611.12068 (Nov 9, 2026) and open-source
+code at Mirix-AI/MIRIX. Separating a typed evidence plane from a provenance hypergraph lifts
+LoCoMo from 85.7% (flat) → 88.4% (+hypergraph) → 91.4% (+AutoDream), reaches 72.6% on
+LongMemEval-S (+14.3 pts over the strongest baseline), and hits 83.0%/71.0% on
+MemoryAgentBench single/multi-hop QA without fine-tuning.
+Practical takeaway: Keeping immutable raw records while consolidating only graph anchors
+solves the classic "lossy summary drift" problem where agents overwrite names, dates, or
+counts over long horizons.
+Reel #2 — OpenAI's Internal Perplexity Chart & 2027 AI Progress
+Creator: @ninzaverse · ~Nov 24, 2026 · View Reel
+What the reel claims: OpenAI revealed an internal perplexity chart tracking capability growth
+better than saturated benchmarks, warned that AI-assisted pre-training research could
+accelerate progress by 2027 beyond current safety evals, and sparked debate on whether this
+is a genuine safety speed limit or a move to slow rivals.
+Deep-research verification: Confirmed via OpenAI Chief Scientist Jakub Pachocki's Nov 23,
+2026 essay "Perplexity and Intelligence", covered by TechCrunch and Fortune. OpenAI plotted
+cross-entropy loss (log perplexity) on a held-out internal codebase since GPT-3.5 and
+suggested a pre-training research acceleration "as soon as 2027."
+Caveats: Perplexity depends heavily on tokenizer vocabulary and training corpus overlap;
+independent analyses note cross-lab coordination would first require a sealed bits-per-byte
+standard, and the proposal sets no binding threshold or enforcement mechanism.
+Reel #3 — OVHcloud Olala Mini 7A1B (CPU-Friendly Hybrid MoE)
+Creator: @ninzaverse · ~Nov 24, 2026 · View Reel
+What the reel claims: OVHcloud's Olala Mini 7A1B is a free 7B MoE model (1B active per
+token) hitting up to 50 tok/s on CPU (≥16 GB RAM, official builds required), already deployed by
+Qwant for 20% faster responses and 3x lower costs.
+Deep-research verification: Confirmed via OVHcloud's announcement (released Nov 19, 2026
+under Apache-2.0 as OVHaiLLM/Olala-v1.0-mini-7A1B , trained on 12.8T tokens across
+European supercomputers JUPITER, Jean Zay, and MeluXina). Crucially, Towards AI explains its
+real secret: 29 of its 36 layers are Mamba-3 state-space layers and only 7 use attention,
+shrinking a 32K-context KV cache to just 1.3 GB.
+Caveats: Independent Mac M4 testing achieved 56 tok/s (vs. 72 tok/s claimed on M5) but warns
+it does not run on standard llama.cpp yet; ActuIA also notes OVHcloud published speeds
+without standard reasoning benchmark tables and that Qwant is 75% owned by OVHcloud's
+founders.
+
+Page 7 of 9
+AI & Edge-Agent Deep Research Report (Batch 2 · 9 Reels)
+Reel #5 — Qwen3.8-27B-pi-adapted (~600 MB RL LoRA Inside pi )
+Creator: @askantis.ch · ~Nov 22, 2026 · View Reel
+What the reel claims: A ~600 MB LoRA adapter trained via reinforcement learning inside the
+pi coding agent lifted Qwen3.8-27B from 39% to 65% on hard coding tasks in under half the
+steps.
+Deep-research verification: Confirmed live at harness-hub/Qwen3.8-27B-pi-adapted and
+GGUF for llama.cpp (Nov 21, 2026). Official card metrics match closely: SWE-bench Pro (hard
+51): 39.2% → 64.7% (+25.5 pts; 15 newly solved, 2 lost) and Terminal-Bench 2.1: 39.5% →
+55.8% (+16.3 pts), matching max-thinking base accuracy with ~4.5x fewer generated tokens
+and under half the turns.
+Practical takeaway: Harness-specific RL LoRAs are emerging as one of the highest-ROI ways to
+upgrade local coding agents without moving to a larger base checkpoint.
+Reel #6 — Senik (1.7B Autonomous Edge AI on Jetson Orin Nano)
+Creator: @senik_perez (with @jesusaura999) · ~Nov 23, 2026 · View Reel
+What the reel claims: An offline 15W NVIDIA Jetson Orin Nano (8 GB) running a 1.7B LLM
+( Quantum 1.7B ) at 47.0 tok/s in 518.1 MB VRAM, a fine-tuned 44.1 kHz Ming-3.0-TTS-0.5B
+LoRA with native laughter/sighs, Kokoro-82M , Whisper wake-word, 60 FPS animated face, and
+44/50 on SWE-Doctor S* .
+Deep-research verification: Lysandra999/Senik-Quantum-LFM3-1.7B-GGUF and its HF
+Showcase are verified live—revealing the brain is a persona-grounded fine-tune of LiquidAI's
+LFM3-1.7B (1.1 GB Q4_K_M GGUF).
+Caveats: The exact Senik-Ming-3.0-TTS-0.5B repo and the custom SWE-Doctor S*
+benchmark (44/50) did not surface in public web indexes during this audit, and 518.1 MB VRAM
+reflects aggressive quantization/offloading smaller than the standard 1.1 GB Q4_K_M file.
+Reel #7 — Thinking Machines Lab: Inkling-2-Mini (Looped Transformer)
+Creator: @ninzaverse · ~Nov 23, 2026 · View Reel
+What the reel claims: Inkling-2-Mini pairs 27B total / 3.4B active parameters with looped
+transformers and native 4-bit training to reach 79.2 on SWE-bench Verified under Apache 2.0.
+Deep-research verification: Confirmed via Thinking Machines Lab, Model Card, and Hugging
+Face (released Nov 20, 2026; Apache 2.0; 1M context; multimodal). Exact specs: 26.4B total /
+3.4B active (~5.4B effective active via looping the middle 12 of 24 layers three times = 48
+effective layer passes), scoring 79.2% SWE-bench Verified, 77.9% SWE-bench Pro v2 Hard,
+and 48.2% DeepSWE v1.1.
+Caveats: Ships as a ~20 GB mixed NVFP4/MXFP8 checkpoint requiring 32 GB+ RAM/VRAM
+(DGX Spark or 32 GB+ Apple Silicon; Unsloth GGUF also available). In MindStudio's live agent
+
+Page 8 of 9
+AI & Edge-Agent Deep Research Report (Batch 2 · 9 Reels)
+test, it looped for over an hour without resolving a tiered-pricing bug—underscoring benchmark
+vs. live-debugging divergence.
+5. Detailed Audit: Multilingual & Full-Duplex Voice AI
+Reel #8 — Zyphra ZONOS3-Mini (Compact Zero-Shot Multilingual TTS)
+Creator: @aiguruji97 · ~Nov 19, 2026 · View Reel
+What the reel claims: Showcases untouched speech output from Zyphra's Zonos3-Mini
+evaluated on the 35-language ZTTS2-Eval clean set.
+Deep-research verification: Confirmed via Zyphra's official release (Nov 9, 2026) and
+MarkTechPost: an Apache-2.0 MoE TTS model (~800M total / 100M active parameters)
+supporting 43 languages (evaluated on 35 clean / 20 in-the-wild languages in ZTTS2-Eval) that
+can clone voices locally on a laptop or browser, scoring 66.2 on ZTTS2 Capability Index (7.79
+WER, 83.4 speaker similarity) vs. Fish S2 Pro (61.7).
+Caveats: Zyphra authored ZTTS2-Eval; using raw reference-clip mode instead of speaker
+embeddings drops the index from 66.2 to 44.7, and clean-set perceptual quality (MSR-UTMOS
+3.07) trails Qwen3-TTS 1.7B (3.54).
+Reel #9 — Fish Audio Live 3 & Voice Agents (Full-Duplex Turn-Taking)
+Creator: @aiguruji97 · ~Nov 19, 2026 · View Reel
+What the reel claims: Fish Audio Voice Agents deliver full-duplex turn-taking where callers can
+interrupt mid-sentence, listening in any language, grounding answers in user docs, and acting
+through tools.
+Deep-research verification: Confirmed via Fish Audio Live 3 and Fish Audio Voice Agents
+(launched Nov 10, 2026). Live 3 learns conversational turn-taking from real human audio rather
+than silence timers, reacting in as little as 186 ms while separating casual backchanneling from
+true interruptions.
+Caveats: Per MarkTechPost, the full-duplex Live 3 model is currently English-only (multilingual
+support relies on the cascaded agent stack), no public benchmark table is published yet, and
+pricing rises from $0.035/min to $0.07/min after December 31, 2026.
+6. Consolidated Primary Sources & Reference Links
+All external benchmarks, model architectures, Win32 API specifications, and caveats in this
+report are grounded in the verified sources below:
+1. MIRIX-2.0 Paper (arXiv:2611.12068): https://arxiv.org/abs/2611.12068 · GitHub:
+https://github.com/Mirix-AI/MIRIX
+
+Page 9 of 9
+AI & Edge-Agent Deep Research Report (Batch 2 · 9 Reels)
+2. OpenAI — Perplexity and Intelligence (Nov 23, 2026): https://openai.com/index/perplexity-and-
+intelligence/
+3. OpenAI Perplexity Coverage & Critique: https://techcrunch.com/2026/11/22/openais-chief-scientist-
+has-thoughts-on-how-to-limit-ai-development/ · https://fortune.com/2026/11/24/openai-chief-
+scientist-thinks-perplexity-might-be-the-key-to-coordinating-an-ai-slowdown/ ·
+https://medium.com/@kaleemullahyounas123/openai-wants-llm-perplexity-to-be-ais-speed-limit-
+6a8bd580eff2
+4. OVHcloud Olala Mini 7A1B Official Press & Qwant Partnership:
+https://corporate.ovhcloud.com/asia/newsroom/news/ovh-olala-mini/ ·
+https://corporate.ovhcloud.com/en/newsroom/news/qwant-shadow-eusp-ovhcloud-alliancy/
+5. Olala Mini Technical & Independent Audits: https://pub.towardsai.net/europes-new-6-8b-ai-model-
+uses-attention-in-only-7-of-its-36-layers-d79cb524479c ·
+https://note.com/hacklog_stealth/n/nd3992065d7fb?hl=en ·
+https://www.actuia.com/en/news/ovhcloud-unveils-olala-mini-its-first-llm-speeds-no-scores/
+6. Groq Whisper Large v3 Turbo (216x RT): https://console.groq.com/docs/model/whisper-large-v3-
+turbo
+7. Microsoft Win32 SendInput & KEYEVENTF_UNICODE: https://learn.microsoft.com/en-
+us/windows/win32/api/winuser/ns-winuser-keybdinput
+8. Microsoft UI Automation & IInvokeProvider::Invoke: https://learn.microsoft.com/en-
+us/windows/win32/winauto/uiauto-uiautomationoverview · https://learn.microsoft.com/en-
+us/windows/win32/api/uiautomationcore/nn-uiautomationcore-iinvokeprovider
+9. Open-Source Windows Dialog & UIA CLI References:
+https://github.com/liyingsong99/AIBridge/blob/main/Doc~/CommandExamples.en.md ·
+https://github.com/Devolutions/jiffshot/blob/master/README.md
+10. Qwen3.8-27B-pi-adapted (HF & GGUF): https://huggingface.co/harness-hub/Qwen3.8-27B-pi-
+adapted · https://huggingface.co/harness-hub/Qwen3.8-27B-pi-adapted-GGUF
+11. Senik Edge AI (Lysandra999 HF): https://huggingface.co/Lysandra999/Senik-Quantum-LFM3-1.7B-
+GGUF/tree/main · https://huggingface.co/spaces/Lysandra999/Senik-Quantum-1.7B-
+Showcase/discussions
+12. Thinking Machines Lab Inkling-2-Mini: https://thinkingmachines.ai/news/inkling-2-mini/ ·
+https://thinkingmachines.ai/model-card/inkling-2-mini/ ·
+https://huggingface.co/thinkingmachines/Inkling-2-Mini · https://huggingface.co/unsloth/Inkling-2-
+Mini-GGUF · https://www.mindstudio.ai/blog/inkling-2-mini-benchmarks
+13. Zyphra ZONOS3-Mini: https://www.zyphra.com/our-work/zonos3-mini ·
+https://www.marktechpost.com/2026/11/10/zyphra-zonos3-mini-open-source-tts/
+14. Fish Audio Live 3 & Voice Agents: https://fish.audio/live3/ · https://fish.audio/agents/ ·
+https://www.marktechpost.com/2026/11/10/fish-audio-live-3-full-duplex-voice-model/

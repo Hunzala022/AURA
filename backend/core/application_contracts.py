@@ -32,6 +32,12 @@ class Settings:
     output_device: int | None = None
     push_to_talk: bool = True
     speech_acknowledgement: bool = True
+    # Opt-in hands-free conversation: when enabled (explicitly by the user in
+    # settings), AURA automatically re-opens the microphone after it finishes
+    # speaking, so a conversation flows without re-pressing push-to-talk.
+    # The mic is NEVER opened while this is off, and closing AURA (or muting)
+    # always stops listening. Default OFF preserves the privacy invariant.
+    continuous_voice: bool = False
 
     def __post_init__(self):
         if type(self.version) is not int or self.version != 1:
@@ -48,6 +54,7 @@ class Settings:
             if device is not None and (type(device) is not int or not 0<=device<=1024):raise ValueError('Invalid audio device')
         if self.push_to_talk is not True:raise ValueError('Only explicit push-to-talk is supported')
         if type(self.speech_acknowledgement) is not bool:raise ValueError('Invalid acknowledgement setting')
+        if type(self.continuous_voice) is not bool:raise ValueError('continuous_voice must be boolean')
 
 class EventKind(str, Enum):
     TASK_STATE = 'task.state'

@@ -16,36 +16,17 @@ import time
 import urllib.request
 from pathlib import Path
 from aiohttp import web, WSMsgType
-import sentry_sdk
-from sentry_sdk.integrations.aiohttp import AioHttpIntegration
-
-is_prod = os.environ.get("ENV") == "production" or os.environ.get("ENVIRONMENT") == "production"
-sentry_dsn = os.environ.get(
-    "SENTRY_DSN",
-    "https://d32fdd353f397c5b2d4fbccde1d11746@o4512454006931456.ingest.us.sentry.io/4512454143770624",
-)
-if sentry_dsn:
-    sentry_sdk.init(
-        dsn=sentry_dsn,
-        integrations=[AioHttpIntegration()],
-        traces_sample_rate=0.1 if is_prod else 1.0,
-        environment=os.environ.get("SENTRY_ENVIRONMENT", "production" if is_prod else "development"),
-        release=os.environ.get("SENTRY_RELEASE", "aura-backend@1.0.0"),
-        data_collection={
-            "gen_ai": {"inputs": True, "outputs": True},
-        },
-    )
-
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from core.application import ApplicationService, TaskState
+from core.application import ApplicationService, TaskState, FastPathClassifier
 from core.application_api import ApplicationAPI, _value
 try:
     from core.approval import ApprovalDecision, ApprovalResponse
 except ImportError:
     from core.application import ApprovalDecision, ApprovalResponse
 from core.application_contracts import TaskRequest, Settings
+from uuid import uuid4
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("aura-backend")
@@ -150,7 +131,7 @@ class AuraBackendServer:
                 sid = self.app_service.start_voice()
                 return web.json_response({"ok": True, "result": {"session_id": sid, "state": "LISTENING"}})
             except Exception as e:
-                sentry_sdk.capture_exception(e)
+                logger.debug("RPC failure: %s", e)
                 logger.warning(f"start_voice error: {e}")
                 return web.json_response({"ok": False, "error": {"code": "voice_start_failed", "message": str(e)}}, status=500)
 
@@ -163,7 +144,7 @@ class AuraBackendServer:
                     self.app_service.stop_speech()
                 return web.json_response({"ok": True, "result": {"success": True}})
             except Exception as e:
-                sentry_sdk.capture_exception(e)
+                logger.debug("RPC failure: %s", e)
                 return web.json_response({"ok": False, "error": {"code": "voice_stop_failed", "message": str(e)}}, status=500)
 
         if method == "cancel_voice":
@@ -175,7 +156,7 @@ class AuraBackendServer:
                     self.app_service.stop_speech()
                 return web.json_response({"ok": True, "result": {"success": True}})
             except Exception as e:
-                sentry_sdk.capture_exception(e)
+                logger.debug("RPC failure: %s", e)
                 return web.json_response({"ok": False, "error": {"code": "voice_cancel_failed", "message": str(e)}}, status=500)
 
         # Standard ApplicationAPI Call
@@ -183,7 +164,7 @@ class AuraBackendServer:
             result = self.api.call(method, payload)
             return web.json_response(result)
         except Exception as e:
-            sentry_sdk.capture_exception(e)
+            logger.debug("RPC failure: %s", e)
             logger.exception(f"Error handling RPC method {method}")
             return web.json_response({"ok": False, "error": {"code": "internal_error", "message": str(e)}}, status=500)
 
@@ -218,142 +199,56 @@ class AuraBackendServer:
                     })
         return approvals
 
-    def _generate_conversational_reply(self, prompt: str, conversation_id: str = None) -> str:
-        cid = conversation_id or "conv_aura_main"
-        try:
-            import sentry_sdk.ai
-            sentry_sdk.ai.set_conversation_id(cid)
-        except Exception:
-            pass
-
+    def _generate_conversational_reply(self, prompt: str, conversation_id: str = None, language: str = 'auto') -> str:
+        """Conversational reply over the canonical local inference path (no telemetry)."""
+        from core import inference
+        from core.voice_language import LanguageResolver
+        resolved = LanguageResolver().resolve(prompt or '', detected=None)
+        chosen = resolved.language.value if language == 'auto' else language
+        if chosen == 'english':
+            directive = "The user is speaking English. Reply ONLY in clear natural English, with no Roman Urdu words."
+            fallback = "Yes, I can hear you clearly. What would you like me to do?"
+        else:
+            directive = "The user is speaking Roman Urdu. Reply ONLY in authentic Roman Urdu using Latin English alphabet letters."
+            fallback = "Ji bilkul, main aapko sun raha hoon. Bataiye, kya madad karoon?"
         sys_prompt = (
             "You are AURA (Air-gapped Unified Responsive Agent), a powerful local AI assistant and desktop coordinator. "
             "Your brain, model weights, and reasoning run 100% locally and privately on the user's workstation with zero cloud leaks. "
-            "You have sub-agents and deterministic tools to control the OS, automate browsers (including opening WhatsApp Web, YouTube, websites), manage files, and execute desktop actions. "
-            "Never say you cannot open the browser or WhatsApp due to being air-gapped; your brain is private, but your sub-agents can automate browser and OS tasks freely. "
+            "You have sub-agents and deterministic tools to control the OS, automate any browser and any app or website (for example WhatsApp, Facebook, YouTube, Gmail, GitHub, or any URL), manage files, and execute desktop actions. "
+            "Never say you cannot open the browser or an app due to being air-gapped; your brain is private, but your sub-agents can automate browser and OS tasks freely. "
             "Respond naturally, warmly, and concisely in 1 to 2 spoken sentences without markdown asterisks or bullet points. "
-            "If the user speaks English, respond in clear natural English. "
-            "If the user speaks Roman Urdu, Hindi, or Urdu, respond EXCLUSIVELY in authentic Roman Urdu using Latin English alphabet letters (e.g. 'Ji bilkul, main aapki poori madad karoonga'). NEVER output Devanagari Hindi or Arabic Urdu script."
+            + directive + " NEVER output Devanagari or Arabic script."
         )
-
-        input_msgs = [{"role": "user", "parts": [{"type": "text", "content": prompt}]}]
-        inf_url = os.environ.get("AURA_INFERENCE_URL", "http://127.0.0.1:8080").rstrip("/")
-        use_chat_completions = ":8080" in inf_url or "/v1" in inf_url
-        model_name = "aura-4b" if use_chat_completions else "aura-qwen:q4"
-        provider_name = "llama.cpp" if use_chat_completions else "ollama"
-
-        with sentry_sdk.start_span(
-            op="gen_ai.invoke_agent",
-            description="invoke_agent AURA",
-        ) as agent_span:
-            agent_span.set_data("gen_ai.operation.name", "invoke_agent")
-            agent_span.set_data("gen_ai.agent.name", "AURA")
-            agent_span.set_data("gen_ai.input.messages", json.dumps(input_msgs))
-            clean_reply = ""
-            if use_chat_completions:
-                req = urllib.request.Request(
-                    f"{inf_url}/v1/chat/completions",
-                    data=json.dumps({
-                        "messages": [
-                            {"role": "system", "content": sys_prompt},
-                            {"role": "user", "content": prompt}
-                        ],
-                        "temperature": 0.25,
-                        "max_tokens": 40,
-                        "stream": False
-                    }).encode(),
-                    headers={"Content-Type": "application/json"}
-                )
-                with sentry_sdk.start_span(
-                    op="gen_ai.chat",
-                    description=f"chat {model_name}",
-                ) as chat_span:
-                    chat_span.set_data("gen_ai.operation.name", "chat")
-                    chat_span.set_data("gen_ai.request.model", model_name)
-                    chat_span.set_data("gen_ai.provider.name", provider_name)
-                    chat_span.set_data("gen_ai.agent.name", "AURA")
-                    chat_span.set_data("gen_ai.system_instructions", sys_prompt)
-                    chat_span.set_data("gen_ai.input.messages", json.dumps(input_msgs))
-                    try:
-                        with urllib.request.urlopen(req, timeout=10) as resp:
-                            data = json.loads(resp.read().decode())
-                            raw = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
-                            clean = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
-                            clean = re.sub(r"^(?:Thinking Process:.*?\n\n|(?:\d+\.\s+)?\*\*Analyze.*?\n\n|\*\*.*?\*\*\n*)", "", clean, flags=re.DOTALL).strip()
-                            clean_reply = clean or "Ji bilkul, main aapki baat sun sakta hoon. Boliye main aapki kya madad karoon?"
-                            chat_span.set_data("gen_ai.response.model", data.get("model", model_name))
-                            chat_span.set_data("gen_ai.output.messages", json.dumps([
-                                {"role": "assistant", "parts": [{"type": "text", "content": clean_reply}]}
-                            ]))
-                            usage = data.get("usage", {})
-                            if usage.get("prompt_tokens"):
-                                chat_span.set_data("gen_ai.usage.input_tokens", usage["prompt_tokens"])
-                            if usage.get("completion_tokens"):
-                                chat_span.set_data("gen_ai.usage.output_tokens", usage["completion_tokens"])
-                    except Exception as e:
-                        logger.warning(f"llama-server conversational generation fallback: {e}")
-                        chat_span.set_status("internal_error")
-                        chat_span.set_data("error.type", type(e).__name__)
-                        clean_reply = "Ji bilkul, main aapko sun sakta hoon. A.U.R.A. is online and ready."
-            else:
-                chatml_prompt = (
-                    f"<|im_start|>system\n{sys_prompt}<|im_end|>\n"
-                    f"<|im_start|>user\n{prompt}<|im_end|>\n"
-                    f"<|im_start|>assistant\n<think>\n</think>\n"
-                )
-                req = urllib.request.Request(
-                    f"{inf_url}/api/generate",
-                    data=json.dumps({
-                        "model": "aura-qwen:q4",
-                        "prompt": chatml_prompt,
-                        "raw": True,
-                        "stream": False,
-                        "keep_alive": -1,
-                        "options": {
-                            "num_predict": 40,
-                            "temperature": 0.25,
-                            "stop": ["<|im_end|>", "<|im_start|>"]
-                        }
-                    }).encode(),
-                    headers={"Content-Type": "application/json"}
-                )
-                with sentry_sdk.start_span(
-                    op="gen_ai.chat",
-                    description=f"chat {model_name}",
-                ) as chat_span:
-                    chat_span.set_data("gen_ai.operation.name", "chat")
-                    chat_span.set_data("gen_ai.request.model", model_name)
-                    chat_span.set_data("gen_ai.provider.name", provider_name)
-                    chat_span.set_data("gen_ai.agent.name", "AURA")
-                    chat_span.set_data("gen_ai.system_instructions", sys_prompt)
-                    chat_span.set_data("gen_ai.input.messages", json.dumps(input_msgs))
-                    try:
-                        with urllib.request.urlopen(req, timeout=10) as resp:
-                            data = json.loads(resp.read().decode())
-                            raw = data.get("response", "").strip()
-                            clean = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
-                            clean = re.sub(r"^(?:Thinking Process:.*?\n\n|(?:\d+\.\s+)?\*\*Analyze.*?\n\n|\*\*.*?\*\*\n*)", "", clean, flags=re.DOTALL).strip()
-                            clean_reply = clean or "Ji bilkul, main aapki baat sun sakta hoon. Boliye main aapki kya madad karoon?"
-                            chat_span.set_data("gen_ai.response.model", data.get("model", model_name))
-                            chat_span.set_data("gen_ai.output.messages", json.dumps([
-                                {"role": "assistant", "parts": [{"type": "text", "content": clean_reply}]}
-                            ]))
-                    except Exception as e:
-                        logger.warning(f"Ollama conversational generation fallback: {e}")
-                        chat_span.set_status("internal_error")
-                        chat_span.set_data("error.type", type(e).__name__)
-                        clean_reply = "Ji bilkul, main aapko sun sakta hoon. A.U.R.A. is online and ready."
-
-            agent_span.set_data("gen_ai.output.messages", json.dumps([
-                {"role": "assistant", "parts": [{"type": "text", "content": clean_reply}]}
-            ]))
-            return clean_reply
+        try:
+            content, _profile = inference.chat_json(
+                [{'role': 'system', 'content': sys_prompt},
+                 {'role': 'user', 'content': prompt or ''}],
+                timeout=10.0, temperature=0.25, num_predict=40)
+            clean = inference.strip_reasoning(content)
+            return clean or fallback
+        except Exception as e:
+            logger.warning("Conversational generation fallback: %s", e)
+            return fallback
 
     def _handle_chat(self, payload):
         prompt = payload.get("prompt") or payload.get("text") or ""
         conversation_id = payload.get("conversation_id") or payload.get("session_id")
-        reply = self._generate_conversational_reply(prompt, conversation_id=conversation_id)
-        return {"ok": True, "result": {"response": reply}}
+        from core.voice_language import LanguageResolver
+        prompt_language = LanguageResolver().resolve(prompt or '', detected=None).language.value
+        reply = self._generate_conversational_reply(prompt, conversation_id=conversation_id, language=prompt_language)
+        settings = self.app_service.get_settings()
+        voice_session_id = None
+        if settings.speech_enabled:
+            try:
+                spoken_language = LanguageResolver().resolve(reply, detected=None).language.value
+                voice_session_id = self.app_service.voice().present_task_result(
+                    "chat-" + (str(conversation_id) if conversation_id else str(uuid4())),
+                    reply,
+                    language=spoken_language,
+                )
+            except Exception as error:
+                logger.warning("Chat speech handoff unavailable: %s", error)
+        return {"ok": True, "result": {"response": reply, "voice_session_id": voice_session_id}}
 
     def _handle_history(self, payload):
         limit = payload.get("limit", 50)
@@ -464,22 +359,43 @@ class AuraBackendServer:
             res["output_text"] = reply
             res["outcome"] = {"summary": reply, "details": []}
             return {"ok": True, "result": res}
-        
-        # If task completed with NO_ACTION or CLARIFY/planning_failure (conversational query like "Can you hear me?"):
-        is_conversational_fallback = (
-            (res.get("state") == "COMPLETED" and res.get("result_status") == "NO_ACTION") or
-            (res.get("state") == "FAILED" and res.get("result_status") == "CLARIFY") or
-            (res.get("error_code") == "planning_failure")
-        )
-        
-        if is_conversational_fallback:
-            task_text = self._task_texts.get(task_id, "")
-            reply = self._generate_conversational_reply(task_text) if task_text else "Yes, I can hear you clearly."
-            res["state"] = "COMPLETED"
-            res["success"] = True
-            res["error_code"] = None
-            res["output_text"] = reply
-            res["outcome"] = {"summary": reply, "details": []}
+
+        task_text = self._task_texts.get(task_id, "")
+        is_pure_dialogue = bool(task_text) and FastPathClassifier.is_pure_dialogue(task_text)
+
+        # A genuine planning/execution failure on an ACTION request must be surfaced
+        # truthfully. It is never a fabricated success: no side effect may be claimed.
+        if res.get("state") == "FAILED":
+            if is_pure_dialogue:
+                # Legitimate conversational fallback only for pure dialogue requests.
+                reply = self._generate_conversational_reply(task_text) or "Yes, I can hear you clearly."
+                res["state"] = "COMPLETED"
+                res["success"] = True
+                res["error_code"] = None
+                res["output_text"] = reply
+                res["outcome"] = {"summary": reply, "details": []}
+            else:
+                # Truthful failure: report that nothing was executed.
+                res.setdefault("output_text", "A.U.R.A. could not complete this request. No action or side effect was executed.")
+                res["outcome"] = {
+                    "summary": res["output_text"],
+                    "details": (res.get("outcome") or {}).get("details", []),
+                }
+            return {"ok": True, "result": res}
+
+        # COMPLETED with NO_ACTION (e.g. conversational/ambiguous) only synthesizes a
+        # real reply for genuine dialogue. Action requests must not be padded up.
+        if res.get("state") == "COMPLETED" and res.get("result_status") == "NO_ACTION":
+            if is_pure_dialogue:
+                reply = self._generate_conversational_reply(task_text) if task_text else "Yes, I can hear you clearly."
+                res["success"] = True
+                res["error_code"] = None
+                res["output_text"] = reply
+                res["outcome"] = {"summary": reply, "details": []}
+            else:
+                res["success"] = False
+                res["output_text"] = "A.U.R.A. did not match this request to an action. No side effect was executed."
+                res["outcome"] = {"summary": res["output_text"], "details": []}
         elif res.get("state") == "COMPLETED":
             summary = self.app_service.task_output(task_id) or res.get("output_text")
             if not summary and res.get("outcome") and isinstance(res["outcome"], dict):
@@ -499,12 +415,20 @@ class AuraBackendServer:
 
         decision = ApprovalDecision.APPROVED if "approve" in raw_decision else ApprovalDecision.DENIED
 
-        # If action_digest is not supplied, look it up from the active task pending request
-        if not action_digest and task_id:
-            with self.app_service._cv:
-                task = self.app_service._tasks.get(task_id)
-                if task and task.pending:
-                    action_digest = task.pending.action_digest
+        # The UI submits using the approval REQUEST id as the "task_id" and a
+        # placeholder digest ("user_decision"). Resolve the real task + digest so
+        # an approve click actually matches the pending request instead of
+        # silently failing (dummy-button bug).
+        has_digest = bool(action_digest) and str(action_digest) not in ('user_decision', 'user_authorized')
+        with self.app_service._cv:
+            tasks = list(self.app_service._tasks.items())
+        for tid, t in tasks:
+            if t.pending and t.pending.request_id in (str(req_id), str(task_id)):
+                task_id = tid
+                req_id = t.pending.request_id
+                if not has_digest:
+                    action_digest = t.pending.action_digest
+                break
 
         response = ApprovalResponse(
             request_id=req_id,

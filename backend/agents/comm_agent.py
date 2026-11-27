@@ -560,9 +560,31 @@ def find_application_window(auto, app_name: str, timeout: float = 3.0):
     clean_name = normalize_app_name(app_name)
     start_time = time.time()
 
+    # A browser (Chrome/Edge/Firefox) window must NEVER satisfy a lookup for a
+    # messaging app: typing into a browser's chrome (address bar) is not sending
+    # a message. Chat happens inside the page, which only the browser agent can
+    # reach (send_web_message). Matching a browser window here is the exact
+    # failure that produced a fabricated "message sent" while typing into the
+    # address bar.
+    BROWSER_PROCESS_HINTS = ('chrome', 'msedge', 'edge', 'firefox')
+    def _is_browser_chrome(win) -> bool:
+        try:
+            proc_name = (win.ProcessName or '').lower() if hasattr(win, 'ProcessName') else ''
+            class_name = (getattr(win, 'ClassName', '') or '').lower()
+            name = (getattr(win, 'Name', '') or '').lower()
+            if any(h in proc_name for h in BROWSER_PROCESS_HINTS):
+                return True
+            if any(h in class_name for h in BROWSER_PROCESS_HINTS):
+                return True
+            if ('google chrome' in name or ' - chrom' in name or ' - edge' in name or ' - firefox' in name):
+                return True
+        except Exception:
+            pass
+        return False
+
     while time.time() - start_time <= timeout:
         win = auto.WindowControl(searchDepth=1, Name=clean_name)
-        if win.Exists(0, 0):
+        if win.Exists(0, 0) and not _is_browser_chrome(win):
             _activate_window(auto, win)
             return win
 
@@ -570,7 +592,7 @@ def find_application_window(auto, app_name: str, timeout: float = 3.0):
             root = auto.GetRootControl()
             for child in root.GetChildren():
                 child_name = getattr(child, 'Name', '') or ''
-                if clean_name.casefold() in child_name.casefold():
+                if clean_name.casefold() in child_name.casefold() and not _is_browser_chrome(child):
                     _activate_window(auto, child)
                     return child
         except Exception:
@@ -579,7 +601,7 @@ def find_application_window(auto, app_name: str, timeout: float = 3.0):
         try:
             escaped = re.escape(clean_name)
             win_regex = auto.WindowControl(searchDepth=1, RegexName=f"(?i).*{escaped}.*")
-            if win_regex.Exists(0, 0):
+            if win_regex.Exists(0, 0) and not _is_browser_chrome(win_regex):
                 _activate_window(auto, win_regex)
                 return win_regex
         except Exception:

@@ -87,6 +87,21 @@ def verify_action(tool, params, result, before=None):
             except ImportError:
                 pass
             return bool(result and any(w in str(result).lower() for w in ('successfully', 'launched', 'opened')))
+        # Tools return (ok: bool|None, message). NEVER declare success from a
+        # non-None payload alone: a tuple like (False, "window not found") is a
+        # FAILURE. Fail closed unless the observable success flag is truthy.
+        if tool in ('send_message', 'send_web_message', 'read_latest_message', 'open_url', 'open_browser',
+                    'navigate_and_read', 'browser_click', 'browser_fill',
+                    'type_in_window', 'click_ui_element', 'read_ui_tree',
+                    'verify_window', 'web_search', 'get_accessibility_snapshot',
+                    'research_web', 'fetch_source', 'vision_locate_element'):
+            if isinstance(result, tuple) and len(result) >= 1:
+                return bool(result[0])
+            if isinstance(result, dict):
+                return bool(result.get('success') or result.get('ok'))
+            if isinstance(result, bool):
+                return result
+            return True if result is not None and str(result).strip() else False
         # Remaining tools must perform their own read-back/observation before returning True.
         return result is not None
     except Exception:

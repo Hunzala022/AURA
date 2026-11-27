@@ -60,7 +60,12 @@ def sanitize_content(raw_html: str) -> str:
 
         # Neutralize Indirect Prompt Injection hidden via CSS (e.g., hidden text traps)
         for element in soup.find_all(True):
-            style = element.get('style', '').lower()
+            # Defensive: BeautifulSoup can yield elements whose attrs dict is None
+            # (e.g. from certain malformed/partial tag constructs). Guard so the
+            # sanitizer never crashes and always stays a pass-through.
+            if getattr(element, 'attrs', None) is None:
+                continue
+            style = (element.get('style') or '').lower()
             if any(indicator in style for indicator in HIDDEN_STYLE_INDICATORS):
                 element.decompose()
                 continue

@@ -8,19 +8,21 @@ from pathlib import Path
 import re
 import cv2
 import numpy as np
-import requests
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, ValidationError
 
-OLLAMA_API = os.getenv('OLLAMA_API', 'http://localhost:11434')
+from core import inference
+
+OLLAMA_API = os.getenv('OLLAMA_API', inference.AURA_INFERENCE_URL)
 
 # Unified model tag binding to avoid multi-model VRAM OOM on RTX 3060 (5.2GB cap)
-try:
-    from core.control_plane import MODEL_NAME as UNIFIED_MODEL_NAME
-except Exception:
-    UNIFIED_MODEL_NAME = 'aura-qwen:q4'
+UNIFIED_MODEL_NAME = inference.MODEL_NAME
 
 MODEL_NAME = os.getenv('AURA_VISION_MODEL', os.getenv('AURA_MODEL_NAME', UNIFIED_MODEL_NAME))
+
+# The default Qwen3.5-4B checkpoint is text-only. VLM grounding is therefore an
+# explicit opt-in that requires a matching local mmproj; it is OFF by default.
+VLM_GROUNDING_ENABLED = os.getenv('AURA_VLM_GROUNDING', '0') == '1'
 
 _OCR_ENGINE = None
 _CANONICAL_TEMPLATES = None
@@ -433,45 +435,40 @@ def _take_screenshot(region=None, monitor_index=None):
 
 
 def test_model_vision(screenshot_b64, element_description):
-    """Return true only for validated, in-image coordinates with found=true."""
+    """Optional local VLM grounding. Returns coordinates only; never clicks.
+
+    Disabled by default because the configured Qwen3.5-4B checkpoint is text-only
+    and llama-server needs an explicit `--mmproj` vision file. Enable with
+    AURA_VLM_GROUNDING=1 only when that file is loaded.
+    """
+    if not VLM_GROUNDING_ENABLED:
+        return False, 'Vision grounding unavailable (text-only local model)'
     try:
         with Image.open(io.BytesIO(base64.b64decode(screenshot_b64, validate=True))) as picture:
             width, height = picture.size
-        response = requests.post(
-            OLLAMA_API + '/api/chat',
-            json={
-                'model': MODEL_NAME,
-                'messages': [{
-                    'role': 'user',
-                    'content': (
-                        f'Locate the center of {element_description!r}. '
-                        'Return JSON with found boolean and integer x,y in normalized coordinates from 0 to 1000 '
-                        'relative to image width and height. If absent return {"found":false}.'
-                    ),
-                    'images': [screenshot_b64]
-                }],
-                'stream': False,
-                'think': False,
-                'format': VisionResult.model_json_schema(),
-                'options': {'temperature': 0.0}
-            },
-            timeout=60
+        prompt = (
+            f'Locate the center of {element_description!r}. '
+            'Return JSON with found boolean and integer x,y in normalized coordinates '
+            'from 0 to 1000 relative to image width and height. If absent return {"found":false}.'
         )
-        response.raise_for_status()
-        parsed = VisionResult.model_validate_json(response.json()['message']['content'])
+        content, _profile = inference.chat_json(
+            inference.multimodal_messages(prompt, screenshot_b64),
+            schema=VisionResult.model_json_schema(),
+            timeout=60, temperature=0.0, num_predict=256)
+        parsed = VisionResult.model_validate_json(content)
         if not parsed.found:
             return False, 'Element not found'
         if parsed.x is None or parsed.y is None or not (0 <= parsed.x <= 1000 and 0 <= parsed.y <= 1000):
             return False, 'Invalid image coordinates'
         x = round(parsed.x * (width - 1) / 1000)
         y = round(parsed.y * (height - 1) / 1000)
-        return True, json.dumps({'backend': 'model', 'found': True, 'x': x, 'y': y, 'coordinate_space': 'image_pixels', 'action_executed': False})
-    except requests.Timeout:
-        return False, 'Vision backend timeout'
-    except requests.RequestException:
-        return False, 'Vision backend HTTP/connection error'
+        return True, json.dumps({'backend': 'model', 'found': True,
+                                'x': x, 'y': y, 'coordinate_space': 'image_pixels',
+                                'action_executed': False})
     except (ValueError, KeyError, TypeError, OSError, ValidationError):
         return False, 'Invalid vision response or image'
+    except Exception:
+        return False, 'Vision backend unavailable'
 
 
 def _is_foreground(handle):

@@ -1,0 +1,75 @@
+=== PAGE 1 ===
+A.U.R.A. Week 7 Master Research Report | Page 1
+A.U.R.A. — Week 7 Master Research Report
+Forensic Audit of 7 New Instagram Reels (12 AI Tools & Models) • Next-Gen Antigravity Architecture & Bug-Resolution Stack (Zero Overlap) • Native-Accent Roman Urdu / Hindi Male & Female Voice Pipeline
+Document Classification: Principal Systems Architecture & Adversarial Engineering Review (Week 7 Consolidated Deliverable)
+Date: November 8, 2026 | Target Platform: Windows 11 Workstation (Intel Core i7 12th Gen, 16 GB DDR5 RAM, ~6 GB NVIDIA GPU VRAM)
+
+Executive Scope & Week 7 Master Verdict Matrix
+This Week 7 Research Report consolidates three complete investigations for A.U.R.A.: (1) a browser-verified forensic audit of your 7 newly provided Instagram Reels (covering 12 distinct repositories, desktop apps, and frontier models), (2) a brand-new Antigravity IDE Architecture & Bug-Resolution Stack (7 MCP servers, plugins, and CLI proxies with zero overlap with the 5 repositories from our previous Antigravity supercharging guide), and (3) the complete Local Roman Urdu & Hindi Native-Accent Voice Architecture (Male & Female voice packs plus the 14-line AI4Bharat/IndicXlit phoneme routing pipeline).
+
+Research Pillar | Core Technologies Audited | Primary Verified Sources | A.U.R.A. Architectural Verdict
+Part I: 7 New Instagram Reels (12 Tools & Models) | OpenMausBot, AppuBot, krishhgg/Insomnia, Orbitagents, vercel-labs/skills, Belluxx/Aleph, OpenMontage, Unslop, Claude-Code-Game-Studios, Kimi K3.1 Pro, storytold/craft-anything | OpenMausBot, Insomnia, vercel-labs/skills, Belluxx/Aleph, craft-anything, Kimi-K3.1-Pro | ADOPT find-skills & unslop in Antigravity; BORROW Insomnia's crash-recovery journal & craft-anything's SSIM visual verification loop; STRICT REJECT closed-source AppuBot and 2.8T-param Kimi K3.1 Pro on 6 GB VRAM.
+Part II: New Antigravity Architecture & Debugging Stack | oraios/serena (LSP MCP), superpowers-for-antigravity, mksglu/context-mode, rtk-ai/rtk, antigravity-bmad-config, @upstash/context7, cursor/unslop | oraios/serena, superpowers-for-antigravity, context-mode, rtk-ai/rtk, antigravity-bmad-config | DEPLOY IMMEDIATELY IN ANTIGRAVITY IDE: Combines true LSP symbol-level refactoring (Serena) with 99.4% tool-output context isolation (context-mode + rtk) and forensic 4-phase bug isolation (/systematic-debugging).
+Part III: Native-Accent Roman Urdu / Hindi Voices (Male & Female) | Kokoro-82M (hm_omega, hm_psi, hf_alpha, hf_beta), Piper (ur_PK-fasih, ur_PK-aegis, hi_IN-rohan, hi_IN-priyamvada), IndicXlit, harrrshall/hinglish-tts, Fealtyy/dhvani-tts, tryorato/orato-tts-hindi-v1 | harrrshall/hinglish-tts, Kokoro VOICES.md, rhasspy/piper-voices, AI4Bharat/IndicXlit, Fealtyy/dhvani-tts | ADOPT IN A.U.R.A. VOICE PIPELINE: Keep Roman Urdu in the chat UI while routing TTS strings through IndicXlit + Pakistani Roman Urdu shorthand overrides into hm_omega (Male) / hf_alpha (Female) with lang="hi" (or ur_PK-fasih / ur_PK-aegis).
+
+Part I: Forensic Technical Audit of All 7 Newly Provided Instagram Reels
+Reel 1: DfQt5nDkz1Z (@gittrend.io) - milind-soni/OpenMausBot: Self-hosted Docker Compose stack that provisions isolated container VMs per bot. Verdict: REJECT STACK / BORROW VM ISOLATION IDEA (running multiple container VMs locally exceeds 16 GB RAM budget; reusing cookies without per-action approval bypasses safety gates).
+
+=== PAGE 2 ===
+A.U.R.A. Week 7 Master Research Report | Page 2
+Reel 2: DfeShLpPMGO (@worldof.aix) - AppuBot: Closed-source binary distributing compiled installers only without public source code, hooking directly into desktop GUI and paid AI sessions. Verdict: STRICT REJECT (Security Red Flag).
+Reel 3: DfWoVUrpEua (@worldof.aix) - krishhgg/Insomnia: macOS tool to keep sessions running. Requires macOS Apple Silicon. Verdict: BORROW DISK RECOVERY JOURNAL + WINDOWS AWAKE LOCK (write disk recovery journal before changing system settings for auto-rollback, and suspend background RAM hogs like Slack/Discord during long agent runs).
+Reel 4: DfCRr86jGEK (@blumbuilds) - Orbit / Orbitagents: Cloud GTM sales outreach SaaS ($3,364/mo), not an offline knowledge vault. Verdict: REJECT (Keep Local SQLite + JSONCanvas).
+Reel 5: De_3Eq4Prui (@hareeshkattagpt) - vercel-labs/skills (find-skills): Official Vercel tool (>4.14M installs). Running `npx skills add vercel-labs/skills --skill find-skills` equips coding agent to search and vet SKILL.md packages. Verdict: ADOPT IN ANTIGRAVITY IDE (Dev Time Only).
+Reel 6: DfLRpkvlRMS (@gittrend.io) - Belluxx/Aleph: Local map dashboard at 127.0.0.1:8100. Scraping Google Earth 3D meshes without keys violates Google TOS. Verdict: SKIP FOR CORE A.U.R.A.
+
+Detailed Breakdown of Reel 7 (DffJDq9hen- by @drcintas — 6-in-1 Weekly AI Roundup):
+1. #6 OpenMontage (calesthio/openmontage): Open-source agentic video studio for demo videos. Out of scope for AURA runtime.
+2. #5 Unslop Skill (cursor/plugins unslop): Audits front-end code and prose for generic AI tells—stripping purple gradients, neon glows, emoji bullet spam. Verdict: ADOPT IN ANTIGRAVITY IDE.
+3. #4 49-Agent Open-Source Game Studio (donchitos/claude-code-game-studios): 36k+ star MIT template. Verdict: BORROW "Director Gate" rule (/create-control-manifest and /architecture-review).
+4. #3 OpenMausBot: Identical to Reel 1.
+5. #2 Moonshot AI's Kimi K3.1 Pro / Kimi K3: 2.8 Trillion to 3 Trillion parameter MoE (104B active). Requires >1.4 Terabytes VRAM! Verdict: Physically impossible on 16 GB RAM / 6 GB GPU. STRICT REJECT.
+6. #1 Craft Anything (storytold/craft-anything): 19k+ star Rust engine with 4-stage loop: Study -> Build -> Check -> Ready. Outstanding Check stage: renders at 3 screen widths, computes SSIM, checks console errors and accessibility landmarks. Verdict: BORROW THE VERIFICATION LOOP. Never claim a task is complete without an automated diff/check artifact!
+
+=== PAGE 4 ===
+A.U.R.A. Week 7 Master Research Report | Page 4
+Part II: Brand-New Antigravity IDE Architecture & Bug-Resolution Stack (Zero Overlap with Previous Research)
+1. oraios/serena (31.2k stars): LSP Semantic MCP Server. Wraps Pyright/Jedi, TypeScript LS, Rust-Analyzer over MCP. find_symbol, find_referencing_symbols, replace_symbol_body.
+2. SriSatyaLokesh/superpowers-for-antigravity: Native plugin & 24-skill SOP. Adds /systematic-debugging (4-phase root cause, reproduction test before touching code), /diagnosing-superpowers, /senior-architect, /verification-before-completion.
+3. mksglu/context-mode (33.7k stars): Local SQLite FTS5 sandbox + MCP. Intercepts tool outputs into ~/.context-mode/context.db and returns queried slice—cutting output bytes by 99.4% (281 KB -> 3.2 KB).
+4. rtk-ai/rtk (85.9k stars): Rust Token Killer. PreToolUse hook (<10 ms). Compresses pytest, ruff check, ast-grep, and git diff by 60–90%.
+5. salacoste/antigravity-bmad-config (BMAD v6.12.4): Enforces Architect -> Dev -> QA handoffs.
+6. @upstash/context7: Live version-pinned docs MCP in official marketplace.
+7. vercel-labs/find-skills + cursor/unslop: Autonomous skill discovery and UI de-slopper.
+
+Clean 3-Layer IDE Setup:
+- Layer 1: Shell & Tool Output Compression (rtk + context-mode) -> 0 MCP overhead.
+- Layer 2: Only 2 active MCP servers: oraios/serena (symbol LSP) and @upstash/context7 (live docs).
+- Layer 3: Forensic Debugging Slash Command (/systematic-debugging).
+
+=== PAGE 6 ===
+A.U.R.A. Week 7 Master Research Report | Page 6
+Part III: Local Roman Urdu & Hindi Native-Accent Voice Architecture (Male & Female Voices)
+Root Cause: ASCII Grapheme-to-Phoneme (G2P) Trap. Latin ASCII characters routed to English G2P rules in espeak-ng -> American/British accent.
+Feeding native Devanagari or Urdu script raises 3-ASR intelligibility score from 1.00–2.50 to 4.75–4.88 / 5.0.
+
+Voice Packs Matrix:
+1. Kokoro-82M (82M CPU/ONNX, Default):
+   - Male: hm_omega (deep steady narrator), hm_psi (crisp conversational) with lang="hi"
+   - Female: hf_alpha (warm natural female), hf_beta (clear young female) + 85 PCA variations with lang="hi"
+2. Piper TTS (100% CPU ONNX):
+   - Pakistani Urdu ur_PK: ur_PK-fasih-medium.onnx (Male), ur_PK-aegis-medium.onnx (Female, 22,050 Hz native Pakistani female)
+   - Hindustani hi_IN: hi_IN-rohan-medium.onnx (Male), hi_IN-priyamvada-medium.onnx (Female)
+3. IndicF5 / Orato / Dhvani: 330M-337M flow matching Hinglish reference packs.
+4. Orpheus / Kani / OmniVoice Urdu: GPU expressive (Orpheus-Urdu-Zia-Mohyeddin, kani-tts-400m-ur).
+5. Microsoft edge-tts (Fallback): ur-PK-AsadNeural (Male), ur-PK-UzmaNeural (Female).
+
+Drop-In Python Pre-Processor:
+AI4Bharat/IndicXlit (`pip install ai4bharat-transliteration`) with Pakistani Roman Urdu Shorthand Map (`ROMAN_URDU_SHORTHAND_MAP`: main, hoon, nhi, aapki, kr, rha, bht, zada, liyay, etc.).
+Alternative: Dual-Field JSON output from Qwen3.5-9B (`ui_display_text` + `tts_phonetic_text` in Devanagari/Urdu). 0 MB extra RAM!
+
+A.U.R.A. WEEK 7 MASTER VERDICT:
+ADOPT: oraios/serena, superpowers-for-antigravity, context-mode, rtk, @upstash/context7, cursor/unslop, and IndicXlit + Kokoro-82M hm_omega/hf_alpha (or Piper ur_PK-fasih/ur_PK-aegis).
+BORROW: Insomnia's crash recovery journal and craft-anything's SSIM check loop.
+REJECT: Closed-source AppuBot, cloud SaaS Orbitagents, 2.8T Kimi K3.1 Pro on 6 GB VRAM.

@@ -11,6 +11,11 @@ import threading
 import time
 
 
+BROWSER_TOOLS = frozenset({
+    'open_url', 'navigate_and_read', 'browser_click', 'browser_fill', 'focus_browser_tab'
+})
+
+
 class ExecutionCancelled(Exception):
     """Raised when cooperative cancellation token is triggered."""
     pass
@@ -133,6 +138,16 @@ class TaskDAG:
             if isinstance(v, dict) and "from_step" in v:
                 dependencies.add(v["from_step"])
         
+        # Enforce correct agent dispatching: web navigation tools must strictly route to browser_agent
+        if tool in BROWSER_TOOLS:
+            agent = "browser_agent"
+        elif not agent or agent == "default":
+            try:
+                from core.tools import TOOLS
+                agent = TOOLS[tool].agent if tool in TOOLS else (agent or "os_agent")
+            except ImportError:
+                agent = agent or "os_agent"
+
         node = DAGNode(
             step_id=step_id,
             tool=tool,
@@ -201,17 +216,27 @@ def build_plan_dag(steps: List[Any]) -> TaskDAG:
         if isinstance(s, dict):
             step_id = s["step"]
             tool = s["tool"]
-            agent = s.get("agent") or "default"
+            agent = s.get("agent")
             params = s.get("parameters", {})
             reasoning = s.get("reasoning")
             risk = s.get("risk")
         else:
             step_id = getattr(s, "step")
             tool = getattr(s, "tool")
-            agent = getattr(s, "agent", "default")
+            agent = getattr(s, "agent", None)
             params = getattr(s, "parameters", {})
             reasoning = getattr(s, "reasoning", None)
             risk = getattr(s, "risk", None)
+
+        if tool in BROWSER_TOOLS:
+            agent = "browser_agent"
+        elif not agent or agent == "default":
+            try:
+                from core.tools import TOOLS
+                agent = TOOLS[tool].agent if tool in TOOLS else "os_agent"
+            except ImportError:
+                agent = "os_agent"
+
         dag.add_node(step_id, tool, agent, params, reasoning=reasoning, risk_level=risk)
     dag.build()
     return dag

@@ -10,7 +10,7 @@ import time
 from core.application_contracts import LanguageMode, VoicePersona
 from core.provider_contracts import AudioChunk, AudioFormat
 
-ROOT=Path(__file__).resolve().parent.parent
+ROOT=Path(__file__).resolve().parents[2]
 VOICE_MAP = {
     ('english', 'female'): ('kokoro', 'af_bella'),
     ('english', 'male'): ('kokoro', 'am_michael'),
@@ -73,6 +73,20 @@ class LocalSTT:
         if not pcm or len(pcm)%2:raise ValueError('PCM16 mono required')
         audio=np.frombuffer(pcm,dtype='<i2').astype(np.float32)/32768
         if len(audio)>16000*30:raise ValueError('Utterance exceeds 30 seconds')
+
+        # ---- Automatic Gain Control (AGC) ----------------------------------
+        # Some laptop microphones (especially thermal/array endpoints) deliver
+        # valid speech at 1-3% of full scale, which faster-whisper hears as
+        # near-silence and returns '' for. Normalize quiet-but-real audio up to
+        # a healthy decode level. Genuine digital silence (rms ~ 0) is left
+        # untouched so it can still be detected and reported honestly.
+        rms_lin = float(np.sqrt(np.mean(audio ** 2)))
+        if rms_lin > 1e-5:  # not pure digital zero
+            target_rms = 0.08  # ~8% RMS == comfortable speech level for whisper
+            gain = min(target_rms / rms_lin, 24.0)
+            if gain > 1.2:
+                audio = np.clip(audio * gain, -0.98, 0.98)
+
         started=time.perf_counter()
         with self.lock:
             if self.model is None:

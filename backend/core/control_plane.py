@@ -11,11 +11,14 @@ from core.policy import evaluate_risk, authorize_high_risk_action
 from core.intent_contract import parse_intent, validate_plan_tools
 from core.verification import before_action, verify_action
 from core.sanitization import sanitize_content
+from core.reasoning import ReasoningJudge
+from core import inference
 
-# Strict default to llama-server (Port 8080). Never falls back to Ollama (11434) unless explicitly set in AURA_INFERENCE_URL.
-AURA_INFERENCE_URL = os.environ.get('AURA_INFERENCE_URL', 'http://127.0.0.1:8080')
+# Single canonical endpoint: llama-server on 8080 by default. Ollama (:11434)
+# is only used when the operator explicitly sets AURA_INFERENCE_URL.
+AURA_INFERENCE_URL = inference.AURA_INFERENCE_URL
 OLLAMA_API = AURA_INFERENCE_URL
-MODEL_NAME = os.environ.get('AURA_MODEL_NAME', 'aura-qwen:q4')
+MODEL_NAME = inference.MODEL_NAME
 MAX_CONTEXT_TOKENS = int(os.environ.get('AURA_MAX_CONTEXT_TOKENS', '65536'))
 PLAN_OPTIONS = {
     'temperature': 0,
@@ -24,9 +27,37 @@ PLAN_OPTIONS = {
     'keep_alive': -1,
 }
 
+def _normalize_system_messages(messages):
+    """llama-server's (and some Ollama) chat templates require EXACTLY ONE leading
+    system message. Memory context appended as a second 'system' turn makes the
+    raw Jinja template raise 'System message must be at the beginning' (HTTP 500),
+    which previously killed planning after the memory gate and produced a fabricated
+    failure. Merge every system turn into a single leading system message, keeping
+    all non-system turns in their original order."""
+    if not messages:
+        return messages
+    first_system_index = None
+    merged = []
+    system_parts = []
+    for msg in messages:
+        if isinstance(msg, dict) and msg.get('role') == 'system':
+            if first_system_index is None:
+                first_system_index = len(merged)
+                merged.append(msg)
+            else:
+                content = msg.get('content', '')
+                last = merged[-1]
+                prev = last.get('content', '')
+                merged[-1] = {**last, 'content': (str(prev) + '\n\n' + str(content)) if prev else str(content)}
+        else:
+            merged.append(msg)
+    return merged
+
+
 def _model_request(messages, purpose='plan', *, schema=None):
     """Shared production inference with opt-in real first-token measurements (supports llama-server & Ollama)."""
     from core.planning_trace import record_call
+    messages = _normalize_system_messages(messages)
     started = time.perf_counter()
     first = None
     content = ''
@@ -37,7 +68,7 @@ def _model_request(messages, purpose='plan', *, schema=None):
     try:
         base_url = AURA_INFERENCE_URL.rstrip('/')
         # Strictly target llama-server unless user explicitly configured Ollama (:11434)
-        is_ollama = ':11434' in base_url
+        is_ollama = inference.IS_OLLAMA
         is_llama_server = not is_ollama
 
         if is_llama_server:
@@ -158,6 +189,7 @@ def execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, a
 def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, approval_provider=None, event_sink=None, task_id=None, checkpoint=None):
     """Trusted caller supplies permission scope/dependencies; they are never model fields."""
     start=time.perf_counter()
+    user_prompt = sanitize_content(user_prompt or '')
     result={'decision':None,'status':'ERROR','success':False,'steps':[],'error':None,'warnings':[],'planner':None}
     from uuid import uuid4
     from core.application_contracts import ApplicationEvent, EventKind
@@ -191,6 +223,12 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
         return finish('AUDIT_ERROR','Audit storage unavailable')
     def check(phase, step=None):
         if checkpoint is not None:checkpoint(phase,step)
+    judge = ReasoningJudge()
+    input_judgment = judge.judge('user_input', user_prompt or '')
+    result['judgment']={'stage':'input','verdict':input_judgment.verdict,
+                        'confidence':input_judgment.confidence,'reason':input_judgment.reason}
+    if input_judgment.verdict == 'FAIL':
+        return finish('INVALID_PLAN', f'Reasoning judge rejected user input: {input_judgment.reason}')
     context=''
     try:check('before_planning')
     except ExecutionCancelled:return finish('CANCELLED')
@@ -215,6 +253,14 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
         return finish('INVALID_PLAN','Plan failed contract or agent permission validation')
     result['decision']=plan.decision
     result['planner']={'outcome':('clarify' if plan.decision=='CLARIFY' else plan.decision.lower()),'decision':plan.decision,'stage':'decision'}
+
+    # Independent reasoning gate: the plan must be internally consistent before any
+    # approval or side effect. The judge can reject; it cannot authorize.
+    judgment = judge.judge('plan', plan)
+    result['judgment']={'stage':'plan','verdict':judgment.verdict,
+                        'confidence':judgment.confidence,'reason':judgment.reason}
+    if judgment.verdict == 'FAIL':
+        return finish('INVALID_PLAN', f'Reasoning judge rejected plan: {judgment.reason}')
     intent=parse_intent(user_prompt)
     result['intent']={'canonical':intent['canonical'],'clauses':intent['clauses']} if intent else None
     if plan.decision=='NO_ACTION' and intent and any(not c['prohibited'] for c in intent['clauses']):
@@ -327,6 +373,18 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
             emit(EventKind.VERIFICATION,'PASSED',step=step.step,tool=step.tool)
             emit(EventKind.AGENT_STATUS,'IDLE',step=step.step,agent=step.agent)
             check('after_verification',step.step)
+
+            # Independent reasoning gate over the verified observation.
+            judgment = judge.judge('observation',
+                                   {'tool':step.tool,'params':params,'output':output,'verified':True})
+            record['judgment']={'verdict':judgment.verdict,'confidence':judgment.confidence,
+                                'reason':judgment.reason}
+            if judgment.verdict == 'FAIL':
+                record['status']='REASONING_REJECTED'
+                memory.log_audit_trail(step.tool,risk,params,'REASONING_REJECTED')
+                emit(EventKind.VERIFICATION,'FAILED',step=step.step,tool=step.tool,
+                     reason=judgment.reason)
+                return finish('VERIFICATION_FAILED', f'Reasoning judge rejected step: {judgment.reason}')
         except ExecutionCancelled:
             try:memory.log_audit_trail(step.tool,record['risk'] or 'UNKNOWN',params,'CANCELLED_AT_CHECKPOINT')
             except Exception:return finish('AUDIT_ERROR','Cancellation audit failed')
@@ -486,7 +544,7 @@ def summarize_for_speech(prompt_or_result, execution_result: dict | None = None)
             "The file has been successfully deleted."
         )
 
-    if 'send_message' in tool_names:
+    if 'send_message' in tool_names or 'send_web_message' in tool_names:
         return (
             "Aapka message kamyabi se bhej diya gaya hai."
             if is_roman_urdu else

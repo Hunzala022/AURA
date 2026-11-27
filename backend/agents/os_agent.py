@@ -48,6 +48,47 @@ RESERVED_DEVICE_NAMES = {
 
 FORBIDDEN_APP_METACHARS = ('&', '|', ';', '>', '<', '`', '$', '\n', '\r')
 
+# Small general map for Windows friendly display names whose canonical binaries
+# do not resolve through PATH or shell (UWP/start-menu names). Case-insensitive.
+_KNOWN_APP_EXECUTABLES = {
+    'calculator': 'calc.exe',
+    'calc': 'calc.exe',
+    'notepad': 'notepad.exe',
+    'file explorer': 'explorer.exe',
+    'explorer': 'explorer.exe',
+    'paint': 'mspaint.exe',
+    'mspaint': 'mspaint.exe',
+    'wordpad': 'write.exe',
+    'task manager': 'taskmgr.exe',
+    'taskmgr': 'taskmgr.exe',
+    'control panel': 'control.exe',
+    'command prompt': 'cmd.exe',
+    'cmd': 'cmd.exe',
+    'terminal': 'wt.exe',
+    'windows terminal': 'wt.exe',
+    'powershell': 'powershell.exe',
+    'settings': 'ms-settings:',
+    'windows settings': 'ms-settings:',
+    'snipping tool': 'SnippingTool.exe',
+    'photos': 'ms-photos:',
+    'camera': 'ms-camera:',
+    'store': 'ms-windows-store:',
+    'microsoft store': 'ms-windows-store:',
+}
+
+
+def _resolve_known_app_executable(app_name: str):
+    """Resolve a friendly Windows app name to a runnable target (binary or URI)."""
+    key = str(app_name).strip().lower()
+    if key in _KNOWN_APP_EXECUTABLES:
+        return _KNOWN_APP_EXECUTABLES[key]
+    # Coarse match without spaces/case (e.g. "Windows Terminal", "Task Manager")
+    compact = key.replace(' ', '')
+    for name, target in _KNOWN_APP_EXECUTABLES.items():
+        if name.replace(' ', '') == compact:
+            return target
+    return None
+
 
 def _validate_path(path_input: Any) -> Tuple[bool, str, Optional[pathlib.Path]]:
     """Strict security and normalization validation for Windows filesystem paths."""
@@ -564,41 +605,42 @@ def open_application(parameters: Dict[str, Any]) -> Tuple[bool, str]:
         return False, "Security violation: Shell metacharacters are forbidden in application names"
 
     try:
-        lower = app_name.lower().strip()
         launched = False
 
-        if "whatsapp" in lower:
-            try:
-                os.startfile("whatsapp:")
-                launched = True
-            except Exception:
-                import webbrowser
-                webbrowser.open("https://web.whatsapp.com")
-                return True, "Successfully opened WhatsApp Web in browser."
-        elif "chrome" in lower:
-            try:
-                os.startfile("chrome")
-                launched = True
-            except Exception:
-                import webbrowser
-                webbrowser.open("about:blank")
-                return True, "Successfully opened Chrome browser."
-        elif "notepad" in lower:
-            subprocess.Popen(["notepad.exe"], shell=False)
-            launched = True
-        else:
-            # Check if direct file or executable exists in PATH
-            which_path = shutil.which(app_name)
-            if which_path:
-                subprocess.Popen([which_path], shell=False)
+        # Generic resolution: try a registered protocol, a PATH executable,
+        # or a directly registered application name. No service-specific branch.
+        try:
+            if ':' in app_name and len(app_name.split(':', 1)[0]) > 1:
+                os.startfile(app_name)
                 launched = True
             else:
-                try:
-                    os.startfile(app_name)
+                which_path = shutil.which(app_name) or shutil.which(app_name + '.exe')
+                if which_path:
+                    subprocess.Popen([which_path], shell=False)
                     launched = True
-                except Exception:
-                    subprocess.Popen([app_name], shell=False)
-                    launched = True
+                else:
+                    try:
+                        os.startfile(app_name)
+                        launched = True
+                    except Exception:
+                        try:
+                            subprocess.Popen([app_name], shell=False)
+                            launched = True
+                        except Exception as root_exc:
+                            # Friendly-name fallback: Windows display names such as
+                            # "Calculator" do not resolve via startfile/PATH. Resolve
+                            # through a small general alias map, then retry.
+                            resolved = _resolve_known_app_executable(app_name)
+                            if resolved:
+                                subprocess.Popen([resolved], shell=False)
+                                launched = True
+                            else:
+                                raise root_exc
+        except Exception:
+            launched = False
+
+        if not launched:
+            return False, f"Could not launch application: {app_name}"
 
         # If window_title is provided, verify window launch
         if window_title:
@@ -826,7 +868,7 @@ class OSAgent(IOSToolProvider):
         ok, msg = verify_file({"path": path, "expected_content": expected_content})
         return {"success": ok, "message": msg, "verified": ok}
 
-    def open_application(self, app_name: str, window_title: str) -> Dict[str, Any]:
+    def open_application(self, app_name: str, window_title: str = "") -> Dict[str, Any]:
         ok, msg = open_application({"app_name": app_name, "window_title": window_title})
         return {"success": ok, "message": msg, "app_name": app_name, "window_title": window_title}
 

@@ -421,23 +421,72 @@ def roman_transcript(text):
 
     Urdu's unwritten vowels make deterministic transliteration approximate. This
     display is never substituted for raw semantic input or execution arguments.
+    Guarantees the on-screen transcript NEVER shows Devanagari/Hindi or Arabic
+    script (Roman Urdu mode): the user only ever sees Latin letters.
     """
     words = {'یہ': 'yeh', 'ایک': 'aik', 'ہے': 'hai', 'ہیں': 'hain', 'میں': 'mein', 'میری': 'meri', 'میرا': 'mera',
              'فائل': 'file', 'فولڈر': 'folder', 'کھولو': 'kholo', 'بناؤ': 'banao', 'بنائیں': 'banayein', 'پڑھو': 'parho',
              'کو': 'ko', 'کا': 'ka', 'کی': 'ki', 'کے': 'ke', 'اور': 'aur', 'मुझे': 'mujhe', 'مجھے': 'mujhe', 'بتاؤ': 'batao',
              'کر': 'kar', 'دو': 'do', 'آپ': 'aap', 'نہیں': 'nahi', 'کرو': 'karo', 'کیا': 'kya', 'براہ': 'barah', 'کرم': 'karam', 'حذف': 'hazf'}
-    chars = dict(zip('اآبپتٹثجچحخدڈذرڑزژسشصضطظعغفقکگلمنںوہھءیئے',
-                     ['a', 'aa', 'b', 'p', 't', 't', 's', 'j', 'ch', 'h', 'kh', 'd', 'd', 'z', 'r', 'r', 'z', 'zh', 's', 'sh', 's', 'z', 't', 'z', 'a', 'gh', 'f', 'q', 'k', 'g', 'l', 'm', 'n', 'n', 'w', 'h', 'h', '', 'y', 'y', 'e']))
+    urdu_chars = dict(zip('اآبپتٹثجچحخدڈذرڑزژسشصضطظعغفقکگلمنںوہھءیئے',
+                          ['a', 'aa', 'b', 'p', 't', 't', 's', 'j', 'ch', 'h', 'kh', 'd', 'd', 'z', 'r', 'r', 'z', 'zh', 's', 'sh', 's', 'z', 't', 'z', 'a', 'gh', 'f', 'q', 'k', 'g', 'l', 'm', 'n', 'n', 'w', 'h', 'h', '', 'y', 'y', 'e']))
+    # Devanagari (Hindi) fallback mapping for the same spoken words/phonemes so a
+    # mis-detected or Urdu-DL Devanagari transcript still renders as Roman Urdu.
+    deva_words = {
+        'में': 'mein', 'है': 'hai', 'हैं': 'hain', 'और': 'aur', 'मुझे': 'mujhe',
+        'करो': 'karo', 'क्या': 'kya', 'नहीं': 'nahi', 'बताओ': 'batao', 'खोलो': 'kholo',
+        'फाइल': 'file', 'फोल्डर': 'folder', 'एक': 'aik', 'यह': 'yeh', 'मेरी': 'meri',
+        'मेरा': 'mera', 'जाओ': 'jao', 'पढ़ो': 'parho', 'लिखो': 'likho', 'बनाओ': 'banao',
+        'हटाओ': 'hatao', 'दो': 'do', 'कर': 'kar', 'आप': 'aap', 'को': 'ko', 'का': 'ka',
+        'की': 'ki', 'के': 'ke', 'से': 'se', 'मैं': 'main', 'तुम': 'tum', 'कौन': 'kaun',
+        'कब': 'kab', 'कहाँ': 'kahan', 'कैसे': 'kaise', 'संदेश': 'sandesh', 'हेलो': 'hello',
+        'हाय': 'hi', 'धन्यवाद': 'shukriya', 'ठीक': 'theek', 'सिर्फ': 'sirf', 'अभी': 'abhi',
+        'जी': 'ji', 'हाँ': 'haan', 'अल्लाह': 'allah', 'हाफिज': 'hafiz', 'तो': 'to',
+    }
+    deva_chars = dict(zip(
+        'अआइईउऊएऐओऔकखगघचछजझटठडढणतथदधनपफबभमयरलवशषसहड़'
+        'ाीुूेैोौ्ँंःञङझ़ॉॅ',
+        ['a', 'aa', 'i', 'ee', 'u', 'oo', 'e', 'ai', 'o', 'au', 'k', 'kh', 'g', 'gh', 'ch', 'chh',
+         'j', 'jh', 't', 'th', 'd', 'dh', 'n', 't', 'th', 'd', 'dh', 'n', 'p', 'f', 'b', 'bh',
+         'm', 'y', 'r', 'l', 'v', 'sh', 's', 's', 'h', 'r',
+         'aa', 'ee', 'oo', 'e', 'ai', 'o', 'au', '', 'n', 'n', 'n', 'ny', 'ng', 'h', 'o',
+         '']))
+    deva_vowels = {'ा': 'aa', 'ी': 'ee', 'ु': 'u', 'ू': 'oo', 'े': 'e', 'ै': 'ai', 'ो': 'o', 'ौ': 'au'}
 
-    def convert(match):
+    def convert_script(match):
         word = match.group()
-        return words.get(word, ''.join(chars.get(c, c) for c in word))
+        if word in words:
+            return words[word]
+        if word in deva_words:
+            return deva_words[word]
+        if all(c in deva_chars for c in word):
+            # Devanagari: consonants carry an implicit 'a'; matras override it.
+            out = []
+            for c in word:
+                if c in deva_vowels:
+                    # replace the trailing implicit-vowel of the previous consonant
+                    base = deva_chars.get(c)
+                    if out:
+                        prev = out[-1]
+                        if prev.endswith('a') and len(prev) > 1:
+                            out[-1] = prev[:-1] + deva_vowels[c]
+                            continue
+                    out.append(deva_vowels[c])
+                else:
+                    out.append(deva_chars.get(c, c))
+            return ''.join(out)
+        return ''.join(urdu_chars.get(c, c) for c in word)
 
     result = []
     last = 0
     for literal in LITERALS.finditer(text):
-        result.append(re.sub(r'[\u0621-\u06ff]+', convert, text[last:literal.start()]))
+        result.append(SCRIPT_RE.sub(convert_script, text[last:literal.start()]))
         result.append(literal.group())
         last = literal.end()
-    result.append(re.sub(r'[\u0621-\u06ff]+', convert, text[last:]))
+    result.append(SCRIPT_RE.sub(convert_script, text[last:]))
     return ''.join(result)
+
+
+# Combined script range: Urdu/Arabic (U+0621-U+06FF) + Devanagari (U+0900-U+097F)
+import re as _re
+SCRIPT_RE = _re.compile(r'[\u0621-\u06ff\u0900-\u097f]+')

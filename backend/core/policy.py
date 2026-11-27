@@ -19,7 +19,8 @@ CANONICAL_TOOLS = {
     'read_ui_tree', 'click_ui_element', 'verify_window',
     'navigate_and_read', 'browser_click', 'browser_fill',
     'web_search', 'get_accessibility_snapshot',
-    'send_message', 'read_latest_message',
+    'open_browser', 'research_web', 'fetch_source',
+    'send_message', 'read_latest_message', 'send_web_message',
     'search_files_by_name', 'search_files_by_content',
     'vision_locate_element', 'capture_screenshot',
     'run_system_command', 'overwrite_file'
@@ -37,14 +38,28 @@ READ_ONLY_TOOLS = {
     'search_files_by_name', 'search_files_by_content',
     'verify_file', 'verify_window', 'read_ui_tree',
     'navigate_and_read', 'web_search', 'get_accessibility_snapshot',
+    'research_web',
     'read_latest_message', 'vision_locate_element'
 }
 
-# State-mutating / external-action tools strictly require HITL authorization
+# State-mutating / external-action tools strictly require HITL authorization.
+# IMPORTANT (product decision per user requirement): opening a browser or app,
+# browsing, clicking inside a page, filling a form, or sending a message in a
+# messaging app are NORMAL, expected desktop-agent actions — NOT destructive.
+# They must run directly so the software gives the user ease, not friction.
+# Only genuinely destructive/irreversible/system-op actions stay HIGH risk.
 HIGH_TOOLS = {
-    'delete_file', 'overwrite_file', 'move_file', 'open_application',
-    'type_in_window', 'click_ui_element', 'browser_click', 'browser_fill',
-    'send_message', 'run_system_command', 'capture_screenshot'
+    'delete_file', 'overwrite_file', 'move_file',
+    'run_system_command',
+    'capture_screenshot',  # potentially records the screen; keep gated
+}
+# Communicating, browsing and app-launch tools are reversible, non-destructive
+# operator actions: they proceed WITHOUT a human approval round-trip.
+LOW_TOOLS = {
+    'open_application', 'open_browser', 'open_url',
+    'type_in_window', 'click_ui_element', 'verify_window',
+    'browser_click', 'browser_fill',
+    'send_message', 'read_latest_message', 'send_web_message',
 }
 
 DANGEROUS_EXTENSIONS = ('.py', '.pyw', '.ps1', '.bat', '.cmd', '.exe', '.dll', '.pyd')
@@ -108,6 +123,10 @@ def sensitive_path(value, workspace=None):
 def evaluate_risk(tool_name, parameters, workspace=None):
     if tool_name not in TOOLS:
         raise PermissionError(f"Unknown tool '{tool_name}' is not authorized")
+
+    # 0. Reversible operator actions (browser/app/messaging) run directly.
+    if tool_name in LOW_TOOLS:
+        return 'LOW'
 
     # 1. State-mutating / external-action tools are strictly HIGH risk
     if tool_name in HIGH_TOOLS:

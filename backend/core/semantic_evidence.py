@@ -483,7 +483,7 @@ def compile_verified(proposal,findings,prohibited,context=None):
             if source:parts.append('source='+json.dumps(source,ensure_ascii=False))
             if destination:parts.append('destination='+json.dumps(destination,ensure_ascii=False))
             if not source and literal('filename'):parts.append('unresolved_target='+json.dumps(literal('filename'),ensure_ascii=False))
-        elif operation in ('find','search'):
+        elif operation in ('find','search','research'):
             directory=location('source') or location('destination') or literal('source')
             if directory:parts.append('directory='+json.dumps(directory,ensure_ascii=False))
             if literal('query'):parts.append('query='+json.dumps(literal('query'),ensure_ascii=False))
