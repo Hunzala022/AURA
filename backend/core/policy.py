@@ -79,11 +79,26 @@ def normalized_path(value):
     return ntpath.normcase(ntpath.normpath(os.path.realpath(os.path.abspath(str(value)))))
 
 def is_scratch_path(value):
-    """Checks if path is within designated scratch workspace."""
+    """Checks if path is within designated scratch workspace.
+
+    Uses a resolved, normalized containment test (is_relative_to) instead of a
+    string substring match, so a directory that merely *contains* the token
+    "scratch" (e.g. C:/data/scratchpad or a sibling like scratch-prod) is never
+    mistaken for AURA's own scratch workspace. The scratch root is the repo
+    root's scratch/ directory (policy.py lives in backend/core/, two levels
+    below backend and three below the repo root).
+    """
     if not value:
         return False
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    scratch_root = (repo_root / 'scratch').resolve()
+    try:
+        path = Path(os.path.realpath(os.path.abspath(str(value))))
+        return path == scratch_root or path.is_relative_to(scratch_root)
+    except (ValueError, OSError):
+        pass
     norm = normalized_path(str(value)).replace('\\', '/').lower()
-    return '/scratch/' in norm or norm.endswith('/scratch') or '/scratch' in norm
+    return norm.endswith('/scratch')
 
 def is_sensitive_target(value):
     """

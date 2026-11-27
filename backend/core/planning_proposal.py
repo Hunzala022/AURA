@@ -150,13 +150,25 @@ def direct_web_message_plan(prompt: str):
     if not contact or not body:
         return None
     app_display = alias.replace('_', ' ').title()
+    # Preference/habit memory: if the user has previously confirmed the exact
+    # display name for this contact in this app, use it. This prevents AURA from
+    # searching a paraphrase in the wrong field — e.g. "Hunzala Jazz" being typed
+    # into the browser chrome because the contact alias wasn't the exact name.
+    canonical = contact
+    try:
+        from core.preferences import shared_store
+        known = shared_store().resolve_contact(alias, contact)
+        if known:
+            canonical = known
+    except Exception:
+        canonical = contact
     return {
         'decision': 'EXECUTE',
         'steps': [
             {'action': 'open_url', 'arguments': {'url': _WEB_ALIASES[alias]}},
             {'action': 'send_web_message',
-             'arguments': {'app_name': alias, 'contact': contact, 'text': body,
-                           'recipient_control_name': contact}},
+             'arguments': {'app_name': alias, 'contact': canonical, 'text': body,
+                           'recipient_control_name': canonical}},
         ],
     }
 

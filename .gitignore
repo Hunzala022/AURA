@@ -54,6 +54,11 @@ bin/
 
 # Local runtime data / browser automation profiles (never commit session data)
 data/
+
+# Secret material & encrypted stores (must NEVER enter Git)
+**/.keys/
+**/.aura-private/
+*.dpapi
 scratch/chrome_probe/
 scratch/*.out
 scratch/daemon_live.err

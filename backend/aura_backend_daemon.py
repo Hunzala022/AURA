@@ -53,6 +53,7 @@ class AuraBackendServer:
         self._event_listener = None
         self.last_seen_sequences = {}
         self._task_texts = {}
+        self._tts_engine = None
         self.setup_routes()
 
     def setup_routes(self):
@@ -74,6 +75,17 @@ class AuraBackendServer:
             logger.warning(f"Blocked disallowed origin: {origin}")
             return web.Response(status=403, text="Access denied: invalid origin")
 
+        # Opt-in bearer token: only enforced when the operator sets AURA_AUTH_TOKEN.
+        # This keeps plain localhost use zero-friction while allowing a bound,
+        # authenticated deployment (e.g. port-forwarded or remote UI). The
+        # token is compared in constant time.
+        if self.auth_token and os.environ.get("AURA_AUTH_TOKEN"):
+            sent = request.headers.get("X-AURA-Token") or request.headers.get("Authorization", "").replace("Bearer ", "")
+            provided = sent or ""
+            if len(provided) != len(self.auth_token) or not self._tok_cmp(provided, self.auth_token):
+                logger.warning("Blocked request with invalid/missing auth token")
+                return web.Response(status=401, text="Access denied: invalid token")
+
         response = await handler(request)
         if origin:
             response.headers["Access-Control-Allow-Origin"] = origin
@@ -81,6 +93,16 @@ class AuraBackendServer:
             response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-AURA-Token"
             response.headers["Access-Control-Allow-Credentials"] = "true"
         return response
+
+    @staticmethod
+    def _tok_cmp(a: str, b: str) -> bool:
+        """Constant-time token comparison (no early exit on first mismatch)."""
+        if len(a) != len(b):
+            return False
+        result = 0
+        for x, y in zip(a, b):
+            result |= ord(x) ^ ord(y)
+        return result == 0
 
     async def handle_options(self, request):
         return web.Response(status=204)
@@ -284,37 +306,42 @@ class AuraBackendServer:
             return web.json_response({"ok": False, "error": str(e)}, status=500)
 
     async def _synthesize_piper(self, text: str, voice: str = "female") -> bytes | None:
-        import subprocess
-        import tempfile
-        venv_python = Path(ROOT) / ".venv-voice" / "Scripts" / "python.exe"
-        cli_script = Path(ROOT) / "piper_tts_cli.py"
-        if not venv_python.exists() or not cli_script.exists():
-            return None
-
-        tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-        tmp_path = tmp.name
-        tmp.close()
-
+        # In-process, warmed synthesis via the shared neural TTS engine. This
+        # avoids spawning a subprocess (+400-800ms) per /api/tts call while
+        # keeping one shared engine and one warm INT64-safe Kokoro session.
+        # AudioChunk contract is provider_contracts.AudioChunk(pcm, format, final).
         try:
-            def run_proc():
-                subprocess.run(
-                    [str(venv_python), str(cli_script), text, voice, tmp_path],
-                    capture_output=True,
-                    timeout=15,
-                    check=False
-                )
-            await asyncio.to_thread(run_proc)
-
-            p = Path(tmp_path)
-            if p.exists() and p.stat().st_size > 0:
-                data = p.read_bytes()
-                return data
+            from core.application_contracts import LanguageMode, VoicePersona
+            tts = self._tts_engine
+            if tts is None:
+                from core.voice_engines import LocalTTS
+                tts = LocalTTS()
+                self._tts_engine = tts
+            persona = VoicePersona('male' if str(voice).lower() == 'male' else 'female')
+            # Kokoro covers English and Roman-Urdu, Piper covers native Urdu.
+            lang = LanguageMode.ROMAN_URDU if re.search(r'[\u0600-\u06ff]', text) else LanguageMode.ENGLISH
+            rate = None
+            parts = []
+            for chunk in tts.synthesize(text, lang, persona, 'tts_http'):
+                if chunk.final:
+                    rate = chunk.format.sample_rate
+                elif chunk.pcm:
+                    rate = rate or chunk.format.sample_rate
+                    parts.append(chunk.pcm)
+            if not parts:
+                return None
+            import io
+            import wave
+            buf = io.BytesIO()
+            with wave.open(buf, 'wb') as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(rate or 24000)
+                w.writeframes(b''.join(parts))
+            return buf.getvalue()
+        except Exception:
+            logger.exception("In-process TTS failed")
             return None
-        finally:
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
 
     def _handle_submit_task(self, payload):
         text = payload.get("text", "")
@@ -521,6 +548,13 @@ class AuraBackendServer:
             self.app_service.voice()
         except Exception as e:
             logger.warning(f"VoiceService warm initialization: {e}")
+        # Warm the shared in-process TTS engine (NEVER spawns a subprocess): the
+        # first /api/tts call becomes fast and no per-request subprocess overhead.
+        try:
+            from core.voice_engines import LocalTTS
+            self._tts_engine = LocalTTS()
+        except Exception as e:
+            logger.warning(f"TTS engine warm preload skipped: {e}")
         self.api = ApplicationAPI(self.app_service)
         logger.info(f"[+] Application Service READY: {self.app_service.health()}")
 

@@ -615,6 +615,29 @@ class ApplicationService:
     def get_settings(self):
         with self._cv:return self._settings
 
+    def _preferences(self):
+        from core.preferences import PreferenceStore
+        self._preference_store = getattr(self, '_preference_store', None)
+        if self._preference_store is None:
+            self._preference_store = PreferenceStore()
+        return self._preference_store
+
+    def set_preference(self, namespace, key, value):
+        """Teach AURA once (user-confirmed fact): stored and never re-asked."""
+        store = self._preferences()
+        if namespace == 'asked':
+            raise ApplicationError(ErrorCode.INVALID_REQUEST)
+        ok = store.set(str(namespace), str(key), value)
+        if not ok:
+            raise ApplicationError(ErrorCode.STORAGE_FAILURE)
+        return ok
+
+    def get_preferences(self, namespace='', limit=200):
+        store = self._preferences()
+        if namespace:
+            return store.list_namespace(str(namespace), limit)
+        return store.all_facts(limit)
+
     def update_settings(self,settings):
         try:
             if type(settings) is not Settings:raise ValueError()

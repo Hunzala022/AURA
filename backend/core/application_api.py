@@ -41,6 +41,8 @@ class ApplicationAPI:
                 'submit_approval':({'task_id','request_id','action_digest','decision'},{'version'}),
                 'history':(set(),{'limit'}),'get_settings':(set(),set()),
                 'update_settings':({'settings'},set()),'events':({'task_id'},{'after_sequence'}),
+                'set_preference':({'namespace','key','value'},set()),
+                'get_preferences':(set(),{'namespace','limit'}),
                 'health':(set(),set()),'audio_devices':(set(),set()),'start_voice':(set(),set()),'prepare_voice':(set(),set()),
                 'release_voice':({'session_id'},set()),'cancel_voice':({'session_id'},set()),
                 'stop_speech':(set(),set()),'voice_status':({'session_id'},set()),

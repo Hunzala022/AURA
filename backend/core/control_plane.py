@@ -180,6 +180,63 @@ def _plan_digest(steps):
 def _memory():
     from core.storage_selection import production_memory
     return production_memory()
+
+_preferences_singleton = None
+def preferences_store():
+    """Process-wide preference store (encrypted habit memory)."""
+    global _preferences_singleton
+    if _preferences_singleton is None:
+        from core.preferences import shared_store
+        _preferences_singleton = shared_store()
+    return _preferences_singleton
+
+def _learn_from_step(tool, params, success=True):
+    """Auto-learn habits from VERIFIED steps so AURA never re-asks.
+
+    browser_agent success => the app is web; comm_agent/desktop success => app
+    is desktop; a verified web message also confirms the exact contact display
+    name. Failures never teach anything (no hallucinated habits).
+    """
+    try:
+        prefs = preferences_store()
+    except Exception:
+        return
+    if not success:
+        return
+    try:
+        app = str(params.get('app_name') or '').strip()
+        if tool == 'send_web_message':
+            if app:
+                prefs.remember_app_mode(app, 'web')
+            canonical = str(params.get('recipient_control_name') or params.get('contact') or '').strip()
+            alias = str(params.get('contact') or '').strip()
+            if app and canonical and alias:
+                prefs.remember_contact(app, alias, canonical)
+        elif tool == 'send_message':
+            if app:
+                prefs.remember_app_mode(app, 'desktop')
+            canonical = str(params.get('recipient_control_name') or '').strip()
+            alias = str(params.get('contact') or '').strip()
+            if app and canonical and alias:
+                prefs.remember_contact(app, alias, canonical)
+        elif tool == 'open_application':
+            if app:
+                prefs.remember_app_mode(app, 'desktop')
+        elif tool in ('open_url', 'navigate_and_read', 'browser_click', 'browser_fill', 'focus_browser_tab'):
+            url = str(params.get('url') or '').casefold()
+            alias = None
+            for candidate in ('whatsapp', 'facebook', 'instagram', 'telegram', 'discord', 'slack', 'teams', 'linkedin'):
+                if candidate in url:
+                    alias = candidate
+                    break
+            if alias:
+                prefs.remember_app_mode(alias, 'web')
+            elif app:
+                prefs.remember_app_mode(app, 'web')
+    except Exception:
+        pass
+
+
 def execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, approval_provider=None, event_sink=None, task_id=None, checkpoint=None):
     from agents.browser_agent import browser_session
     with browser_session():
@@ -234,6 +291,15 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
     except ExecutionCancelled:return finish('CANCELLED')
     try:context='\n'.join(memory.retrieve_memory(user_prompt,n_results=2))
     except Exception:result['warnings'].append('Memory retrieval unavailable')
+    # Preference/habit memory: user-taught facts (app mode, contact names,
+    # chosen profiles) are consulted before planning so the planner resolves
+    # them from memory instead of asking again or guessing.
+    try:
+        pref_facts = preferences_store().facts_for_prompt(user_prompt)
+        if pref_facts:
+            context = (context + '\n' + pref_facts).strip()
+    except Exception:
+        result['warnings'].append('Preference store unavailable')
     try:
         raw=generate_plan(user_prompt,context)
         check('after_planning')
@@ -370,6 +436,8 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
             record.update(status='VERIFIED',verified=True,result=output)
             outputs[step.step]=output
             memory.log_audit_trail(step.tool,risk,params,'VERIFIED')
+            # Auto-learn habits from this verified success (never from failures).
+            _learn_from_step(step.tool, params, success=True)
             emit(EventKind.VERIFICATION,'PASSED',step=step.step,tool=step.tool)
             emit(EventKind.AGENT_STATUS,'IDLE',step=step.step,agent=step.agent)
             check('after_verification',step.step)

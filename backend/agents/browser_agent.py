@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import urllib.parse
 from contextlib import contextmanager
 from contextvars import ContextVar
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import atexit
 import base64

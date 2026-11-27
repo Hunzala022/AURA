@@ -46,6 +46,24 @@ def test_security_ast_sandbox_safety():
     assert bad_pow['success'] is False
     assert 'Exponent exceeds safety threshold' in bad_pow['error']
 
+    # Verify bounded-range DoS is blocked (for i in range(10**9) CPU hang)
+    bad_range = execute_sandboxed_script('for i in range(10**9):\n    pass\nresult = 1')
+    assert bad_range['success'] is False
+    assert 'safety limit' in bad_range['error']
+
+    # Verify RAM bombs are blocked ("a" * 10**9 / [0] * 10**9)
+    bad_str_bomb = execute_sandboxed_script('result = "a" * 10**9')
+    assert bad_str_bomb['success'] is False
+    assert 'Collection multiplication' in bad_str_bomb['error']
+    bad_list_bomb = execute_sandboxed_script('result = [0] * 5000000')
+    assert bad_list_bomb['success'] is False
+    assert 'Collection multiplication' in bad_list_bomb['error']
+
+    # Legitimate small iterations still work
+    ok_small = execute_sandboxed_script('total = sum(i for i in range(1000))\nresult = total')
+    assert ok_small['success'] is True
+    assert ok_small['result'] == 499500
+
 def test_sanitization_fast_path_and_delimiters():
     # 1. Plain text fast-path: zero DOM overhead
     plain = "Hello, please summarize this standard project report."
