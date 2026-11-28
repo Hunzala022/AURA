@@ -266,6 +266,52 @@ class ApplicationService:
             task = self._tasks.get(task_id)
             return list(getattr(task, 'execution_trace', [])) if task else []
 
+    def task_detail(self, task_id):
+        """Rich per-task snapshot for live progress streaming (frontend Task steps).
+
+        Returns backend-shaped steps (step/tool/agent/status/output) drawn from the
+        real execution_trace so the UI shows actual pipeline steps, not placeholders.
+        """
+        with self._cv:
+            task = self._tasks.get(task_id)
+            if task is None:
+                return {}
+            status = task.status
+            trace = list(getattr(task, 'execution_trace', None) or [])
+            steps = []
+            for i, obs in enumerate(trace, 1):
+                if not isinstance(obs, dict):
+                    continue
+                tool = str(obs.get('tool') or '')
+                agent = str(obs.get('agent') or '')
+                verified = bool(obs.get('verified', True))
+                steps.append({
+                    'step': int(obs.get('step') or i),
+                    'tool': tool,
+                    'agent': agent,
+                    'status': 'verified' if verified else 'failed',
+                    'output': obs.get('observation'),
+                })
+            steps.sort(key=lambda s: s['step'])  # steps may be recorded out of order
+            instruction = ''
+            try:
+                if task.request is not None and hasattr(task.request, 'text'):
+                    instruction = str(task.request.text or '')
+                elif task.text:
+                    instruction = str(task.text)
+            except Exception:
+                instruction = ''
+            return {
+                'task_id': task_id,
+                'instruction': instruction or 'Executing instruction',
+                'state': getattr(status, 'state', 'COMPLETED'),
+                'current_step': (getattr(status, 'current_step', None)
+                                 if getattr(status, 'current_step', None) is not None
+                                 else (len(steps) if steps else 1)),
+                'steps': steps,
+                'success': bool(getattr(status, 'success', False)),
+            }
+
     def _generate_dialogue(self, prompt: str) -> str:
         if self._conversational_responder is not None:
             try:
@@ -637,6 +683,11 @@ class ApplicationService:
         if namespace:
             return store.list_namespace(str(namespace), limit)
         return store.all_facts(limit)
+
+    def deep_tier_status(self):
+        """Read-only live status of the optional 9B deep-planning tier."""
+        from core.deep_tier import status
+        return status()
 
     def update_settings(self,settings):
         try:

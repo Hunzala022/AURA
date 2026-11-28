@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import time
 import cv2
 import numpy as np
 from PIL import Image
@@ -27,6 +28,12 @@ VLM_GROUNDING_ENABLED = os.getenv('AURA_VLM_GROUNDING', '0') == '1'
 _OCR_ENGINE = None
 _CANONICAL_TEMPLATES = None
 _DPI_INITIALIZED = False
+
+# P7: tiny OCR result cache — RapidOCR is CPU-bound (~1.1-1.3s per crop on this
+# laptop per measurement), so repeat lookups for the same description+region are
+# served from memory for the TTL instead of paying another OCR pass.
+_OCR_CACHE = {}
+_OCR_CACHE_TTL = 2.0
 
 
 class VisionResult(BaseModel):
@@ -669,7 +676,19 @@ def vision_locate_element(parameters):
         except Exception:
             accessible = False
         if accessible:
-            return True, json.dumps({'backend': 'accessibility', 'found': True, 'element': description, 'action_executed': False})
+            # P7: expose the control's physical rect + center so the caller can act
+            # directly (e.g. click_at_coordinates) — no screenshot, read-only.
+            payload = {'backend': 'accessibility', 'found': True, 'element': description, 'action_executed': False}
+            try:
+                rect = target.BoundingRectangle
+                if rect is not None and rect.right > rect.left and rect.bottom > rect.top:
+                    payload['rect'] = {'left': rect.left, 'top': rect.top,
+                                       'right': rect.right, 'bottom': rect.bottom}
+                    payload['screen_x'] = (rect.left + rect.right) // 2
+                    payload['screen_y'] = (rect.top + rect.bottom) // 2
+            except Exception:
+                pass
+            return True, json.dumps(payload)
         region = _foreground_rectangle(window)
         if region is None:
             return False, 'Target window could not be foregrounded'
@@ -681,10 +700,23 @@ def vision_locate_element(parameters):
     except Exception:
         return False, 'Exact target window unavailable for safe capture'
 
-    # Tier 2: OCR Fallback (Fast local CPU path for text labels)
-    ocr_success, ocr_output = _find_by_ocr(screenshot, description)
+    # Tier 2: OCR Fallback (Fast local CPU path for text labels, cached per TTL)
+    ocr_success = False
+    located = None
+    now = time.time()
+    cache_key = (description.casefold(),
+                 (region.get('left'), region.get('top'), region.get('width'), region.get('height')))
+    cached = _OCR_CACHE.get(cache_key)
+    if cached and cached[0] > now:
+        located = cached[1]
+        ocr_success = True
+    else:
+        _ocr_success, ocr_output = _find_by_ocr(screenshot, description)
+        if _ocr_success:
+            located = json.loads(ocr_output)
+            _OCR_CACHE[cache_key] = (now + _OCR_CACHE_TTL, located)
+            ocr_success = True
     if ocr_success:
-        located = json.loads(ocr_output)
         return True, json.dumps(_enrich_location_result(located, region))
 
     # Tier 3: Template & Icon Matcher (Fast multi-scale OpenCV matcher)

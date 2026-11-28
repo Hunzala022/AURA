@@ -65,6 +65,15 @@ def _model_request(messages, purpose='plan', *, schema=None):
     raw = None
     error = None
     response = None
+    # P6: when the deep tier is enabled, mark the hot tier as generating so the
+    # 9B never overlaps the 4B (this 6GB box cannot run two generations at once).
+    try:
+        from core.deep_tier import deep_enabled, set_hot_active
+        deep_on = deep_enabled()
+    except Exception:
+        deep_on = False
+    if deep_on:
+        set_hot_active(True)
     try:
         base_url = AURA_INFERENCE_URL.rstrip('/')
         # Strictly target llama-server unless user explicitly configured Ollama (:11434)
@@ -147,6 +156,11 @@ def _model_request(messages, purpose='plan', *, schema=None):
         error = type(exc).__name__
         raise
     finally:
+        if deep_on:
+            try:
+                set_hot_active(False)
+            except Exception:
+                pass
         if response is not None:response.close()
         duration=final.get('eval_duration')
         record_call({'purpose':purpose,'elapsed_seconds':time.perf_counter()-started,

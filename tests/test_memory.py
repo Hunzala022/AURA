@@ -91,6 +91,19 @@ def test_store_session_compliance(isolated_memory):
     assert success is True
 
 
+def test_hybrid_exact_name_ranking(isolated_memory):
+    """Hybrid RAG must surface exact contact/name matches even when the embedding
+    similarity is weak — the precise 'hunzala jazz' contact-lookup scenario."""
+    mem = isolated_memory
+    mem.store_memory("h1", "The user's WhatsApp contact is Hunzala Jazz", {"type": "contact"})
+    mem.store_memory("h2", "Weather forecast is sunny in Karachi tomorrow", {"type": "fact"})
+    mem.store_memory("h3", "Meeting minutes from the jazz band rehearsal", {"type": "note"})
+
+    results = mem.retrieve_memory("hunzala jazz", n_results=1)
+    assert results, "expected at least one result"
+    assert "hunzala jazz" in results[0].lower()
+
+
 def test_record_lesson_and_search(isolated_memory):
     mem = isolated_memory
     task_id = "task-101"

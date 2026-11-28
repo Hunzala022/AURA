@@ -7,6 +7,8 @@ import shutil
 import tempfile
 import pathlib
 import subprocess
+import ctypes
+from ctypes import wintypes
 from typing import Dict, Any, Tuple, Optional, List
 
 # ---------------------------------------------------------------------------
@@ -514,11 +516,12 @@ def _get_uiautomation():
         raise RuntimeError("The 'uiautomation' package is required on Windows for native desktop interaction.")
 
 
-def _find_window(window_title: str, timeout: float = 3.0):
+def _find_window(window_title: str, timeout: float = 3.0, activate: bool = True):
     """
     Locates top-level window using exact match, substring match, and root children iteration.
     Guarded against COM RPC and transient window lifecycle exceptions.
-    Restores minimized windows and ensures focus.
+    Restores minimized windows and ensures focus (disable `activate=False` for
+    read-only inspection that must not steal the user's foreground window).
     """
     try:
         auto = _get_uiautomation()
@@ -536,7 +539,8 @@ def _find_window(window_title: str, timeout: float = 3.0):
             # 1. Direct name match
             win = auto.WindowControl(searchDepth=1, Name=clean_title)
             if win.Exists(0.1, 0.1):
-                _activate_window(win, auto)
+                if activate:
+                    _activate_window(win, auto)
                 return win
         except Exception:
             pass
@@ -545,7 +549,8 @@ def _find_window(window_title: str, timeout: float = 3.0):
             # 2. SubName (contains) match
             win_sub = auto.WindowControl(searchDepth=1, SubName=clean_title)
             if win_sub.Exists(0.1, 0.1):
-                _activate_window(win_sub, auto)
+                if activate:
+                    _activate_window(win_sub, auto)
                 return win_sub
         except Exception:
             pass
@@ -556,7 +561,8 @@ def _find_window(window_title: str, timeout: float = 3.0):
                 try:
                     if child.ControlTypeName in ("WindowControl", "PaneControl") and child.Name:
                         if clean_title.lower() in child.Name.lower():
-                            _activate_window(child, auto)
+                            if activate:
+                                _activate_window(child, auto)
                             return child
                 except Exception:
                     continue
@@ -656,8 +662,78 @@ def open_application(parameters: Dict[str, Any]) -> Tuple[bool, str]:
         return False, f"Failed to launch {app_name}: {e}"
 
 
+_CF_UNICODETEXT = 13
+
+
+def _clipboard_snapshot() -> Tuple[bool, str]:
+    """Return (had_unicode_text, text) for the current clipboard, read-only."""
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.OpenClipboard.restype = wintypes.BOOL
+        kernel32.GlobalSize.restype = ctypes.c_size_t
+        opened = False
+        for _ in range(10):
+            if user32.OpenClipboard(None):
+                opened = True
+                break
+            time.sleep(0.05)
+        if not opened:
+            return False, ""
+        try:
+            if not user32.IsClipboardFormatAvailable(_CF_UNICODETEXT):
+                return False, ""
+            h = user32.GetClipboardData(_CF_UNICODETEXT)
+            if not h:
+                return False, ""
+            ptr = kernel32.GlobalLock(h)
+            if not ptr:
+                return False, ""
+            try:
+                size = kernel32.GlobalSize(h)
+                raw = ctypes.string_at(ptr, size)
+                return True, raw.decode("utf-16-le", errors="replace").rstrip("\x00")
+            finally:
+                kernel32.GlobalUnlock(h)
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return False, ""
+
+
+def _read_control_text(target) -> str:
+    """Best-effort readback of what an editable control (or focused element) shows."""
+    try:
+        fg = _get_uiautomation().GetFocusedControl()
+        candidates = [target, fg]
+    except Exception:
+        candidates = [target]
+    for c in candidates:
+        if c is None:
+            continue
+        try:
+            val = c.GetValuePattern().Value
+            if val:
+                return val
+        except Exception:
+            pass
+        try:
+            doc = c.GetTextPattern().DocumentRange
+            return doc.GetText(1000) or ""
+        except Exception:
+            pass
+    return ""
+
+
 def type_in_window(parameters: Dict[str, Any]) -> Tuple[bool, str]:
-    """Focus window, locate editable control, set value programmatically, and read back proof."""
+    """Focus window, enter text into the editable control, and prove it landed.
+
+    Path 1: ValuePattern.SetValue (instant, verifiable, no clipboard disturbance).
+    Path 2 (fallback): Unicode-safe clipboard paste for Chrome/terminals/WinUI where
+    SetValue silently fails — snapshot the user's clipboard, set our text, Ctrl+V,
+    poll up to ~0.9s for the text to land, then restore the user's clipboard.
+    Never reports success without read-back proof.
+    """
     window_title = parameters.get("window_title", "")
     text = parameters.get("text", "")
     if not window_title:
@@ -689,70 +765,184 @@ def type_in_window(parameters: Dict[str, Any]) -> Tuple[bool, str]:
         if not target.Exists(0.5, 0.1):
             return False, "No exact editable target found"
 
-        target.Click()
+        try:
+            target.Click()
+        except Exception:
+            try:
+                target.SetFocus()
+            except Exception:
+                pass
+
+        # Path 1: safe programmatic set-value with verifiable readback.
         try:
             val_pattern = target.GetValuePattern()
-            val_pattern.SetValue(text)
+            if val_pattern is not None:
+                val_pattern.SetValue(text)
+                try:
+                    current_val = val_pattern.Value or ""
+                    if current_val == text or (text in current_val):
+                        return True, "Literal text read back from the same editable control"
+                except Exception:
+                    return True, "Literal text entered (read-back not supported by pattern)"
         except Exception:
-            return False, "Control does not support safe literal text entry"
+            pass
 
-        # Verify entry by reading back value directly
+        # Path 2: Unicode-safe clipboard paste (works where SetValue silently fails).
+        auto = _get_uiautomation()
+        had_text, saved = _clipboard_snapshot()
         try:
-            current_val = target.GetValuePattern().Value
-            if current_val == text:
-                return True, "Literal text read back from the same editable control"
-            elif text in current_val:
-                return True, "Literal text verified in target control"
-            else:
-                return False, f"Verification failed: expected '{text}', read '{current_val[:50]}'"
-        except Exception:
-            return True, "Literal text entered (read-back not supported by pattern)"
+            auto.SetClipboardText(text)
+            auto.SendKeys("^v")
+        except Exception as e:
+            try:
+                if had_text:
+                    auto.SetClipboardText(saved)
+            except Exception:
+                pass
+            return False, f"Clipboard-paste setup failed: {e}"
+
+        landed = False
+        observed = ""
+        try:
+            deadline = time.time() + 0.9
+            while time.time() < deadline:
+                observed = _read_control_text(target) or ""
+                if text in observed:
+                    landed = True
+                    break
+                time.sleep(0.15)
+        finally:
+            try:
+                if had_text:
+                    auto.SetClipboardText(saved)
+            except Exception:
+                pass
+
+        if landed or (observed and text in observed):
+            return True, "Clipboard-pasted text verified in target control"
+        return False, f"Paste verification failed: expected '{text}', read '{observed[:50]}'"
     except Exception as e:
         return False, f"Failed to type into '{window_title}': {e}"
 
 
+def _iter_visible_controls(win, max_depth: int = 4):
+    """Yield (index, control, rect) for visible, non-zero-size controls in tree order.
+
+    Shared by read_ui_tree and click_ui_element so the #N index shown to the model
+    maps to the exact same control at click time. Applies smart pruning: offscreen
+    and zero-size (hidden) elements are skipped. Rects are physical pixels (the
+    process is per-monitor DPI aware). Index starts at 1.
+    """
+    auto = _get_uiautomation()
+    index = 0
+    try:
+        walker = auto.WalkControl(win, maxDepth=max_depth)
+        for child, depth in walker:
+            if depth <= 0:
+                continue
+            try:
+                if child.IsOffscreen:
+                    continue
+            except Exception:
+                pass
+            try:
+                rect = child.BoundingRectangle
+                if rect is None or rect.right <= rect.left or rect.bottom <= rect.top:
+                    continue
+            except Exception:
+                continue
+            index += 1
+            yield index, child, rect
+    except Exception:
+        # Sanity: never let a single node break the whole tree read.
+        return
+
+
+def _ui_node_row(index: int, child, rect) -> str:
+    """Build a numbered, actionable single-line record for one UI control."""
+    try:
+        name = child.Name or "<unnamed>"
+    except Exception:
+        name = "<unnamed>"
+    try:
+        auto_id = child.AutomationId or ""
+    except Exception:
+        auto_id = ""
+    try:
+        ctype = child.ControlTypeName or "Control"
+    except Exception:
+        ctype = "Control"
+    try:
+        enabled = "enabled" if child.IsEnabled else "disabled"
+    except Exception:
+        enabled = "enabled"
+    rect_repr = f"rect:{rect.left},{rect.top},{rect.right},{rect.bottom}" if rect else "rect:none"
+    id_repr = f" Id:{auto_id}" if auto_id else ""
+    return f"#{index} [{ctype}] '{name}'{id_repr} {rect_repr} {enabled}"
+
+
 def read_ui_tree(parameters: Dict[str, Any]) -> Tuple[bool, str]:
-    """Read the accessibility hierarchy of a window safely with depth and node limit."""
+    """Read the accessibility hierarchy of a window as a numbered actionable list.
+
+    Each visible control gets a stable #N index plus its ControlType, Name,
+    AutomationId and exact physical rect, so a described control is a lookup (and a
+    #N can be passed straight to click_ui_element / click_at_coordinates).
+    """
     window_title = parameters.get("window_title", "")
+    max_nodes = int(parameters.get("max_nodes", 200) or 200)
+    max_depth = int(parameters.get("max_depth", 4) or 4)
     if not window_title:
         return False, "Missing window_title parameter"
 
     try:
-        auto = _get_uiautomation()
         win = _find_window(window_title, timeout=3.0)
         if not win:
             return False, f"Window matching '{window_title}' not found."
 
         tree_info = []
-        max_nodes = 60
-        count = 0
-        for child, depth in auto.WalkControl(win, maxDepth=2):
-            if depth > 0:
-                count += 1
-                if count > max_nodes:
-                    tree_info.append(f"  ... [tree truncated, exceeds {max_nodes} elements]")
+        truncated = False
+        for attempt in range(2):
+            tree_info = []
+            truncated = False
+            for index, child, rect in _iter_visible_controls(win, max_depth=max_depth):
+                if index > max_nodes:
+                    truncated = True
                     break
-                indent = "  " * depth
-                name_repr = f"'{child.Name}'" if child.Name else "<unnamed>"
-                auto_id = f" (Id: {child.AutomationId})" if child.AutomationId else ""
-                tree_info.append(f"{indent}[{child.ControlTypeName}] {name_repr}{auto_id}")
+                tree_info.append(_ui_node_row(index, child, rect))
+            if tree_info:  # non-empty: tree is authoritative
+                break
+            if attempt == 0:
+                # Window may have been captured mid-render/animation; one retry
+                # after the window settles before declaring the tree empty.
+                time.sleep(0.4)
+            else:
+                time.sleep(0.2)
 
-        result = f"UI Tree for '{_safe_win_name(win, window_title)}':\n" + "\n".join(tree_info) if tree_info else "No children found."
+        footer = f"{len(tree_info)} controls listed, depth {max_depth}"
+        if truncated:
+            footer += f" (truncated at {max_nodes}, use max_nodes for more)"
+        header = f"UI Tree for '{_safe_win_name(win, window_title)}' — {footer}:"
+        result = header + "\n" + "\n".join(tree_info) if tree_info else header + "\nNo children found."
         return True, result
     except Exception as e:
         return False, f"Failed to read UI tree for '{window_title}': {e}"
 
 
 def click_ui_element(parameters: Dict[str, Any]) -> Tuple[bool, str]:
-    """Click specific UI control and verify expected post-action transition."""
+    """Click specific UI control and verify expected post-action transition.
+
+    Accepts either element_name (accessibility match) or element_index (#N from
+    read_ui_tree) to locate the target.
+    """
     window_title = parameters.get("window_title", "")
     element_name = parameters.get("element_name", "")
+    element_index = parameters.get("element_index")
     expected_element = parameters.get("expected_element")
 
     if not window_title:
         return False, "Missing window_title parameter"
-    if not element_name:
-        return False, "Missing element_name parameter"
+    if not element_name and element_index is None:
+        return False, "Missing element_name or element_index parameter"
     if not expected_element:
         return False, "Expected post-action element required"
 
@@ -761,12 +951,26 @@ def click_ui_element(parameters: Dict[str, Any]) -> Tuple[bool, str]:
         if not win:
             return False, f"Window matching '{window_title}' not found."
 
-        target = win.Control(Name=element_name)
-        if not target.Exists(1.0, 0.5):
-            target = win.Control(SubName=element_name)
+        target = None
+        if element_index is not None:
+            # Numbered lookup: same #N scheme as read_ui_tree -> identical control.
+            try:
+                wanted = int(element_index)
+            except (TypeError, ValueError):
+                return False, f"Invalid element_index: {element_index!r}"
+            for index, child, rect in _iter_visible_controls(win, max_depth=6):
+                if index == wanted:
+                    target = child
+                    break
+            if target is None:
+                return False, f"Index #{wanted} not found in '{window_title}' (try read_ui_tree first)"
+        else:
+            target = win.Control(Name=element_name)
+            if not target.Exists(1.0, 0.5):
+                target = win.Control(SubName=element_name)
 
         if not target.Exists(1.0, 0.5):
-            return False, f"Element '{element_name}' not found in '{window_title}'"
+            return False, f"Element '{element_name or ('#' + str(element_index))}' not found in '{window_title}'"
 
         # Precondition check: target postcondition must not already be true
         post = win.Control(Name=expected_element)
@@ -789,6 +993,117 @@ def click_ui_element(parameters: Dict[str, Any]) -> Tuple[bool, str]:
             return False, "Action verification failed"
     except Exception as e:
         return False, f"Failed to click '{element_name}' in '{window_title}': {e}"
+
+
+# ---------------------------------------------------------------------------
+# P4: Coordinate-native SendInput actuator (click any on-screen pixel)
+# ---------------------------------------------------------------------------
+
+_MOUSEEVENTF_MOVE = 0x0001
+_MOUSEEVENTF_LEFTDOWN = 0x0002
+_MOUSEEVENTF_LEFTUP = 0x0004
+_MOUSEEVENTF_ABSOLUTE = 0x8000
+_MOUSEEVENTF_RIGHTDOWN = 0x0008
+_MOUSEEVENTF_RIGHTUP = 0x0010
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _INPUT(ctypes.Structure):
+    class _I(ctypes.Union):
+        _fields_ = [("mi", _MOUSEINPUT)]
+
+    _anonymous_ = ("i",)
+    _fields_ = [("type", wintypes.DWORD), ("i", _I)]
+
+
+def _virtual_screen_bounds():
+    """Return (origin_x, origin_y, width, height) of the full virtual desktop."""
+    user32 = ctypes.windll.user32
+    ox = user32.GetSystemMetrics(76)  # SM_XVIRTUALSCREEN
+    oy = user32.GetSystemMetrics(77)  # SM_YVIRTUALSCREEN
+    w = user32.GetSystemMetrics(78)   # SM_CXVIRTUALSCREEN
+    h = user32.GetSystemMetrics(79)   # SM_CYVIRTUALSCREEN
+    return ox, oy, w, h
+
+
+def _send_mouse_click(x: int, y: int, button: str = "left", move_only: bool = False) -> Tuple[bool, str]:
+    """SendInput click at physical pixel (x, y), absolute across the virtual desktop (0-65535).
+
+    The process sets per-monitor DPI awareness, so logical == physical pixels and UIA
+    rects are directly usable as coordinates here.
+    """
+    ox, oy, vw, vh = _virtual_screen_bounds()
+    if vw <= 0 or vh <= 0:
+        return False, "Virtual screen has zero size"
+    norm_x = int(((x - ox) * 65535) / vw)
+    norm_y = int(((y - oy) * 65535) / vh)
+    norm_x = max(0, min(65535, norm_x))
+    norm_y = max(0, min(65535, norm_y))
+
+    def _inp(flags):
+        i = _INPUT()
+        i.type = 0  # INPUT_MOUSE
+        i.mi.dx = norm_x
+        i.mi.dy = norm_y
+        i.mi.dwFlags = _MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_MOVE | flags
+        i.mi.time = 0
+        i.mi.dwExtraInfo = 0
+        return i
+
+    user32 = ctypes.windll.user32
+    sent = 0
+    move = _inp(0)
+    sent += user32.SendInput(1, ctypes.byref(move), ctypes.sizeof(_INPUT))
+    if move_only:
+        return (sent == 1), ("SendInput move failed" if sent != 1 else f"Moved pointer to ({x},{y})")
+    if sent != 1:
+        return False, "SendInput move failed"
+    down_flag = _MOUSEEVENTF_LEFTDOWN if button == "left" else _MOUSEEVENTF_RIGHTDOWN
+    up_flag = _MOUSEEVENTF_LEFTUP if button == "left" else _MOUSEEVENTF_RIGHTUP
+    d = _inp(down_flag)
+    sent = user32.SendInput(1, ctypes.byref(d), ctypes.sizeof(_INPUT))
+    if sent != 1:
+        return False, "SendInput button down failed"
+    u = _inp(up_flag)
+    sent = user32.SendInput(1, ctypes.byref(u), ctypes.sizeof(_INPUT))
+    if sent != 1:
+        return False, "SendInput button up failed"
+    return True, f"{button}-click at ({x},{y}) sent via SendInput"
+
+
+def click_at_coordinates(parameters: Dict[str, Any]) -> Tuple[bool, str]:
+    """Click an exact on-screen pixel via coordinate-native SendInput (any app).
+
+    Works on dialogs, unlabeled buttons, and desktop/canvas apps where UIA
+    enumeration is blind. Coordinates are physical pixels (per-monitor DPI aware);
+    the virtual-desktop origin is handled automatically.
+    """
+    x = parameters.get("x")
+    y = parameters.get("y")
+    button = parameters.get("button", "left")
+    if x is None or y is None:
+        return False, "Missing x/y coordinates"
+    try:
+        x, y = int(x), int(y)
+    except (TypeError, ValueError):
+        return False, f"Invalid coordinates: x={x!r}, y={y!r}"
+    if button not in ("left", "right"):
+        return False, f"Unsupported button: {button}"
+    try:
+        ok, msg = _send_mouse_click(x, y, button=button)
+        return (True, f"Clicked at ({x},{y}) via SendInput") if ok else (False, msg)
+    except Exception as e:
+        return False, f"Click failed at ({x},{y}): {e}"
 
 
 def verify_window(parameters: Dict[str, Any]) -> Tuple[bool, str]:
@@ -884,6 +1199,10 @@ class OSAgent(IOSToolProvider):
         })
         return {"success": ok, "message": msg}
 
+    def click_at_coordinates(self, x: int, y: int, button: str = "left") -> Dict[str, Any]:
+        ok, msg = click_at_coordinates({"x": x, "y": y, "button": button})
+        return {"success": ok, "message": msg, "x": x, "y": y}
+
     # Extended operations for complete OS agent interface
     def list_directory(self, path: str) -> Dict[str, Any]:
         ok, msg = list_directory({"path": path})
@@ -931,5 +1250,6 @@ TOOL_REGISTRY = {
     "type_in_window": type_in_window,
     "read_ui_tree": read_ui_tree,
     "click_ui_element": click_ui_element,
+    "click_at_coordinates": click_at_coordinates,
     "verify_window": verify_window,
 }

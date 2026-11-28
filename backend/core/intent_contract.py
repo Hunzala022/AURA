@@ -44,6 +44,10 @@ OPERATION_TOOLS = {
     'browser_click': frozenset({'browser_click'}),
     'browser_fill': frozenset({'browser_fill'}),
     'focus_browser_tab': frozenset({'focus_browser_tab'}),
+    # Desktop (native UIA/SendInput) screen operations
+    'click': frozenset({'click_ui_element', 'click_at_coordinates'}),
+    'type': frozenset({'type_in_window'}),
+    'read_ui_tree': frozenset({'read_ui_tree'}),
     'schedule': frozenset(),
 }
 
@@ -74,6 +78,9 @@ PRIMARY_TOOLS = {
     'browser_fill': frozenset({'browser_fill'}),
     'focus_browser_tab': frozenset({'focus_browser_tab'}),
     'open_browser': frozenset({'open_browser'}),
+    'click': frozenset({'click_ui_element', 'click_at_coordinates'}),
+    'type': frozenset({'type_in_window'}),
+    'read_ui_tree': frozenset({'read_ui_tree'}),
     'schedule': frozenset(),
 }
 

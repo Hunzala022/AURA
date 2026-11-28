@@ -33,6 +33,319 @@ def test_os_agent_registry():
         assert callable(TOOL_REGISTRY[tool_name])
 
 
+# ---------------------------------------------------------------------------
+# read_ui_tree (P2): numbered actionable UI tree with rects + ids + pruning
+# ---------------------------------------------------------------------------
+
+class _FakeRect:
+    def __init__(self, l, t, r, b):
+        self.left, self.top, self.right, self.bottom = l, t, r, b
+
+
+class _FakeCtl:
+    def __init__(self, name, ctype, rect, offscreen=False, enabled=True, aid=""):
+        self.Name = name
+        self.ControlTypeName = ctype
+        self.BoundingRectangle = rect
+        self.IsOffscreen = offscreen
+        self.IsEnabled = enabled
+        self.AutomationId = aid
+        self._clicked = False
+        self._invoked = False
+
+    def Exists(self, *a):
+        return True
+
+    def GetInvokePattern(self):
+        class _Invoke:
+            def Invoke(self):
+                self.owner._invoked = True
+        _Invoke.owner = self
+        return _Invoke()
+
+    def Click(self):
+        self._clicked = True
+
+
+class _FakeWin:
+    def __init__(self, name="FakeWindow"):
+        self.Name = name
+
+    def Control(self, *a, **k):
+        return _FakeCtl("post", "ButtonControl", _FakeRect(1, 1, 1, 1))
+
+
+class _FakeAuto:
+    def __init__(self, items):
+        self._items = items  # list of (ctl, depth)
+
+    def WalkControl(self, win, maxDepth=4):
+        return iter([(c, d) for c, d in self._items if d <= maxDepth])
+
+
+def _visible_ctl(name, ctype, rect, **kw):
+    return _FakeCtl(name, ctype, rect, **kw)
+
+
+def test_read_ui_tree_numbered_with_rects_and_ids(monkeypatch):
+    items = [
+        (_visible_ctl("Editor", "EditControl", _FakeRect(10, 20, 300, 400), aid="15"), 1),
+        (_visible_ctl("", "ButtonControl", _FakeRect(350, 20, 400, 60), enabled=False, aid="5"), 2),
+        (_visible_ctl("Hidden", "ButtonControl", _FakeRect(0, 0, 0, 0)), 2),   # zero-size pruned
+        (_visible_ctl("Offscreen", "ButtonControl", _FakeRect(0, 0, 100, 100), offscreen=True), 3),
+        (_visible_ctl("Save", "ButtonControl", _FakeRect(350, 80, 420, 120)), 3),
+    ]
+    monkeypatch.setattr("agents.os_agent._get_uiautomation", lambda: _FakeAuto(items))
+    monkeypatch.setattr("agents.os_agent._find_window", lambda t, timeout=3.0: _FakeWin("Notepad"))
+
+    ok, res = TOOL_REGISTRY["read_ui_tree"]({"window_title": "Notepad"})
+    assert ok is True
+    assert "UI Tree for 'Notepad'" in res
+    assert "#1 [EditControl] 'Editor' Id:15 rect:10,20,300,400 enabled" in res
+    assert "#2 [ButtonControl] '<unnamed>' Id:5 rect:350,20,400,60 disabled" in res
+    assert "#3 [ButtonControl] 'Save' rect:350,80,420,120 enabled" in res
+    # Pruned (hidden/zero-size/offscreen) must not appear
+    assert "Hidden" not in res
+    assert "Offscreen" not in res
+    assert "3 controls listed" in res
+
+
+def test_read_ui_tree_truncation_respected(monkeypatch):
+    items = [(_visible_ctl(f"C{i}", "ButtonControl", _FakeRect(1, 1, 20, 20)), 1) for i in range(250)]
+    monkeypatch.setattr("agents.os_agent._get_uiautomation", lambda: _FakeAuto(items))
+    monkeypatch.setattr("agents.os_agent._find_window", lambda t, timeout=3.0: _FakeWin("App"))
+
+    ok, res = TOOL_REGISTRY["read_ui_tree"]({"window_title": "App"})
+    assert ok is True
+    assert "truncated at 200" in res
+    lines = [ln for ln in res.splitlines() if ln.startswith("#")]
+    assert len(lines) == 200
+    assert lines[-1].startswith("#200")
+
+
+def test_read_ui_tree_all_offscreen(monkeypatch):
+    items = [(_visible_ctl("X", "PaneControl", _FakeRect(0, 0, 50, 50), offscreen=True), 1)]
+    monkeypatch.setattr("agents.os_agent._get_uiautomation", lambda: _FakeAuto(items))
+    monkeypatch.setattr("agents.os_agent._find_window", lambda t, timeout=3.0: _FakeWin("App"))
+
+    ok, res = TOOL_REGISTRY["read_ui_tree"]({"window_title": "App"})
+    assert ok is True
+    assert "No children found" in res
+
+
+def test_click_ui_element_by_index(monkeypatch):
+    editor = _visible_ctl("Editor", "EditControl", _FakeRect(10, 20, 300, 400))
+    save = _visible_ctl("Save", "ButtonControl", _FakeRect(350, 20, 400, 60))
+    items = [(editor, 1), (save, 2)]
+    win = _FakeWin("Notepad")
+    monkeypatch.setattr("agents.os_agent._get_uiautomation", lambda: _FakeAuto(items))
+    monkeypatch.setattr("agents.os_agent._find_window", lambda t, timeout=3.0: win)
+
+    # expected_element postcondition must be false initially, then become true
+    class _SeqPost:
+        def __init__(self):
+            self._calls = 0
+        def Exists(self, *a):
+            self._calls += 1
+            return self._calls >= 2  # first call (pre) False, later calls True
+    win.Control = lambda *a, **k: _SeqPost()
+
+    ok, res = TOOL_REGISTRY["click_ui_element"](
+        {"window_title": "Notepad", "element_index": 1, "expected_element": "dialog"})
+    assert ok is True
+    assert editor._invoked is True
+
+
+def test_click_ui_element_by_index_missing(monkeypatch):
+    save = _visible_ctl("Save", "ButtonControl", _FakeRect(350, 20, 400, 60))
+    monkeypatch.setattr("agents.os_agent._get_uiautomation", lambda: _FakeAuto([(save, 1)]))
+    monkeypatch.setattr("agents.os_agent._find_window", lambda t, timeout=3.0: _FakeWin("App"))
+
+    ok, res = TOOL_REGISTRY["click_ui_element"](
+        {"window_title": "App", "element_index": 7, "expected_element": "x"})
+    assert ok is False
+    assert "not found" in res
+
+
+# ---------------------------------------------------------------------------
+# type_in_window (P3): Unicode-safe clipboard-paste fallback
+# ---------------------------------------------------------------------------
+
+class _NoValuePatternCtl:
+    """Editable control whose ValuePattern raises — forces the clipboard path."""
+    def __init__(self):
+        self.clicks = 0
+
+    def Exists(self, *a):
+        return True
+
+    def Click(self):
+        self.clicks += 1
+
+    def SetFocus(self):
+        pass
+
+    def GetValuePattern(self):
+        raise Exception("ValuePattern not supported")
+
+    def GetTextPattern(self):
+        raise Exception("TextPattern not supported")
+
+
+class _FakePasteWin:
+    def __init__(self, name="Chrome"):
+        self.Name = name
+        self.ctl = _NoValuePatternCtl()
+
+    def DocumentControl(self):
+        return self.ctl
+
+    def EditControl(self):
+        return self.ctl
+
+    def Control(self, *a, **k):
+        return _NoValuePatternCtl()
+
+
+class _FakeAuto2:
+    def __init__(self):
+        self.sent_keys = []
+        self.clip_sets = []
+        self._walk = []
+
+    def WalkControl(self, win, maxDepth=3):
+        return iter([])
+
+    def SetClipboardText(self, text):
+        self.clip_sets.append(text)
+
+    def SendKeys(self, keys):
+        self.sent_keys.append(keys)
+
+    def GetFocusedControl(self):
+        return None
+
+
+def test_type_in_window_clipboard_paste_fallback(monkeypatch):
+    fake_auto = _FakeAuto2()
+    win = _FakePasteWin("Chrome - New Tab")
+    monkeypatch.setattr("agents.os_agent._get_uiautomation", lambda: fake_auto)
+    monkeypatch.setattr("agents.os_agent._find_window", lambda t, timeout=3.0: win)
+    monkeypatch.setattr("agents.os_agent._clipboard_snapshot", lambda: (True, "user-clipboard-data"))
+
+    calls = {"n": 0}
+    def fake_read(target):
+        # text lands on the 2nd poll
+        calls["n"] += 1
+        return "سلام رومن اردو" if calls["n"] >= 2 else ""
+    monkeypatch.setattr("agents.os_agent._read_control_text", fake_read)
+
+    ok, res = TOOL_REGISTRY["type_in_window"](
+        {"window_title": "Chrome - New Tab", "text": "سلام رومن اردو"})
+    assert ok is True
+    assert "Clipboard-pasted text verified" in res
+    assert fake_auto.clip_sets[0] == "سلام رومن اردو"      # our text was set
+    assert "^v" in fake_auto.sent_keys                        # Ctrl+V sent
+    assert fake_auto.clip_sets[-1] == "user-clipboard-data"   # user clipboard restored
+    assert win.ctl.clicks == 1
+
+
+def test_type_in_window_clipboard_paste_not_landed(monkeypatch):
+    fake_auto = _FakeAuto2()
+    win = _FakePasteWin("Chrome - New Tab")
+    monkeypatch.setattr("agents.os_agent._get_uiautomation", lambda: fake_auto)
+    monkeypatch.setattr("agents.os_agent._find_window", lambda t, timeout=3.0: win)
+    monkeypatch.setattr("agents.os_agent._clipboard_snapshot", lambda: (True, "user-clipboard-data"))
+    monkeypatch.setattr("agents.os_agent._read_control_text", lambda target: "")
+
+    ok, res = TOOL_REGISTRY["type_in_window"](
+        {"window_title": "Chrome - New Tab", "text": "never lands"})
+    assert ok is False
+    assert "Paste verification failed" in res
+    # clipboard still restored even on failure
+    assert fake_auto.clip_sets[-1] == "user-clipboard-data"
+
+
+# ---------------------------------------------------------------------------
+# click_at_coordinates (P4): coordinate-native SendInput actuator
+# ---------------------------------------------------------------------------
+import ctypes as _ctypes
+
+from agents.os_agent import _send_mouse_click, _INPUT
+
+
+def test_click_at_coordinates_validation():
+    ok, msg = TOOL_REGISTRY["click_at_coordinates"]({})
+    assert ok is False and "x/y" in msg
+    ok, msg = TOOL_REGISTRY["click_at_coordinates"]({"x": "abc", "y": 10})
+    assert ok is False
+    ok, msg = TOOL_REGISTRY["click_at_coordinates"]({"x": 10, "y": 10, "button": "middle"})
+    assert ok is False
+
+
+def test_send_mouse_click_normalizes_absolute(monkeypatch):
+    captured = []
+
+    def fake_sendinput(n, p, sz):
+        inp = _ctypes.cast(p, _ctypes.POINTER(_INPUT)).contents
+        captured.append((inp.mi.dx, inp.mi.dy, inp.mi.dwFlags))
+        return n  # all sent
+
+    monkeypatch.setattr("agents.os_agent._virtual_screen_bounds", lambda: (0, 0, 1920, 1080))
+    monkeypatch.setattr("agents.os_agent.ctypes.windll.user32.SendInput", fake_sendinput)
+
+    ok, msg = _send_mouse_click(960, 540)
+    assert ok is True
+    assert len(captured) == 3
+    # 960/1920*65535 = 32767.5 -> 32767; 540/1080*65535 = 32767.5 -> 32767
+    dx, dy = captured[0][0], captured[0][1]
+    assert dx == 32767 and dy == 32767
+    # event order: move -> leftdown -> leftup (all absolute)
+    from agents.os_agent import (_MOUSEEVENTF_ABSOLUTE, _MOUSEEVENTF_MOVE,
+                                 _MOUSEEVENTF_LEFTDOWN, _MOUSEEVENTF_LEFTUP)
+    assert captured[0][2] == _MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_MOVE
+    assert captured[1][2] == _MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_MOVE | _MOUSEEVENTF_LEFTDOWN
+    assert captured[2][2] == _MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_MOVE | _MOUSEEVENTF_LEFTUP
+
+
+def test_send_mouse_click_virtual_origin_offset(monkeypatch):
+    captured = []
+
+    def fake_sendinput(n, p, sz):
+        inp = _ctypes.cast(p, _ctypes.POINTER(_INPUT)).contents
+        captured.append((inp.mi.dx, inp.mi.dy))
+        return n
+
+    # secondary monitor left of primary: origin (-1920, 0), width 3840 (two 1920 screens)
+    monkeypatch.setattr("agents.os_agent._virtual_screen_bounds", lambda: (-1920, 0, 3840, 1080))
+    monkeypatch.setattr("agents.os_agent.ctypes.windll.user32.SendInput", fake_sendinput)
+
+    ok, _ = _send_mouse_click(0, 540)  # left edge of the right (primary) monitor
+    assert ok is True
+    dx, dy = captured[0]
+    # (0 - (-1920)) / 3840 * 65535 = 32767.5 -> 32767
+    assert dx == 32767 and dy == 32767
+
+
+def test_click_at_coordinates_move_only(monkeypatch):
+    captured = []
+
+    def fake_sendinput(n, p, sz):
+        inp = _ctypes.cast(p, _ctypes.POINTER(_INPUT)).contents
+        captured.append(inp.mi.dwFlags)
+        return n
+
+    monkeypatch.setattr("agents.os_agent._virtual_screen_bounds", lambda: (0, 0, 1920, 1080))
+    monkeypatch.setattr("agents.os_agent.ctypes.windll.user32.SendInput", fake_sendinput)
+
+    from agents.os_agent import _MOUSEEVENTF_ABSOLUTE, _MOUSEEVENTF_MOVE
+    ok, msg = _send_mouse_click(10, 10, move_only=True)
+    assert ok is True
+    assert "Moved" in msg
+    assert len(captured) == 1
+    assert captured[0] == _MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_MOVE
+
+
 def test_atomic_file_write_and_read(tmp_path):
     """Test atomic writing and multi-encoding reading."""
     test_file = str(tmp_path / "subfolder" / "sample.txt")
@@ -235,6 +548,8 @@ def test_live_notepad_ui_interaction():
         ok_tree, tree_res = TOOL_REGISTRY["read_ui_tree"]({"window_title": "Notepad"})
         assert ok_tree is True
         assert "UI Tree" in tree_res
+        assert "#1 [" in tree_res  # P2: numbered actionable controls
+        assert "rect:" in tree_res  # P2: physical rects present
 
         test_text = "AURA Production OS Specialist Verification"
         ok_type, msg_type = TOOL_REGISTRY["type_in_window"]({"window_title": "Notepad", "text": test_text})

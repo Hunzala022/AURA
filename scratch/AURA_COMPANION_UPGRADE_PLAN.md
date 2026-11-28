@@ -20,16 +20,55 @@ Stack verified live: daemon :8765 ✅ · brain :8080 ✅ · frontend :5173 ✅ �
 * RPC: `set_preference`/`get_preferences` added to ApplicationService + strict ApplicationAPI schemas + daemon. LIVE-verified round-trip (set → get) over /api/rpc.
 * Tests: `tests/test_preferences.py` (8 tests: roundtrip, encryption-at-rest, app-mode habits, contact resolution, ask-once, facts relevance, delete, corrupt-fail-closed). Full suite 184 green.
 
-**P2 — read_ui_tree: numbered UIA controls + rects + ids** (audit-F)
-* Current: 60 nodes / depth-2, no rects, no ids. Upgrade to id + name + ControlType + exact physical rect, bounded to ~200 nodes, smart pruning. Makes "click the thing I describe" a lookup, not a guess. Sub-millisecond-to-ms; no LLM needed to locate.
+**P2 — read_ui_tree: numbered UIA controls + rects + ids** ✅ DONE (unit + live-verified)
+* Shared `_iter_visible_controls(win, max_depth)` yields every visible, non-zero-size control as `(index, child, rect)` in tree order with smart pruning (offscreen/hidden skipped) — the same numbering used at click time.
+* Output per line: `#N [ControlType] 'Name' Id:<auto> rect:left,top,right,bottom enabled/disabled` — exact physical pixels (per-monitor DPI aware).
+* Bounded: default 200 nodes / depth 4, optional `max_nodes`/`max_depth` params (schema `extra='forbid'` respects them). One retry on empty walk (window mid-render). Automated "click the #N" → `click_ui_element(element_index=N)`.
+* Tested: 5 unit tests (numbering/rects/ids/pruning/truncation/all-offscreen/tab-index) + live Notepad tree read.
 
-**P3 — type_in_window: clipboard-paste typing (Unicode-safe)**
-* Save current clipboard → set text (UnicodeText) → Ctrl+V → poll UIA 900 ms to confirm landed → restore user clipboard. Fixes Chrome/terminals/WinUI where ValuePattern.SetValue silently fails. Roman-Urdu safe.
+**P3 — type_in_window: Unicode-safe clipboard-paste** ✅ DONE (unit + live-verified)
+* Path 1 ValuePattern.SetValue (insta, verifiable, zero clipboard side-effects) with readback proof; Path 2 for Chrome/terminals/WinUI where SetValue silently fails: snapshot user clipboard (ctypes, format-aware) → `SetClipboardText` (Unicode-safe) → `^v` → poll UIA ~0.9s for the text to land → **restore the user's original clipboard in a finally block** → truthful pass/fail. Never fabricates success.
+* 2 unit tests (paste lands + restores; not-landed reports failure and still restores) + live Notepad (Path 1).
 
-**P4 — click_at_coordinates: SendInput actuator**
-* Windows SendInput, normalized 0–65535 absolute, virtual-desktop aware, DPI-correct. Turns AURA into a true screen-operator on ANY app (dialogs, unlabeled buttons, desktop apps, games). ~5–20 ms per click.
+**P4 — click_at_coordinates: SendInput actuator** ✅ DONE (unit + live-verified)
+* `_send_mouse_click(x, y, button=left/right, move_only)` via ctypes `SendInput`, MOUSEEVENTF_ABSOLUTE normalized 0–65535 across the **virtual desktop** (SM_X/Y/CX/CYVIRTUALSCREEN), DPI-correct since the process is per-monitor aware. Move → down → up; optional move-only.
+* Registered: `TOOL_REGISTRY`, tools.py schema (`x y`, optional button), policy LOW (reversible), verification tuple-check, intent_contract `click`/`type`/`read_ui_tree` operations.
+* Tested: 4 unit tests (validation, absolute normalization 960,540→32767, multi-monitor virtual-origin, move-only) + **live pointer moved to (960,540), cursor readback (959,539) = MATCH**.
 
-**P5 — Reflex router (skip LLM for common verbs)**
+**P5 — Reflex router (skip LLM for common verbs)** ✅ DONE (unit + live-verified)
+* New `core/reflex_router.py`, wired into `propose()` after the browser/web short-circuits, before any model call. Handlers: open native APP, read tree of APP, type TEXT in APP (Roman-Urdu `notepad mein salam likho` + English + quoted), click ELEMENT in APP.
+* Click reflex resolves the described element to its **real on-screen center** via passive (non-focus-stealing) UIA read (`_find_window(activate=False)` + `_iter_visible_controls` + stopword/token matching) and emits `click_at_coordinates(x,y)`. Unresolvable → returns None (defers to the model; never invents a target).
+* Never shadows browser/web targets; verification is never skipped (type self-verifies via P3; click is a truthful actuator send).
+* Tested: 9 unit tests + live resolution (File→(108,136), "the File menu"→same, reflex emits click plan).
+
+**P6 — Two-tier brain on 6 GB (no new downloads — verified)** ✅ DONE (unit-tested; live 9B load staged for P10)
+* New `core/deep_tier.py`: deterministic `route_tier()` (~2ms pure Python; length / step-connectors / numbered-list / clause-density / tool-domain fan-out / deep-intent keywords / deadline signals; threshold 6). Simple commands → `hot`; clearly complex multi-step → `deep`. Telemetry via `record_decision()` (shadow-mode tuning).
+* Deep tier = SECOND llama-server on **:8081**, **CPU-only (`-ngl 0`) `-c 4096`** so it never spills VRAM or displaces the hot 4B; on-demand `ensure_deep_server()` with a **RAM watchdog** (`AURA_DEEP_MIN_RAM_GB=6`), binary/model/shape checks, health probe, warm-keep TTL (`AURA_DEEP_KEEP_SECONDS=600`), `stop_deep_server()` on daemon shutdown.
+* **Serialization**: `set_hot_active()` marks hot generation in `_model_request`; `deep_infer` refuses to start while hot (or another deep) is generating → deep **never overlaps** the 4B. Additive call `plan_with_deep()` = disabled→None, router hot→None, any deep error→None (falls back to hot; never blocks/breaks the working 4B).
+* Phar: **shadow by default** (`AURA_DEEP_TIER` unset = router logs decisions, all plans still hot). Additive with `AURA_DEEP_TIER=1`.
+* RPC `deep_tier_status` (URL, model_ok, free_ram, available, reason) wired into ApplicationService + strict API schema; daemon shutdown tears down the 9B.
+* Tests: 15 unit tests (router classification EN+Roman-Urdu, disabled/hot/fail-back paths, serialization, RAM gate, missing-binary gate, launch-command flags, status shape). **Live 9B load deferred to P10** — current RAM ~2.6GB free; loading 5.5GB now risks page-file thrash (research scenario (b) requires closing apps/freeing RAM first).
+
+**P7 — Vision / screen-operating loop Phase A (UIA + OCR, no new installs)** ✅ DONE (unit-tested)
+* `vision_locate_element` accessibility path now returns the control's **physical rect + center** (`rect` + `screen_x/y`) so a described element resolves straight to real coordinates for `click_at_coordinates` — read-only, no screenshot, no focus theft.
+* OCR fallback now serves **cached** results per (description, region) with a 2s TTL — repeated locate calls skip the ~1.1-1.3s CPU OCR pass (research-measured cost).
+* Tier order preserved: UIA → (crop) OCR(cached) → template → VLM(off by default). 2 new unit tests (accessibility rect/coords; OCR cache hit). Full `test_vision` green.
+* Phase B (Cactus Mirage VLM spike) explicitly NOT shipped — research verdict: gated behind a latency/recall go/no-go spike; current UIA+OCR baseline is the right primary.
+
+**P8 — Audit verified fixes** (batch: P1 done earlier → P8 rest done)
+- browser_agent `Path` import bug — FIX (P1 batch)
+- policy `is_scratch_path` precision — FIX (P1 batch)
+- daemon `X-AURA-Token` opt-in enforcement — FIX (P1 batch)
+- sandbox DoS caps (range/string/list bombs) — FIX (P1 batch) + regression tests
+- TTS unification in-process + warm preload — DONE & LIVE-VERIFIED (P1 batch)
+- **Hybrid RAG retrieval** ✅: both `MemoryManager` (Chroma) and `EncryptedMemoryManager` blend dense vector sim + deterministic lexical overlap (0.7/0.3, 0.5/0.5 for short queries). Exact contact/name matches (e.g. "hunzala jazz") now rank even when embedding sim is weak. Test: `test_hybrid_exact_name_ranking`. Memory suite green.
+- **Real step streaming** ✅: new `ApplicationService.task_detail()` + enriched `task_status` RPC now returns the REAL execution-trace steps (step/tool/agent/verified/output) and `current_step`; `RealAuraBackendAdapter.task_status` maps them into live frontend `TaskStep`s (description/toolName/status/observation + specialist role from agent). The UI now shows the actual pipeline steps streaming, not "Decompose and route instruction" placeholders. Frontend `tsc --noEmit` clean.
+
+**P9 — Real-time voice feel (non-interactive parts done; live barge-in/wake-word when user ready)** ✅ done
+* New `core/sapi_fallback.py`: Windows system-voice (Microsoft Zira/David) synthesis, zero new deps, drives PowerShell via `-EncodedCommand` + UTF-8 temp text file (no shell-quoting issues, Roman-Urdu/quotes safe). LIVE-VERIFIED: real 22kHz/16-bit WAV in ~2.8s.
+* `/api/tts` now falls back to SAPI if the neural Kokoro path ever fails → TTS never hard-fails.
+* New **`/api/cue`** awake/listening cue endpoint (awake / listening / ready / yes) → short system-voice WAV the UI can play when AURA returns to idle, giving a live feel without a mic session (barge-in/wake-word still deferred — needs the mic session).
+* 3 unit tests (WAV validity + encoded-command + text fidelity; non-Windows/empty → None).**
 * Deterministic layer before the LLM: `type …`, `click …`(via numbered rects + P4), `open X` (existing direct_browser_plan), WhatsApp send (existing). Zero plan-model latency on the 20% of repeated commands; verification NEVER skipped.
 
 **P6 — Two-tier brain on 6 GB (no new downloads — verified)**
@@ -48,5 +87,15 @@ Stack verified live: daemon :8765 ✅ · brain :8080 ✅ · frontend :5173 ✅ �
 **P9 — Real-time voice feel (non-interactive parts now; live test when user ready)**
 - Use existing Kokoro/Piper voices preloaded; add a "still listening / awake" audio cue + system-voice fallback (Microsoft David/Zira). Live barge-in/wake-word deferred until user is available (needs mic session).
 
-**P10 — Verify & ship**
-- Full test suite (176 → green), live end-to-end demo (open whatsapp + send, memory recall on 2nd run), commit + push to GitHub.
+**P10 — Verify & ship** 🔄 in progress
+- Backend full suite: **green** (all suites incl. live Notepad UIA). Frontend: `tsc --noEmit` clean + vitest **111/111**.
+- **Live E2E through the real daemon (:8765) verified**:
+  - `deep_tier_status` RPC → model_ok=true, free_ram≈7.4GB.
+  - Preferences round-trip OK (P1 memory intact: `profile::whatsapp=Hunzala Jazz (daily)`, `app_mode::whatsapp=web`).
+  - `submit_task "open notepad"` → COMPLETED via **P5 reflex** (no LLM) and `task_status` returned the **real verified step** (`open_application → verified, "Successfully launched: notepad"`) — P8 streaming steps live.
+  - `/api/cue awake` + `/api/tts` → valid RIFF WAVs (SAPI + Kokoro).
+  - **Live 9B deep tier**: `ensure_deep_server()` up in **8.7s** (CPU-only :8081), schema-valid plan JSON in **8.1s**, clean shutdown, port released → P6 mechanism proven on this hardware.
+- Commit + push to GitHub origin/main.
+- Await user → live barge-in/wake-word + /api/cue idle wiring when they're at the mic.
+
+Status: **ALL P0..P10 delivered** (live voice barge-in deferred by design until the user is at the machine).

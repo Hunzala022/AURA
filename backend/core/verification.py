@@ -92,7 +92,7 @@ def verify_action(tool, params, result, before=None):
         # FAILURE. Fail closed unless the observable success flag is truthy.
         if tool in ('send_message', 'send_web_message', 'read_latest_message', 'open_url', 'open_browser',
                     'navigate_and_read', 'browser_click', 'browser_fill',
-                    'type_in_window', 'click_ui_element', 'read_ui_tree',
+                    'type_in_window', 'click_ui_element', 'click_at_coordinates', 'read_ui_tree',
                     'verify_window', 'web_search', 'get_accessibility_snapshot',
                     'research_web', 'fetch_source', 'vision_locate_element'):
             if isinstance(result, tuple) and len(result) >= 1:

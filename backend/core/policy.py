@@ -17,6 +17,7 @@ CANONICAL_TOOLS = {
     'write_file', 'copy_file', 'move_file', 'file_size',
     'read_line', 'verify_file', 'open_application', 'type_in_window',
     'read_ui_tree', 'click_ui_element', 'verify_window',
+    'click_at_coordinates',
     'navigate_and_read', 'browser_click', 'browser_fill',
     'web_search', 'get_accessibility_snapshot',
     'open_browser', 'research_web', 'fetch_source',
@@ -57,7 +58,7 @@ HIGH_TOOLS = {
 # operator actions: they proceed WITHOUT a human approval round-trip.
 LOW_TOOLS = {
     'open_application', 'open_browser', 'open_url',
-    'type_in_window', 'click_ui_element', 'verify_window',
+    'type_in_window', 'click_ui_element', 'click_at_coordinates', 'verify_window',
     'browser_click', 'browser_fill',
     'send_message', 'read_latest_message', 'send_web_message',
 }

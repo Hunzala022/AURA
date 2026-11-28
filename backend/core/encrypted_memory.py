@@ -6,6 +6,7 @@ vectorized similarity eliminates Chroma startup latency while preserving
 tamper-evident encryption at rest.
 """
 import json
+import re
 import threading
 import uuid
 from pathlib import Path
@@ -14,6 +15,14 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 
 from core.encrypted_storage import EncryptedSQLite, storage_key
+
+
+def _keyword_overlap(query_tokens, content_lower):
+    """Fraction of query tokens that appear lexically in the content (0..1)."""
+    if not query_tokens:
+        return 0.0
+    hits = sum(1 for tok in query_tokens if tok in content_lower)
+    return hits / len(query_tokens)
 
 
 class EncryptedMemoryManager:
@@ -152,16 +161,20 @@ class EncryptedMemoryManager:
         dots = np.dot(self._cached_embeddings, query_emb)
         similarities = dots / (self._cached_norms * q_norm)
 
-        query_tokens = [tok for tok in query.lower().split() if len(tok) > 3]
+        query_tokens = [tok for tok in re.findall(r'[a-z0-9]+', query.lower()) if len(tok) > 3]
 
         scored_results = []
         for idx, sim in enumerate(similarities):
-            score = float(sim)
             content_lower = self._cached_records[idx]['content'].lower()
-            # Hybrid keyword boost for exact lexical matches (e.g. project names, tool names)
-            keyword_matches = sum(1 for tok in query_tokens if tok in content_lower)
-            boosted_score = score + min(0.15, keyword_matches * 0.05)
-            scored_results.append((boosted_score, idx))
+            # Hybrid retrieval: blend dense similarity with deterministic lexical
+            # overlap so exact names/tool words (e.g. contacts, app names, Roman-Urdu
+            # phrases) rank well even when embedding similarity is weak.
+            keyword = _keyword_overlap(query_tokens, content_lower)
+            if len(query_tokens) <= 2:
+                score = 0.5 * float(sim) + 0.5 * keyword
+            else:
+                score = 0.7 * float(sim) + 0.3 * keyword
+            scored_results.append((score, idx))
 
         scored_results.sort(key=lambda x: x[0], reverse=True)
 

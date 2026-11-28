@@ -322,3 +322,87 @@ def test_vision_locate_element_validation():
     success, msg = vision_locate_element({'window_title': 'TestApp'})
     assert success is False
     assert 'Missing window_title or element_description' in msg
+
+
+# ---------------------------------------------------------------------------
+# P7 Phase A: accessibility path returns physical rect + center; OCR is cached
+# ---------------------------------------------------------------------------
+import sys
+import json as _json
+import agents.vision_agent as _va
+
+
+class _Rect:
+    def __init__(self, l, t, r, b):
+        self.left, self.top, self.right, self.bottom = l, t, r, b
+
+
+class _Target:
+    def __init__(self, accessible=True):
+        self.accessible = accessible
+        self.rect = _Rect(100, 200, 300, 400)
+
+    def Exists(self, *a):
+        return self.accessible
+
+    @property
+    def BoundingRectangle(self):
+        return self.rect
+
+
+class _Win:
+    def __init__(self, target):
+        self.target = target
+
+    def Exists(self, *a):
+        return True
+
+    def Control(self, *a, **k):
+        return self.target
+
+    @property
+    def NativeWindowHandle(self):
+        return 7
+
+
+class _FakeUIA:
+    def WindowControl(self, *a, **k):
+        return _Win(_Target(accessible=True))
+
+
+class _FakeUIA_NoAccessibility:
+    def WindowControl(self, *a, **k):
+        return _Win(_Target(accessible=False))
+
+
+def test_locate_returns_physical_rect_on_accessibility(monkeypatch):
+    monkeypatch.setitem(sys.modules, "uiautomation", _FakeUIA())
+    ok, out = vision_locate_element({"window_title": "Win", "element_description": "Save"})
+    assert ok is True
+    data = _json.loads(out)
+    assert data["backend"] == "accessibility"
+    assert data["found"] is True
+    assert data["rect"] == {"left": 100, "top": 200, "right": 300, "bottom": 400}
+    assert data["screen_x"] == 200 and data["screen_y"] == 300
+
+
+def test_locate_ocr_cached_same_region(monkeypatch):
+    monkeypatch.setitem(sys.modules, "uiautomation", _FakeUIA_NoAccessibility())
+    _va._OCR_CACHE.clear()
+    monkeypatch.setattr(_va, "_foreground_rectangle", lambda window: {"left": 0, "top": 0, "width": 500, "height": 300})
+    monkeypatch.setattr(_va, "_take_screenshot", lambda region=None, monitor_index=None: "b64-here")
+    monkeypatch.setattr(_va, "_is_foreground", lambda h: True)
+    calls = {"n": 0}
+    def fake_ocr(screenshot, description):
+        calls["n"] += 1
+        return True, _json.dumps({"backend": "ocr", "found": True, "x": 15, "y": 25,
+                                  "coordinate_space": "image_pixels", "action_executed": False})
+    monkeypatch.setattr(_va, "_find_by_ocr", fake_ocr)
+
+    ok1, out1 = vision_locate_element({"window_title": "Win", "element_description": "Submit"})
+    ok2, out2 = vision_locate_element({"window_title": "Win", "element_description": "Submit"})
+    assert ok1 and ok2
+    assert calls["n"] == 1  # second call served from cache
+    data = _json.loads(out1)
+    assert data["screen_x"] == 15 and data["screen_y"] == 25
+    assert data["backend"] == "ocr"

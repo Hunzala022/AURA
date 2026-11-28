@@ -60,6 +60,7 @@ class AuraBackendServer:
         self.web_app.router.add_get("/health", self.handle_health)
         self.web_app.router.add_post("/api/rpc", self.handle_rpc)
         self.web_app.router.add_post("/api/tts", self.handle_tts)
+        self.web_app.router.add_post("/api/cue", self.handle_cue)
         self.web_app.router.add_get("/events", self.handle_websocket)
         self.web_app.router.add_options("/{tail:.*}", self.handle_options)
 
@@ -299,10 +300,42 @@ class AuraBackendServer:
 
             wav_bytes = await self._synthesize_piper(text, voice)
             if not wav_bytes:
+                # P9: system-voice (SAPI David/Zira) fallback — zero new deps,
+                # keeps TTS alive if the neural engine ever fails.
+                from core.sapi_fallback import synthesize as sapi_synth
+                wav_bytes = await asyncio.to_thread(sapi_synth, text, voice)
+            if not wav_bytes:
                 return web.json_response({"ok": False, "error": "TTS synthesis failed"}, status=500)
             return web.Response(body=wav_bytes, content_type="audio/wav")
         except Exception as e:
             logger.exception("Error in /api/tts")
+            return web.json_response({"ok": False, "error": str(e)}, status=500)
+
+    async def handle_cue(self, request):
+        """Non-interactive awake/listening cue (P9): short system-voice phrase.
+
+        Returns a WAV the UI can play when AURA returns to idle/listening, so the
+        assistant feels alive without needing a live mic session. Cues are tiny and
+        use the SAPI system voice for near-instant startup (no neural warm-up).
+        """
+        import asyncio
+        try:
+            data = await request.json()
+            cue = str(data.get("cue", "awake")).lower()
+            phrases = {
+                'awake': 'Aura is awake and listening.',
+                'listening': 'Ji, main sun raha hoon.',
+                'ready': 'Aura is ready.',
+                'yes': 'Yes? Tell me what you need.',
+            }
+            text = phrases.get(cue, phrases['awake'])
+            from core.sapi_fallback import synthesize as sapi_synth
+            wav_bytes = await asyncio.to_thread(sapi_synth, text, "female")
+            if not wav_bytes:
+                return web.json_response({"ok": False, "error": "Cue synthesis failed"}, status=500)
+            return web.Response(body=wav_bytes, content_type="audio/wav")
+        except Exception as e:
+            logger.exception("Error in /api/cue")
             return web.json_response({"ok": False, "error": str(e)}, status=500)
 
     async def _synthesize_piper(self, text: str, voice: str = "female") -> bytes | None:
@@ -587,6 +620,12 @@ class AuraBackendServer:
             await ws.close()
         if self.app_service:
             self.app_service.shutdown(10)
+        # P6: tear down the optional 9B deep tier if it was started.
+        try:
+            from core.deep_tier import stop_deep_server
+            stop_deep_server()
+        except Exception:
+            pass
         logger.info("[+] Shutdown complete.")
 
 async def main():

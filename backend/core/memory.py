@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 import uuid
 from pathlib import Path
@@ -9,6 +10,14 @@ from chromadb.config import Settings
 from cryptography.fernet import Fernet
 
 from core.key_management import KEY_FILE, get_or_create_key
+
+
+def _keyword_overlap(query_tokens, content_lower):
+    """Fraction of query tokens that appear lexically in the content (0..1)."""
+    if not query_tokens:
+        return 0.0
+    hits = sum(1 for tok in query_tokens if tok in content_lower)
+    return hits / len(query_tokens)
 
 
 class MemoryManager:
@@ -131,19 +140,32 @@ class MemoryManager:
             return []
         query_emb = self._get_embedding(query)
 
+        # Pull a superset of candidates, then blend dense + lexical similarity so
+        # exact names/tool words (contacts, app names, Roman-Urdu) rank well even
+        # when the embedding is weak (hybrid RAG retrieval).
+        candidates = min(n_results * 5, self.collection.count())
         results = self.collection.query(
             query_embeddings=[query_emb],
-            n_results=min(n_results, self.collection.count())
+            n_results=candidates
         )
 
-        decrypted_results = []
+        query_tokens = [tok for tok in re.findall(r'[a-z0-9]+', query.lower()) if len(tok) > 3]
+        entries = []
         if results.get('metadatas') and results['metadatas'][0]:
-            for meta in results['metadatas'][0]:
-                if meta and "cipher" in meta:
-                    decrypted = self._decrypt(meta["cipher"])
-                    decrypted_results.append(decrypted)
+            for i, meta in enumerate(results['metadatas'][0]):
+                if not meta or "cipher" not in meta:
+                    continue
+                content = self._decrypt(meta["cipher"])
+                vector = 1.0 - float(results['distances'][0][i]) if results.get('distances') else 1.0
+                keyword = _keyword_overlap(query_tokens, content.lower())
+                if len(query_tokens) <= 2:
+                    hybrid = 0.5 * vector + 0.5 * keyword
+                else:
+                    hybrid = 0.7 * vector + 0.3 * keyword
+                entries.append((hybrid, content))
 
-        return decrypted_results
+        entries.sort(key=lambda x: x[0], reverse=True)
+        return [content for _, content in entries[:n_results]]
 
     # ---- IMemoryProvider Protocol Compliance ----
 

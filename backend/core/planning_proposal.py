@@ -451,6 +451,13 @@ def propose(prompt, context=''):
     web_msg = direct_web_message_plan(prompt)
     if web_msg is not None:
         return compile_proposal(web_msg)
+    # P5 reflex router: skip the local LLM for explicit desktop commands
+    # (type in APP, read tree of APP, open APP, click ELEMENT in APP). It never
+    # shadows browser/web targets (already handled above) and never fabricates.
+    from core.reflex_router import reflex_plan
+    reflex = reflex_plan(prompt)
+    if reflex is not None and reflex.get('steps'):
+        return compile_proposal(reflex)
 
     messages = [{'role': 'system', 'content': PROPOSAL_PROMPT}]
     if context:
@@ -475,6 +482,17 @@ def propose(prompt, context=''):
         })
 
     messages.append({'role': 'user', 'content': prompt})
+
+    # P6: additive deep planning (best-effort). Only runs when the deep tier is
+    # enabled AND the deterministic router escalates. Any failure returns None so
+    # we fall straight through to the trusted hot 4B — never blocks, never breaks.
+    try:
+        from core.deep_tier import plan_with_deep
+        deep_plan = plan_with_deep(messages, Proposal.model_json_schema(), prompt, context)
+        if deep_plan is not None:
+            return compile_proposal(deep_plan)
+    except Exception:
+        pass
 
     try:
         raw = _model_request(messages, schema=Proposal.model_json_schema())

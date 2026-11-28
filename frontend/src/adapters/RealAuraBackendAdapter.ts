@@ -7,6 +7,8 @@
 import {
   AuraBackendAdapter,
   Task,
+  TaskStep,
+  SpecialistRole,
   TaskContext,
   ActionResult,
   ApprovalRequest,
@@ -264,16 +266,55 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
 
     try {
       const res = await this.rpcCall<any>('task_status', { task_id: taskId });
+      // P8: map REAL backend pipeline steps (step/tool/agent/status/output from the
+      // execution trace) into the UI TaskStep shape so progress is live, not placeholder.
+      const rawSteps: any[] = Array.isArray(res.steps) ? res.steps : [];
+      const currentStep = typeof res.current_step === 'number' ? res.current_step : 1;
+      const totalSteps = Math.max(
+        rawSteps.length,
+        typeof res.total_steps === 'number' ? res.total_steps : 1,
+        currentStep
+      );
+      const roleFor = (agent?: string): SpecialistRole => {
+        switch (agent) {
+          case 'browser_agent': return 'browser';
+          case 'comm_agent': return 'communication';
+          case 'os_agent': return 'file_os';
+          case 'research_agent': return 'research';
+          case 'vision_agent': return 'file_os';
+          default: return 'core';
+        }
+      };
+      const steps: TaskStep[] = rawSteps.map((s, idx) => {
+        const stepNum = typeof s.step === 'number' ? s.step : idx + 1;
+        const status: TaskStep['status'] =
+          s.status === 'verified' ? 'verified'
+            : (s.status === 'failed' ? 'failed' : 'running');
+        return {
+          id: `step-${stepNum}`,
+          stepNumber: stepNum,
+          totalSteps,
+          description: s.tool ? `Execute ${s.tool}` : 'Execute pipeline step',
+          specialistRole: roleFor(s.agent),
+          toolName: s.tool || 'os_tool',
+          status,
+          verificationOutcome: s.output ?? s.result ?? undefined,
+        };
+      });
+      const lastStep = steps[steps.length - 1];
       return {
         id: res.id || taskId,
-        instruction: res.text || 'Executing instruction',
+        instruction: res.instruction || res.text || 'Executing instruction',
         state: res.state || 'COMPLETED',
         riskLevel: res.risk || 'LOW',
-        activeRole: res.activeRole || (res.steps && res.steps.length > 0 ? res.steps[res.steps.length - 1].specialistRole : 'core'),
-        currentStepIndex: res.currentStepIndex ?? 1,
-        totalSteps: res.totalSteps ?? (res.steps?.length || 1),
-        steps: res.steps || [],
+        activeRole: lastStep?.specialistRole || 'core',
+        currentStepIndex: Math.min(currentStep, Math.max(steps.length, 1)),
+        totalSteps,
+        steps,
         outcome: res.outcome,
+        error: res.error
+          ? { code: res.error.code || 'EXECUTION_ERROR', message: res.error.message || 'Execution failed', recoverable: false }
+          : undefined,
         createdAt: res.createdAt || new Date().toISOString(),
         updatedAt: res.updatedAt || new Date().toISOString(),
       };
