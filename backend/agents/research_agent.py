@@ -989,7 +989,11 @@ def _decode_bing_redirect(url: str) -> str:
         if not u:
             return url
         import base64
-        decoded = base64.urlsafe_b64decode(u + '===' if len(u) % 4 else u).decode('utf-8', 'replace')
+        enc = u
+        if enc.startswith('a1'):  # Bing prefixes 'a1' before the URL-safe base64
+            enc = enc[2:]
+        pad = '=' * (-len(enc) % 4)
+        decoded = base64.urlsafe_b64decode(enc + pad).decode('utf-8', 'replace')
         if decoded.startswith(('http://', 'https://')):
             return decoded.rstrip('!')
         return url
@@ -1046,6 +1050,10 @@ def research_web(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple
     elif site:
         q = f'site:{site} ' + query
 
+    hrefs = []
+    # Primary engine: DuckDuckGo HTML. A 202 bot-challenge (or any transport error)
+    # must NOT abort research — fall through to the resilient fallback engines below.
+    response = None
     try:
         import requests
         response = requests.get(
@@ -1053,31 +1061,31 @@ def research_web(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple
             headers={'User-Agent': USER_AGENT, 'Accept-Language': 'en-US,en'},
             timeout=20,
         )
-        response.raise_for_status()
-    except Exception as e:
-        return False, f'Web research unavailable: {type(e).__name__}'
+        if response.status_code != 200:
+            response = None
+    except Exception:
+        response = None
 
-    hrefs = []
-    # Primary engine: DuckDuckGo HTML.
-    try:
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(response.text, 'html.parser')
-        for link in soup.select('a.result__a'):
-            href = link.get('href') or ''
-            title = link.get_text(' ', strip=True)
-            if not href:
-                continue
-            snippet = ''
-            parent = link.find_parent('div', class_='result')
-            if parent:
-                sn = parent.select_one('.result__snippet')
-                if sn:
-                    snippet = sn.get_text(' ', strip=True)
-            hrefs.append({'title': title, 'url': href, 'snippet': snippet})
-            if len(hrefs) >= max_sources:
-                break
-    except Exception as e:
-        return False, f'Research result parse failed: {type(e).__name__}'
+    if response is not None:
+        try:
+            from bs4 import BeautifulSoup
+            soup = BeautifulSoup(response.text, 'html.parser')
+            for link in soup.select('a.result__a'):
+                href = link.get('href') or ''
+                title = link.get_text(' ', strip=True)
+                if not href:
+                    continue
+                snippet = ''
+                parent = link.find_parent('div', class_='result')
+                if parent:
+                    sn = parent.select_one('.result__snippet')
+                    if sn:
+                        snippet = sn.get_text(' ', strip=True)
+                hrefs.append({'title': title, 'url': href, 'snippet': snippet})
+                if len(hrefs) >= max_sources:
+                    break
+        except Exception as e:
+            hrefs = []
 
     # Resilient fallback chain for networks that bot-block scraped HTML engines.
     if not hrefs:

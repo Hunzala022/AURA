@@ -82,7 +82,7 @@ export const NetworkSandboxingSection: React.FC<NetworkSandboxingSectionProps> =
           </p>
         </div>
 
-        {/* Localhost Ollama Daemon Binding */}
+        {/* Localhost Inference Daemon Binding */}
         <div className="p-3.5 rounded-xl bg-surface-sunken border border-border-subtle space-y-2">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -96,7 +96,7 @@ export const NetworkSandboxingSection: React.FC<NetworkSandboxingSectionProps> =
             </span>
           </div>
           <p className="text-text-muted text-[11px]">
-            Strict loopback interface binding for local Ollama HTTP control plane.
+            Strict loopback interface binding for the local llama-server HTTP control plane.
           </p>
           <input
             id="ollama-endpoint-url"

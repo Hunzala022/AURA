@@ -658,8 +658,120 @@ class ApplicationService:
         if type(limit) is not int or not 1<=limit<=1000:raise ApplicationError(ErrorCode.INVALID_REQUEST)
         with self._cv:return tuple(t.status for t in list(self._tasks.values())[-limit:][::-1])
 
+    def history_detail(self, limit=20):
+        """History entries enriched with the REAL per-task steps/agents/tools so the
+        UI never falls back to generic 'os_tool' placeholders (Fix 7c)."""
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ApplicationError(ErrorCode.INVALID_REQUEST)
+        with self._cv:
+            tasks = list(self._tasks.values())[-limit:][::-1]
+            entries = []
+            for task in tasks:
+                detail = self.task_detail(task.status.task_id) if task.status else {}
+                steps = detail.get('steps') or []
+                tool = next((s.get('tool') for s in steps if s.get('tool')), '')
+                agent = next((s.get('agent') for s in steps if s.get('agent')), '')
+                entries.append({
+                    'task_id': task.status.task_id,
+                    'text': detail.get('instruction') or getattr(task, 'text', '') or 'Historical task',
+                    'state': detail.get('state') or task.status.state,
+                    'success': bool(getattr(task.status, 'success', False)),
+                    'current_step': detail.get('current_step') or 1,
+                    'steps': steps,
+                    'tool': tool,
+                    'agent': agent,
+                })
+            return entries
+
     def get_settings(self):
         with self._cv:return self._settings
+
+    def _memory(self):
+        """Cached handle to the production (encrypted) memory provider."""
+        ref = getattr(self, '_memory_manager_ref', None)
+        if ref is None:
+            from core.storage_selection import production_memory
+            factory = self._memory_factory if self._memory_factory is not None else production_memory
+            ref = factory()
+            self._memory_manager_ref = ref
+        return ref
+
+    @staticmethod
+    def _memory_item(record: dict) -> dict:
+        meta = record.get('metadata') or {}
+        created = meta.get('createdAt') or meta.get('updatedAt') or ''
+        return {
+            'id': record.get('id', ''),
+            'category': meta.get('category', 'saved_knowledge'),
+            'title': meta.get('title', str(record.get('content', ''))[:60]),
+            'content': str(record.get('content', '')),
+            'createdAt': created,
+            'updatedAt': meta.get('updatedAt', created),
+            'sourceTaskId': meta.get('sourceTaskId'),
+            'isEditable': True,
+            'retentionType': 'deterministic_fact',
+        }
+
+    def memory_summary(self):
+        mem = self._memory()
+        items = mem.list_memories(1000)
+        counts = {'about_you': 0, 'work_preferences': 0, 'conversation_preferences': 0, 'saved_knowledge': 0}
+        for it in items:
+            cat = (it.get('metadata') or {}).get('category')
+            counts[cat] = counts.get(cat, 0) + 1
+        try:
+            size = mem.store.path.stat().st_size
+        except Exception:
+            size = sum(len(str(it.get('content', ''))) for it in items)
+        return {
+            'isEnabled': True,
+            'totalItems': len(items),
+            'categoryCounts': counts,
+            'encryptedStorageBytes': int(size),
+            'lastUpdated': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        }
+
+    def memory_query(self, searchTerm='', category='all', limit=50):
+        mem = self._memory()
+        items = mem.list_memories(int(limit) if isinstance(limit, int) and limit > 0 else 50)
+        if category and str(category) != 'all':
+            items = [it for it in items if (it.get('metadata') or {}).get('category') == str(category)]
+        needle = str(searchTerm).casefold().strip()
+        if needle:
+            items = [it for it in items if needle in str(it.get('content', '')).casefold()
+                     or needle in str((it.get('metadata') or {}).get('title', '')).casefold()]
+        return [self._memory_item(it) for it in items]
+
+    def memory_add(self, content, category='saved_knowledge', title='', sourceTaskId=''):
+        if not str(content or '').strip():
+            raise ApplicationError(ErrorCode.INVALID_REQUEST)
+        cat = str(category) if str(category) in ('about_you', 'work_preferences', 'conversation_preferences', 'saved_knowledge') else 'saved_knowledge'
+        now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        meta = {'category': cat, 'title': str(title) or str(content)[:60], 'createdAt': now, 'updatedAt': now}
+        if sourceTaskId:
+            meta['sourceTaskId'] = str(sourceTaskId)
+        mem = self._memory()
+        mid = mem.add_memory(str(content), meta)
+        return self._memory_item({'id': mid, 'content': str(content), 'metadata': meta})
+
+    def memory_update(self, memory_id, content, category='saved_knowledge', title=''):
+        if not str(content or '').strip():
+            raise ApplicationError(ErrorCode.INVALID_REQUEST)
+        cat = str(category) if str(category) in ('about_you', 'work_preferences', 'conversation_preferences', 'saved_knowledge') else 'saved_knowledge'
+        now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        meta = {'category': cat, 'title': str(title) or str(content)[:60], 'updatedAt': now}
+        mem = self._memory()
+        mem.update_memory(str(memory_id), str(content), meta)
+        return self._memory_item({'id': str(memory_id), 'content': str(content), 'metadata': meta})
+
+    def memory_delete(self, memory_id):
+        mem = self._memory()
+        return bool(mem.delete_memory(str(memory_id)))
+
+    def memory_clear(self, category='all'):
+        mem = self._memory()
+        cleared = mem.clear_memories(None if str(category) == 'all' else str(category))
+        return int(cleared or 0)
 
     def _preferences(self):
         from core.preferences import PreferenceStore
@@ -710,6 +822,19 @@ class ApplicationService:
             task=self._task(task_id)
             return EventBatch(tuple(e for e in task.events if e.sequence>after_sequence),task.sequence,
                               bool(task.events and after_sequence<task.events[0].sequence-1),task.status)
+
+    def recent_events(self, limit=50):
+        """Global Activity Feed: newest events across ALL tasks (Fix 7d)."""
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise ApplicationError(ErrorCode.INVALID_REQUEST)
+        with self._cv:
+            all_events = []
+            for task in self._tasks.values():
+                if not task.events:
+                    continue
+                all_events.extend(e for e in task.events if e.kind not in (EventKind.SPEECH_STATE, EventKind.VOICE_TRANSCRIPT))
+            all_events.sort(key=lambda e: e.sequence, reverse=True)
+            return tuple(all_events[:limit])
 
     def pause_task(self,task_id):
         with self._cv:

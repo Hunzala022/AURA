@@ -382,7 +382,9 @@ def summary_response(raw_output: str | None, language: LanguageMode) -> Response
     text = re.sub(r'```[\s\S]*?```', '', text)
     text = re.sub(r'`[^`]*`', '', text)
     text = re.sub(r'https?://\S+', '', text)
-    text = re.sub(r'[*_#~>]', '', text)
+    # Preserve single underscores (filenames); strip markdown emphasis runs only.
+    text = re.sub(r'\*\*|__', '', text)
+    text = re.sub(r'[`#~>]', '', text)
     text = re.sub(r'^\s*[-+*•]\s+', '', text, flags=re.MULTILINE)
     text = re.sub(r'\n+', ' ', text).strip()
 

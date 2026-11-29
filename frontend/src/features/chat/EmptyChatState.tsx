@@ -41,7 +41,7 @@ export const EmptyChatState: React.FC<EmptyChatStateProps> = ({ onSelectPrompt }
       icon: <Cpu className="w-4 h-4 text-accent-primary" />,
       language: 'English',
       langBadge: 'ENGLISH',
-      prompt: 'Check local system health, VRAM utilization, and Ollama tok/s latency',
+      prompt: 'Check local system health, VRAM utilization, and llama-server tok/s latency',
       desc: 'Queries the deterministic control plane for live hardware benchmarks',
     },
     {

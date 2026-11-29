@@ -34,8 +34,11 @@ DEFAULT_DEEP_MODEL = REPO_ROOT / "models" / "Qwen3.5-9B-MTP-SWE-Agent-UD-IQ4_XS.
 
 DEEP_URL = os.environ.get("AURA_DEEP_URL", "http://127.0.0.1:8081").rstrip("/")
 DEEP_MODEL = os.environ.get("AURA_DEEP_MODEL", "") or str(DEFAULT_DEEP_MODEL)
-DEEP_MIN_RAM_GB = int(os.environ.get("AURA_DEEP_MIN_RAM_GB", "6"))
-DEEP_KEEP_SECONDS = int(os.environ.get("AURA_DEEP_KEEP_SECONDS", "600"))
+# S4.4: tuned for the 16GB box — the IQ4_XS file mmaps ~5.5GB, so allow spawn from
+# ~4.5GB free (was 6GB, which blocked the live stack), and keep the tier warm for
+# only 3 minutes after the last deep call.
+DEEP_MIN_RAM_GB = float(os.environ.get("AURA_DEEP_MIN_RAM_GB", "4.5"))
+DEEP_KEEP_SECONDS = int(os.environ.get("AURA_DEEP_KEEP_SECONDS", "180"))
 DEEP_ENABLED = os.environ.get("AURA_DEEP_TIER", "") == "1"
 
 # Serialization: deep generation may only run while nothing else is generating.

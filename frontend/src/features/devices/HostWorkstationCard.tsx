@@ -51,7 +51,7 @@ export const HostWorkstationCard: React.FC<HostWorkstationCardProps> = ({ hostPc
             <Cpu className="w-3.5 h-3.5 text-accent-primary" />
             <span>Local Inference Engine</span>
           </span>
-          <span className="font-mono text-text-primary font-medium">Ollama (Qwen3.5-4B Q8_0)</span>
+          <span className="font-mono text-text-primary font-medium">llama-server (Qwen3.5-4B)</span>
         </div>
 
         <div className="flex items-center justify-between">

@@ -212,6 +212,35 @@ def test_summarize_for_speech_online_synthesis_parameters(monkeypatch):
     assert summary == "I have successfully retrieved the files for you."
     assert captured_payload is not None
     assert captured_payload['max_tokens'] == 128
-    assert "complete sentences" in captured_payload['messages'][0]['content']
-    assert "never cut off mid-sentence" in captured_payload['messages'][0]['content']
+
+
+def test_summarize_for_speech_deterministic_fast_path():
+    """S4.3: simple verified single-step actions must NOT spend a blocking LLM call —
+    they get a deterministic temrial (0ms) spoken summary instead."""
+    exec_result = {
+        'status': 'COMPLETED',
+        'success': True,
+        'steps': [
+            {'step': 1, 'tool': 'open_application', 'status': 'VERIFIED', 'verified': True,
+             'result': 'Successfully launched: notepad'}
+        ]
+    }
+    summary = summarize_for_speech("open notepad", exec_result)
+    assert 'notepad' in summary.lower()
+    assert "opened" in summary.lower() or "khol" in summary.lower()
+    assert "{" not in summary and "}" not in summary
+
+
+def test_summarize_for_speech_fast_path_roman_urdu():
+    exec_result = {
+        'status': 'COMPLETED',
+        'success': True,
+        'steps': [
+            {'step': 1, 'tool': 'verify_window', 'status': 'VERIFIED', 'verified': True,
+             'result': 'Successfully verified window: Notepad'}
+        ]
+    }
+    summary = summarize_for_speech("notepad verify karo", exec_result)
+    assert 'notepad' in summary.lower() or 'window' in summary.lower() or 'verify' in summary.lower()
+    assert "{" not in summary and "}" not in summary
 

@@ -34,6 +34,7 @@ from agents.research_agent import (
     ResearchToolProvider,
     search_files_by_name,
     search_files_by_content,
+    _decode_bing_redirect,
     DEFAULT_IGNORED_DIRS,
 )
 from contracts.interfaces import IResearchToolProvider
@@ -57,6 +58,29 @@ def test_research_registry_strictly_canonical():
     assert set(TOOL_REGISTRY) == CANONICAL_RESEARCH_TOOLS, (
         f"Expected canonical research tools, found {list(TOOL_REGISTRY.keys())}"
     )
+
+
+def test_decode_bing_redirect_plain_payload():
+    """A normal Bing /ck/a u= base64 payload decodes to the real URL."""
+    import base64
+    target = "https://example.com/article"
+    payload = base64.urlsafe_b64encode(target.encode()).decode().rstrip("=")
+    url = "https://www.bing.com/ck/a?...&u=" + payload + "&ntb=1"
+    assert _decode_bing_redirect(url) == target
+
+
+def test_decode_bing_redirect_a1_prefix():
+    """Fix 5: Bing prefixes its URL-safe base64 with 'a1' — must be stripped first."""
+    import base64
+    target = "https://github.com/ggml-org/llama.cpp"
+    payload = base64.urlsafe_b64encode(target.encode()).decode().rstrip("=")
+    url = "https://www.bing.com/ck/a?q=x&u=a1" + payload + "&ntb=1"
+    assert _decode_bing_redirect(url) == target
+
+
+def test_decode_bing_redirect_non_bing_passthrough():
+    assert _decode_bing_redirect("https://example.com/page") == "https://example.com/page"
+    assert _decode_bing_redirect("https://www.bing.com/search?q=hello") == "https://www.bing.com/search?q=hello"
 
 
 def test_research_protocol_conformance():

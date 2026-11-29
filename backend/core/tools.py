@@ -39,6 +39,10 @@ add('browser_agent','navigate_and_read','url')
 add('browser_agent','browser_click','url selector expected_selector')
 add('browser_agent','browser_fill','url selector',text=(str,...))
 add('browser_agent','send_web_message','app_name contact text',recipient_control_name=(str | None,None),search_bar_name=(str | None,None),message_box_name=(str | None,None))
+# Fix 6: register the browser agent's real search + accessibility tools so the
+# planner can select them (previously only reachable behind research_web fallback).
+add('browser_agent','web_search','query',site=(str | None,None),max_results=(int,8))
+add('browser_agent','get_accessibility_snapshot','url',max_chars=(int,6000))
 add('comm_agent','send_message','app_name contact text recipient_control_name',search_bar_name=(Text,'Search'),message_box_name=(Text,'Type a message'))
 add('comm_agent','read_latest_message','app_name')
 add('research_agent','search_files_by_name','directory pattern')

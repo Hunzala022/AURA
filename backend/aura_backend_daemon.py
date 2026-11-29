@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -54,6 +55,9 @@ class AuraBackendServer:
         self.last_seen_sequences = {}
         self._task_texts = {}
         self._tts_engine = None
+        # S4.5: pre-warmed static awake/listening cues so /api/cue answers in <5ms.
+        self._cue_cache = {}
+        self._cue_lock = threading.Lock()
         self.setup_routes()
 
     def setup_routes(self):
@@ -113,6 +117,30 @@ class AuraBackendServer:
         h["auth_token_required"] = bool(os.environ.get("AURA_AUTH_TOKEN"))
         h["bridge_status"] = "online"
         h["port"] = PORT
+        # Fix 7e: real stack diagnostics (llama-server + Qwen3.5-4B, not Ollama/Q8_0 mock).
+        from core import inference
+        h.setdefault("diagnostics", {})
+        h["diagnostics"].update({
+            "modelName": "Qwen3.5-4B-UD-Q4_K_XL",
+            "modelFile": "Qwen3.5-4B-UD-Q4_K_XL.gguf",
+            "quantization": "Q4_K_XL + DFlash Q8_0 draft",
+            "backendRuntime": "ollama" if inference.IS_OLLAMA else "llama-server",
+            "inferenceUrl": inference.AURA_INFERENCE_URL,
+            "contextTokensMax": int(os.environ.get("AURA_CONTEXT_TOKENS", "12288")),
+            "ttsEngine": "Kokoro-82M (Piper/SAPI fallback)",
+            "sttEngine": "faster-whisper",
+            "uptimeSeconds": int(time.time() - self._started_at) if getattr(self, "_started_at", None) else 0,
+        })
+        try:
+            from core.planning_trace import latest_tokens_per_second, latest_ttft_ms
+            tps = latest_tokens_per_second()
+            if tps:
+                h["diagnostics"]["tokensPerSecond"] = round(float(tps), 1)
+            ttft = latest_ttft_ms()
+            if ttft is not None:
+                h["diagnostics"]["timeToFirstTokenMs"] = round(float(ttft), 1)
+        except Exception:
+            pass
         return web.json_response(h)
 
     async def handle_rpc(self, request):
@@ -246,7 +274,7 @@ class AuraBackendServer:
             content, _profile = inference.chat_json(
                 [{'role': 'system', 'content': sys_prompt},
                  {'role': 'user', 'content': prompt or ''}],
-                timeout=10.0, temperature=0.25, num_predict=40)
+                timeout=10.0, temperature=0.25, num_predict=180)
             clean = inference.strip_reasoning(content)
             return clean or fallback
         except Exception as e:
@@ -311,28 +339,44 @@ class AuraBackendServer:
             logger.exception("Error in /api/tts")
             return web.json_response({"ok": False, "error": str(e)}, status=500)
 
-    async def handle_cue(self, request):
-        """Non-interactive awake/listening cue (P9): short system-voice phrase.
+    _CUE_PHRASES = {
+        'awake': 'Aura is awake and listening.',
+        'listening': 'Ji, main sun raha hoon.',
+        'ready': 'Aura is ready.',
+        'yes': 'Yes? Tell me what you need.',
+    }
 
-        Returns a WAV the UI can play when AURA returns to idle/listening, so the
-        assistant feels alive without needing a live mic session. Cues are tiny and
-        use the SAPI system voice for near-instant startup (no neural warm-up).
-        """
+    def _prewarm_cues(self):
+        """Generate the static cue WAVs once (background thread; ~2.8s each) so
+        /api/cue never spawns PowerShell per request after boot."""
+        from core.sapi_fallback import synthesize as sapi_synth
+        for cue, phrase in self._CUE_PHRASES.items():
+            try:
+                wav = sapi_synth(phrase, 'female')
+                if wav:
+                    with self._cue_lock:
+                        self._cue_cache[cue] = wav
+            except Exception:
+                pass
+
+    async def handle_cue(self, request):
+        """Non-interactive awake/listening cue: served from the pre-generated WAV
+        cache (<5ms); generated once on first miss if prewarm hasn't finished yet."""
         import asyncio
         try:
             data = await request.json()
             cue = str(data.get("cue", "awake")).lower()
-            phrases = {
-                'awake': 'Aura is awake and listening.',
-                'listening': 'Ji, main sun raha hoon.',
-                'ready': 'Aura is ready.',
-                'yes': 'Yes? Tell me what you need.',
-            }
-            text = phrases.get(cue, phrases['awake'])
+            with self._cue_lock:
+                wav_bytes = self._cue_cache.get(cue)
+            if wav_bytes:
+                return web.Response(body=wav_bytes, content_type="audio/wav")
+            text = self._CUE_PHRASES.get(cue, self._CUE_PHRASES['awake'])
             from core.sapi_fallback import synthesize as sapi_synth
             wav_bytes = await asyncio.to_thread(sapi_synth, text, "female")
             if not wav_bytes:
                 return web.json_response({"ok": False, "error": "Cue synthesis failed"}, status=500)
+            with self._cue_lock:
+                self._cue_cache[cue] = wav_bytes
             return web.Response(body=wav_bytes, content_type="audio/wav")
         except Exception as e:
             logger.exception("Error in /api/cue")
@@ -588,6 +632,11 @@ class AuraBackendServer:
             self._tts_engine = LocalTTS()
         except Exception as e:
             logger.warning(f"TTS engine warm preload skipped: {e}")
+        # Pre-warm awake/listening cue WAVs in a background thread (S4.5).
+        try:
+            threading.Thread(target=self._prewarm_cues, daemon=True).start()
+        except Exception as e:
+            logger.warning(f"Cue prewarm skipped: {e}")
         self.api = ApplicationAPI(self.app_service)
         logger.info(f"[+] Application Service READY: {self.app_service.health()}")
 

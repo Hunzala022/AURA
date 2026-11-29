@@ -428,7 +428,9 @@ class VoiceService:
         lang_mode = LanguageMode(target_session.language)
         if spoken_summary and spoken_summary.strip():
             cleaned = re.sub(r'<think>.*?</think>', '', spoken_summary, flags=re.DOTALL)
-            cleaned = re.sub(r'[*_#`~]', '', cleaned).strip()
+            # Preserve single underscores (filenames like hello_aura_live).
+            cleaned = re.sub(r'\*\*|__', '', cleaned).strip()
+            cleaned = re.sub(r'[#`~]', '', cleaned).strip()
             if len(cleaned) > 280:
                 window = cleaned[:280]
                 delim_indices = [window.rfind(d) for d in ('.', '?', '!', '।', '۔')]

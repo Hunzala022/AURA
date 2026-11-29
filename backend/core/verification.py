@@ -29,14 +29,43 @@ def digest(path):
         return None
     return None
 
+def _fuzzy_window(auto, title):
+    """Locate a window by exact, substring, then case-insensitive name match.
+
+    Mirrors os_agent._find_window so 'Notepad' resolves the real title
+    ('Untitled - Notepad' before typing / '*... - Notepad' after) instead of a
+    brittle exact-name match that caused false VERIFICATION_FAILED results.
+    """
+    if not title:
+        return None
+    clean = str(title).strip()
+    win = auto.WindowControl(searchDepth=1, Name=clean)
+    if win.Exists(0.25, 0.1):
+        return win
+    sub = auto.WindowControl(searchDepth=1, SubName=clean)
+    if sub.Exists(0.25, 0.1):
+        return sub
+    try:
+        for child in auto.GetRootControl().GetChildren():
+            try:
+                if child.ControlTypeName in ("WindowControl", "PaneControl") and child.Name:
+                    if clean.lower() in child.Name.lower():
+                        return child
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None
+
+
 def before_action(tool, params):
     try:
         if tool in ('copy_file', 'move_file') and 'source' in params:
             return digest(params['source'])
         if tool == 'type_in_window':
             import uiautomation as auto
-            window = auto.WindowControl(searchDepth=1, Name=params['window_title'])
-            if not window.Exists(3, 1):
+            window = _fuzzy_window(auto, params.get('window_title', ''))
+            if window is None:
                 raise ValueError('Exact window absent')
             target = window.DocumentControl()
             if not target.Exists(1):
@@ -75,7 +104,16 @@ def verify_action(tool, params, result, before=None):
             p = Path(params['output_path'])
             return p.is_file() and p.read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
         if tool == 'type_in_window':
-            return before is not None and before.GetValuePattern().Value == params['text']
+            # P3 type_in_window self-verifies via read-back; honour the pre-action
+            # value only when we actually captured a target. If before is None
+            # (window not found pre-action), FALL THROUGH to the tuple check below —
+            # the tool's own truthful result is authoritative, never a false failure.
+            if before is not None:
+                try:
+                    if before.GetValuePattern().Value == params['text']:
+                        return True
+                except Exception:
+                    pass
         if tool == 'open_application':
             try:
                 from agents.os_agent import verify_window
@@ -91,7 +129,7 @@ def verify_action(tool, params, result, before=None):
         # non-None payload alone: a tuple like (False, "window not found") is a
         # FAILURE. Fail closed unless the observable success flag is truthy.
         if tool in ('send_message', 'send_web_message', 'read_latest_message', 'open_url', 'open_browser',
-                    'navigate_and_read', 'browser_click', 'browser_fill',
+                    'navigate_and_read', 'browser_click', 'browser_fill', 'focus_browser_tab',
                     'type_in_window', 'click_ui_element', 'click_at_coordinates', 'read_ui_tree',
                     'verify_window', 'web_search', 'get_accessibility_snapshot',
                     'research_web', 'fetch_source', 'vision_locate_element'):

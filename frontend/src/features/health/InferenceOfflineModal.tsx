@@ -38,7 +38,7 @@ export const InferenceOfflineModal: React.FC<InferenceOfflineModalProps> = ({
         addToast({
           type: 'success',
           title: 'Handshake Restored',
-          message: 'Local Ollama inference engine reconnected successfully.',
+          message: 'Local llama-server inference engine reconnected successfully.',
         });
         onRetrySuccess?.();
         onClose();
@@ -46,14 +46,14 @@ export const InferenceOfflineModal: React.FC<InferenceOfflineModalProps> = ({
         addToast({
           type: 'warning',
           title: 'Still Unreachable',
-          message: 'Local daemon did not acknowledge loopback ping on port 11434.',
+          message: 'Local daemon did not acknowledge loopback ping on port 8080.',
         });
       }
     } catch (_err) {
       addToast({
         type: 'warning',
         title: 'Connection Refused',
-        message: 'Could not establish TCP socket with 127.0.0.1:11434.',
+        message: 'Could not establish TCP socket with 127.0.0.1:8080.',
       });
     } finally {
       setIsRetrying(false);
@@ -71,7 +71,7 @@ export const InferenceOfflineModal: React.FC<InferenceOfflineModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title="Inference Engine Troubleshooting"
-      description="Local Ollama daemon connection diagnostic and recovery guide"
+      description="Local llama-server connection diagnostic and recovery guide"
       footer={
         <div className="flex items-center justify-between w-full">
           <Button
@@ -110,12 +110,12 @@ export const InferenceOfflineModal: React.FC<InferenceOfflineModalProps> = ({
           <div className="flex flex-col gap-0.5">
             <div className="flex items-center gap-2">
               <span className="font-bold text-text-primary text-xs">
-                Local AI Engine Unreachable (Port 11434)
+                Local AI Engine Unreachable (Port 8080)
               </span>
               <Badge variant="blocked" size="sm">OFFLINE</Badge>
             </div>
             <p className="text-[11px] text-text-secondary leading-relaxed">
-              A.U.R.A.'s deterministic Python control plane could not establish a connection with the local Ollama background service at <code className="font-mono text-status-danger">127.0.0.1:11434</code>.
+              A.U.R.A.'s deterministic Python control plane could not establish a connection with the local llama-server service at <code className="font-mono text-status-danger">127.0.0.1:8080</code>.
             </p>
           </div>
         </div>
@@ -126,27 +126,27 @@ export const InferenceOfflineModal: React.FC<InferenceOfflineModalProps> = ({
             Actionable Resolution Steps:
           </span>
 
-          {/* Step 1: Start Ollama */}
+          {/* Step 1: Start llama-server */}
           <div className="p-3 rounded-lg bg-surface-sunken border border-border-subtle space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-text-primary flex items-center gap-1.5">
                 <Terminal className="w-3.5 h-3.5 text-accent-primary" />
-                <span>1. Verify Ollama Service Daemon is Running</span>
+                <span>1. Verify llama-server is Running</span>
               </span>
               <button
                 type="button"
-                onClick={() => copyToClipboard('ollama serve')}
+                onClick={() => copyToClipboard('cd /d D:\\AURA 1.0 && START_BRAIN_SERVER.bat')}
                 className="text-[10px] text-accent-primary hover:underline flex items-center gap-1 cursor-pointer"
               >
-                {copiedCmd === 'ollama serve' ? <Check className="w-3 h-3 text-status-success" /> : null}
-                <span>{copiedCmd === 'ollama serve' ? 'Copied' : 'Copy'}</span>
+                {copiedCmd === 'cd /d D:\\AURA 1.0 && START_BRAIN_SERVER.bat' ? <Check className="w-3 h-3 text-status-success" /> : null}
+                <span>{copiedCmd === 'cd /d D:\\AURA 1.0 && START_BRAIN_SERVER.bat' ? 'Copied' : 'Copy'}</span>
               </button>
             </div>
             <p className="text-text-muted text-[11px]">
-              Open PowerShell or Windows Terminal and launch the local inference daemon:
+              Open PowerShell or Windows Terminal and launch the local brain server:
             </p>
             <pre className="p-2 rounded bg-surface-raised border border-border-subtle font-mono text-[11px] text-text-primary overflow-x-auto">
-              ollama serve
+              cd /d D:\AURA 1.0 &amp;&amp; START_BRAIN_SERVER.bat
             </pre>
           </div>
 
@@ -155,22 +155,22 @@ export const InferenceOfflineModal: React.FC<InferenceOfflineModalProps> = ({
             <div className="flex items-center justify-between">
               <span className="font-semibold text-text-primary flex items-center gap-1.5">
                 <Server className="w-3.5 h-3.5 text-status-info" />
-                <span>2. Confirm Qwen Model Weights Are Pulled</span>
+                <span>2. Confirm Qwen3.5-4B Weights Are Loaded</span>
               </span>
               <button
                 type="button"
-                onClick={() => copyToClipboard('ollama pull qwen2.5:4b-instruct-q8_0')}
+                onClick={() => copyToClipboard('dir D:\\AURA 1.0\\models\\Qwen3.5-4B-UD-Q4_K_XL.gguf')}
                 className="text-[10px] text-accent-primary hover:underline flex items-center gap-1 cursor-pointer"
               >
-                {copiedCmd === 'ollama pull qwen2.5:4b-instruct-q8_0' ? <Check className="w-3 h-3 text-status-success" /> : null}
-                <span>{copiedCmd === 'ollama pull qwen2.5:4b-instruct-q8_0' ? 'Copied' : 'Copy'}</span>
+                {copiedCmd === 'dir D:\\AURA 1.0\\models\\Qwen3.5-4B-UD-Q4_K_XL.gguf' ? <Check className="w-3 h-3 text-status-success" /> : null}
+                <span>{copiedCmd === 'dir D:\\AURA 1.0\\models\\Qwen3.5-4B-UD-Q4_K_XL.gguf' ? 'Copied' : 'Copy'}</span>
               </button>
             </div>
             <p className="text-text-muted text-[11px]">
-              Confirm the Q8_0 quantized model is downloaded into your local Ollama cache:
+              Confirm the Qwen3.5-4B Q4_K_XL weights exist on disk:
             </p>
             <pre className="p-2 rounded bg-surface-raised border border-border-subtle font-mono text-[11px] text-text-primary overflow-x-auto">
-              ollama pull qwen2.5:4b-instruct-q8_0
+              dir D:\AURA 1.0\models\Qwen3.5-4B-UD-Q4_K_XL.gguf
             </pre>
           </div>
         </div>

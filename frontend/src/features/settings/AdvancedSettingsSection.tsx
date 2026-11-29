@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { clsx } from 'clsx';
+import { useQuery } from '@tanstack/react-query';
 import { Card } from '@/components/primitives/Card/Card';
 import { Button } from '@/components/primitives/Button/Button';
 import { Badge } from '@/components/primitives/Badge/Badge';
 import { AdvancedSettings } from '@/types/settings';
 import { useSettingsStore } from '@/store/settingsStore';
+import { useBackend } from '@/adapters/backendContext';
 import {
   Terminal,
   Activity,
@@ -31,6 +33,17 @@ export const AdvancedSettingsSection: React.FC<AdvancedSettingsSectionProps> = (
     mockScenarioToolbarVisible,
     setMockScenarioToolbarVisible,
   } = useSettingsStore();
+
+  const backend = useBackend();
+  const { data: health } = useQuery({
+    queryKey: ['system-health-settings'],
+    queryFn: () => backend.health(),
+    refetchInterval: 4000,
+  });
+  const diag = health?.diagnostics;
+  const modelId = diag?.modelName || 'Qwen3.5-4B-UD-Q4_K_XL';
+  const contextTokens = diag?.contextTokensMax ?? 32768;
+  const plane = diag?.backendRuntime === 'ollama' ? 'Ollama' : 'llama-server';
 
   const [confirmReset, setConfirmReset] = useState(false);
 
@@ -78,15 +91,15 @@ export const AdvancedSettingsSection: React.FC<AdvancedSettingsSectionProps> = (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[11px]">
             <div className="p-2 rounded bg-surface-raised border border-border-subtle flex flex-col gap-0.5">
               <span className="text-[10px] text-text-muted uppercase">Model Identifier</span>
-              <span className="font-bold text-text-primary truncate">qwen3.5:4b-q8_0</span>
+              <span className="font-bold text-text-primary truncate">{modelId}</span>
             </div>
             <div className="p-2 rounded bg-surface-raised border border-border-subtle flex flex-col gap-0.5">
               <span className="text-[10px] text-text-muted uppercase">Context Window</span>
-              <span className="font-bold text-status-info">8,192 Tokens</span>
+              <span className="font-bold text-status-info">{contextTokens.toLocaleString()} Tokens</span>
             </div>
             <div className="p-2 rounded bg-surface-raised border border-border-subtle flex flex-col gap-0.5">
               <span className="text-[10px] text-text-muted uppercase">Execution Plane</span>
-              <span className="font-bold text-status-success">Deterministic Python</span>
+              <span className="font-bold text-status-success">{plane}</span>
             </div>
           </div>
         </div>

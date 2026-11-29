@@ -104,6 +104,46 @@ def test_hybrid_exact_name_ranking(isolated_memory):
     assert "hunzala jazz" in results[0].lower()
 
 
+def test_memory_crud_persistence(isolated_memory):
+    """Fix 7e: memories must persist, list, update, delete and clear via the store."""
+    mem = isolated_memory
+    mid = mem.add_memory("AURA remembers the sky is blue", {"category": "saved_knowledge", "title": "Sky"})
+    assert mid and mid.startswith("mem_")
+
+    listed = mem.list_memories(limit=10)
+    assert any(it["id"] == mid and it["content"] == "AURA remembers the sky is blue" for it in listed)
+
+    # update re-embeds via INSERT OR REPLACE
+    assert mem.update_memory(mid, "AURA remembers the sky is grey today", {"category": "saved_knowledge", "title": "Sky2"})
+    listed2 = mem.list_memories(limit=10)
+    row = next(it for it in listed2 if it["id"] == mid)
+    assert row["content"] == "AURA remembers the sky is grey today"
+    assert row["metadata"]["title"] == "Sky2"
+
+    mem.add_memory("another note", {"category": "saved_knowledge"})
+    assert mem.clear_memories() >= 2
+    assert mem.list_memories(limit=10) == []
+
+
+def test_memory_clear_by_category(isolated_memory):
+    mem = isolated_memory
+    mem.add_memory("fact one", {"category": "saved_knowledge"})
+    mem.add_memory("about user", {"category": "about_you"})
+    cleared = mem.clear_memories(category="about_you")
+    assert cleared == 1
+    listed = mem.list_memories(limit=10)
+    assert all(it["metadata"].get("category") == "saved_knowledge" for it in listed)
+
+
+def test_memory_delete(isolated_memory):
+    mem = isolated_memory
+    mid = mem.add_memory("to delete", {})
+    assert mem.delete_memory(mid) is True
+    assert mem.list_memories(limit=10) == []
+    # deleting a missing id is a safe no-op (False when rowcount available)
+    mem.delete_memory(mid)
+
+
 def test_record_lesson_and_search(isolated_memory):
     mem = isolated_memory
     task_id = "task-101"

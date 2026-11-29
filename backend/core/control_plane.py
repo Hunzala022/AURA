@@ -294,7 +294,10 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
         return finish('AUDIT_ERROR','Audit storage unavailable')
     def check(phase, step=None):
         if checkpoint is not None:checkpoint(phase,step)
-    judge = ReasoningJudge()
+    # S4.3: deterministic-first judge. The local-model opinion is only consulted
+    # when the plan (or a step) is HIGH risk or a verification fails — simple
+    # LOW/MEDIUM verified actions never spend a blocking LLM call on judgement.
+    judge = ReasoningJudge(model_opinion=False)
     input_judgment = judge.judge('user_input', user_prompt or '')
     result['judgment']={'stage':'input','verdict':input_judgment.verdict,
                         'confidence':input_judgment.confidence,'reason':input_judgment.reason}
@@ -333,6 +336,16 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
         return finish('INVALID_PLAN','Plan failed contract or agent permission validation')
     result['decision']=plan.decision
     result['planner']={'outcome':('clarify' if plan.decision=='CLARIFY' else plan.decision.lower()),'decision':plan.decision,'stage':'decision'}
+
+    # If any planned step is HIGH risk, allow the judge its bounded model opinion
+    # for the extra assurance (still never authorizes — policy does that).
+    try:
+        from core.policy import evaluate_risk as _eval_risk
+        plan_high = any(_eval_risk(step.tool, step.parameters or {}) == 'HIGH' for step in plan.plan)
+    except Exception:
+        plan_high = False
+    if plan_high:
+        judge = ReasoningJudge(model_opinion=True)
 
     # Independent reasoning gate: the plan must be internally consistent before any
     # approval or side effect. The judge can reject; it cannot authorize.
@@ -457,7 +470,9 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
             check('after_verification',step.step)
 
             # Independent reasoning gate over the verified observation.
-            judgment = judge.judge('observation',
+            # Model opinion only for HIGH-risk steps (deterministic otherwise).
+            obs_judge = ReasoningJudge(model_opinion=True) if risk == 'HIGH' else judge
+            judgment = obs_judge.judge('observation',
                                    {'tool':step.tool,'params':params,'output':output,'verified':True})
             record['judgment']={'verdict':judgment.verdict,'confidence':judgment.confidence,
                                 'reason':judgment.reason}
@@ -479,6 +494,48 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
     return finish('COMPLETED')
 
 
+_SIMPLE_VERIFIED_TOOLS = frozenset({
+    'open_application', 'read_ui_tree', 'write_file', 'type_in_window',
+    'click_ui_element', 'click_at_coordinates', 'verify_window', 'list_directory',
+})
+
+
+def _deterministic_summary(tool, result, user_prompt, is_roman_urdu):
+    """0ms spoken summary for simple verified actions (S4.3: no second LLM call)."""
+    text = user_prompt.casefold()
+    target = ''
+    m = re.search(r'[Ss]uccessfully (?:launched|started|opened)[:\s]*(.+)', str(result or ''))
+    if m:
+        target = m.group(1).strip()
+    elif not target:
+        m2 = re.search(r'\b(?:open|launch|start|kholo?|kholna)\s+([\w .-]+)', text)
+        target = m2.group(1).strip() if m2 else ''
+    if tool == 'open_application':
+        name = target or 'app'
+        return (f"{name} khol diya gaya hai." if is_roman_urdu else f"I've opened {name}.")
+    if tool == 'read_ui_tree':
+        n = 'Kai'
+        mm = re.search(r'(\d+)\s+controls listed', str(result or ''))
+        if mm:
+            n = mm.group(1)
+        return (f"{n} controls list kiye gaye." if is_roman_urdu else f"Found {n} controls in the window.")
+    if tool == 'write_file':
+        return ("File likh kar verify kar liya gaya." if is_roman_urdu else "File written and verified.")
+    if tool == 'type_in_window':
+        return ("Text type kar ke verify kiya gaya." if is_roman_urdu else "Text typed into the window and verified.")
+    if tool in ('click_ui_element', 'click_at_coordinates'):
+        return ("Element click kar diya gaya." if is_roman_urdu else "Element clicked.")
+    if tool == 'verify_window':
+        return ("Window verify ho gaya." if is_roman_urdu else "Window verified.")
+    if tool == 'list_directory':
+        count = ''
+        if isinstance(result, list):
+            count = str(len(result))
+        return (f"Directory mein {count or 'kuch'} items mojood hain."
+                if is_roman_urdu else f"The directory contains {count or 'several'} items.")
+    return ''
+
+
 def summarize_for_speech(prompt_or_result, execution_result: dict | None = None) -> str:
     """Produce a natural 1-2 sentence Roman Urdu or English spoken reply from verified execution results.
     Accepts both 1-argument (result_dict) and 2-argument (user_prompt, execution_result) invocations.
@@ -491,15 +548,23 @@ def summarize_for_speech(prompt_or_result, execution_result: dict | None = None)
         execution_result = execution_result or {}
 
     prompt_lower = (user_prompt or '').lower()
-    urdu_indicators = {
-        'karo', 'karein', 'kare', 'karna', 'batao', 'dikhao', 'hai', 'hain',
-        'mein', 'main', 'kya', 'yeh', 'ye', 'mujhe', 'shukriya', 'khol',
-        'kholo', 'dhundo', 'par', 'ka', 'ki', 'ke', 'ko', 'ap', 'aap',
-        'hum', 'kr', 'rha', 'thi', 'tha', 'the', 'wala', 'wali', 'bhi',
-        'aur', 'or', 'kaise', 'kese', 'kitni', 'kitne', 'kar'
-    }
-    words = set(re.findall(r'\b\w+\b', prompt_lower))
-    is_roman_urdu = bool(words & urdu_indicators)
+    # Roman-Urdu detection: grammar-based LanguageResolver first (English homographs
+    # like 'the'/'or'/'main'/'par' are NOT treated as Urdu), set intersection as fallback.
+    is_roman_urdu = False
+    try:
+        from core.voice_language import LanguageResolver
+        resolved = LanguageResolver().resolve(user_prompt or '')
+        is_roman_urdu = resolved.language.value == 'roman_urdu'
+    except Exception:
+        fallback_urdu_indicators = {
+            'karo', 'karein', 'kare', 'karna', 'batao', 'dikhao', 'hai', 'hain',
+            'mein', 'kya', 'yeh', 'ye', 'mujhe', 'shukriya', 'khol',
+            'kholo', 'dhundo', 'ka', 'ki', 'ke', 'ko', 'ap', 'aap',
+            'hum', 'kr', 'rha', 'thi', 'tha', 'wala', 'wali', 'bhi',
+            'aur', 'kaise', 'kese', 'kitni', 'kitne', 'kar'
+        }
+        words = set(re.findall(r'\b\w+\b', prompt_lower))
+        is_roman_urdu = bool(words & fallback_urdu_indicators)
 
     status = (execution_result or {}).get('status', 'UNKNOWN')
     success = (execution_result or {}).get('success', False)
@@ -539,6 +604,14 @@ def summarize_for_speech(prompt_or_result, execution_result: dict | None = None)
     step_results = [s.get('result') for s in verified_steps if s.get('result') is not None]
     tool_names = [s.get('tool') for s in verified_steps]
 
+    # S4.3: deterministic 0ms summary for simple single-step verified actions —
+    # skips the second blocking LLM call that used to add ~2-4s to every reflex task.
+    if len(verified_steps) == 1 and verified_steps[0].get('tool') in _SIMPLE_VERIFIED_TOOLS:
+        fast = _deterministic_summary(verified_steps[0].get('tool'),
+                                      verified_steps[0].get('result'), user_prompt or '', is_roman_urdu)
+        if fast:
+            return fast
+
     # Fast online LLM synthesis if llama-server is reachable (<500ms TTFT)
     base_url = AURA_INFERENCE_URL.rstrip('/')
     if ':11434' not in base_url and verified_steps:
@@ -576,7 +649,10 @@ def summarize_for_speech(prompt_or_result, execution_result: dict | None = None)
             if resp.status_code == 200:
                 raw_text = resp.json().get('choices', [{}])[0].get('message', {}).get('content', '').strip()
                 cleaned = re.sub(r'<think>.*?</think>', '', raw_text, flags=re.DOTALL).strip()
-                cleaned = re.sub(r'[*_#`\[\]]', '', cleaned).strip()
+                # Preserve single underscores (filenames like hello_aura_live): the
+                # previous global [_] removal corrupted names (liveprobetmp.txt).
+                cleaned = re.sub(r'\*\*|__', '', cleaned).strip()
+                cleaned = re.sub(r'[#`\[\]]', '', cleaned).strip()
                 if cleaned and len(cleaned) > 5:
                     return cleaned
         except Exception:

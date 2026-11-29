@@ -94,7 +94,7 @@ export const AudioPeripheralsCard: React.FC<AudioPeripheralsCardProps> = ({
 
           <div className="flex items-center justify-between">
             <span className="text-text-muted">Synthesis Engine</span>
-            <span className="font-mono text-text-primary">Local Piper Neural TTS</span>
+            <span className="font-mono text-text-primary">Kokoro Neural TTS + Piper/SAPI fallback</span>
           </div>
 
           <div className="flex items-center justify-between">

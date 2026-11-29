@@ -145,6 +145,61 @@ class EncryptedMemoryManager:
             )
         self._invalidate_cache()
 
+    # ---- Persistent Memory CRUD (Fix 7e: memory survives reloads) ----
+
+    def add_memory(self, content: str, metadata: Optional[Dict[str, Any]] = None) -> str:
+        memory_id = f"mem_{uuid.uuid4().hex[:12]}"
+        self.store_memory(memory_id, str(content), metadata)
+        return memory_id
+
+    def list_memories(self, limit: int = 200) -> List[Dict[str, Any]]:
+        if not isinstance(limit, int) or limit < 1:
+            raise ValueError('A positive limit is required')
+        with self.store.transaction() as db:
+            rows = db.execute(
+                'SELECT id, content, metadata FROM memories ORDER BY id DESC LIMIT ?', (limit,)
+            ).fetchall()
+        return [
+            {'id': r[0], 'content': r[1], 'metadata': json.loads(r[2]) if r[2] else {}}
+            for r in rows
+        ]
+
+    def update_memory(self, memory_id: str, content: str, metadata: Optional[Dict[str, Any]] = None) -> bool:
+        """Upsert (INSERT OR REPLACE) so edits re-embed and re-index the record."""
+        embedding = [float(value) for value in self._get_embedding(str(content))]
+        meta_str = json.dumps(metadata or {})
+        with self.store.transaction(write=True) as db:
+            db.execute(
+                'INSERT OR REPLACE INTO memories VALUES (?,?,?,?)',
+                (memory_id, str(content), json.dumps(embedding), meta_str)
+            )
+        self._invalidate_cache()
+        return True
+
+    def delete_memory(self, memory_id: str) -> bool:
+        with self.store.transaction(write=True) as db:
+            cursor = db.execute('DELETE FROM memories WHERE id = ?', (memory_id,))
+        self._invalidate_cache()
+        try:
+            return cursor.rowcount > 0
+        except Exception:
+            return True
+
+    def clear_memories(self, category: Optional[str] = None) -> int:
+        """Clear all memories, or only those whose metadata type/category matches."""
+        with self.store.transaction(write=True) as db:
+            if category:
+                rows = db.execute('SELECT id, metadata FROM memories').fetchall()
+                victims = [r[0] for r in rows if json.loads(r[1] or '{}').get('category') == category]
+                for vid in victims:
+                    db.execute('DELETE FROM memories WHERE id = ?', (vid,))
+                cleared = len(victims)
+            else:
+                cursor = db.execute('DELETE FROM memories')
+                cleared = getattr(cursor, 'rowcount', 0)
+        self._invalidate_cache()
+        return cleared
+
     # ---- High-Performance Vector & Hybrid Retrieval ----
 
     def _vector_search(self, query: str, top_k: int = 5) -> List[Dict[str, Any]]:

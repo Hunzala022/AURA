@@ -141,12 +141,23 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
   async submit_task(instruction: string, context?: TaskContext): Promise<Task> {
     const history = context?.history || [];
     const lower = instruction.toLowerCase().trim();
-    const isActionOrTask =
-      /\b(open|kholo|launch|start|run|chalao|browser|whatsapp|chrome|message|bhejo|send|delete|format|erase|scan|check|directory|folder|backup|file|search|dhoondo|download|create|banao|write|likho|read|parho|play|close|band)\b/i.test(
-        lower
-      );
 
-    // Fast conversational route ONLY for pure dialogue/greetings
+    // Fix 7a: honest chat-vs-task routing. A command is a TASK only when it carries
+    // an explicit imperative action (+ concrete target) — NOT because it happens to
+    // contain common words like 'run', 'check' or 'play'. Pure questions
+    // (how/what/why/who/explain/kya/kaise...) with no path/URL target go to /api/rpc chat,
+    // so "How does local AI run on Windows?" no longer gets hijacked into the planner.
+    const hasConcreteTarget =
+      /https?:\/\/|\b[a-z]:[\\/]|\b[\w.-]+\.(?:txt|pdf|docx|py|json|csv|md|zip|exe|bat|ps1)\b/i.test(lower);
+    const startsWithQuestion =
+      /^(?:how|what|why|who|when|where|which|whom|can you|do you|is |are |explain|tell me|describe|kya|kaise|kese|kaun|kahan)\b/i.test(
+        lower.trim()
+      );
+    const actionVerb =
+      /\b(open|kholo?|kholna|launch|start|chalao|send|bhejo?|bhejna|message|delete|hatao|erase|write|likho?|type|create|banao|download|search|dhoondo|read|parho|click|close|rename|copy|move|scan|list|show|focus|summarize|extract)\b/i;
+    const isActionOrTask = actionVerb.test(lower) && (!startsWithQuestion || hasConcreteTarget);
+
+    // Fast conversational route ONLY for pure dialogue/greetings/questions
     if (!isActionOrTask) {
       try {
         const chatRes = await this.rpcCall<{ response: string }>('chat', {
@@ -318,17 +329,20 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
         createdAt: res.createdAt || new Date().toISOString(),
         updatedAt: res.updatedAt || new Date().toISOString(),
       };
-    } catch {
+    } catch (err) {
+      // Fix 7b: never fabricate a COMPLETED success on transport failure. Emit an
+      // honest FAILED/PENDING state carrying the error so the UI can retry/report.
+      const msg = err instanceof Error ? err.message : String(err);
       return {
         id: taskId,
-        instruction: 'Task in progress',
-        state: 'COMPLETED',
+        instruction: 'Task status unavailable',
+        state: 'FAILED',
         riskLevel: 'LOW',
         activeRole: 'core',
         currentStepIndex: 1,
         totalSteps: 1,
         steps: [],
-        outcome: { summary: 'Task verified.' },
+        error: { code: 'TRANSPORT_ERROR', message: msg || 'Backend unreachable', recoverable: true },
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
@@ -363,7 +377,7 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
       const res = await this.rpcCall<any[]>('pending_approvals', {});
       return (res || []).map((item) => ({
         id: item.request_id || item.id,
-        taskId: item.task_id || 'task_1',
+        taskId: item.taskId || item.task_id || 'task_1',  // daemon sends camelCase taskId
         taskInstruction: item.taskInstruction || 'Execute high-risk action',
         actionType: (item.actionType as any) || 'DELETE_FILE',
         title: item.title || 'High-Risk Authorization Required',
@@ -413,19 +427,46 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
 
   async get_events(filter?: EventFilter): Promise<AuraEvent[]> {
     try {
-      const res = await this.rpcCall<any[]>('events', {
-        task_id: filter?.taskId || 'default',
-        after_sequence: 0,
-      });
-      return (res || []).map((e) => ({
-        id: 'ev_' + (e.sequence || Date.now()),
-        category: 'task.state',
-        state: e.payload?.state || 'RUNNING',
-        taskId: e.task_id,
-        timestamp: new Date().toISOString(),
-      } as any));
+      const list = filter?.taskId ? await this.eventsForTask(filter.taskId) : await this.recentEvents(filter?.limit || 50);
+      return list.map((e) => this.toAuraEvent(e));
     } catch {
       return [];
+    }
+  }
+
+  private async eventsForTask(taskId: string): Promise<any[]> {
+    const res = await this.rpcCall<any>('events', { task_id: taskId, after_sequence: 0 });
+    if (Array.isArray(res)) return res;
+    if (Array.isArray(res?.events)) return res.events;
+    return [];
+  }
+
+  private async recentEvents(limit: number): Promise<any[]> {
+    return (await this.rpcCall<any[]>('recent_events', { limit })) || [];
+  }
+
+  private toAuraEvent(e: any): AuraEvent {
+    const kind: string = e.kind || 'task.state';
+    const base = {
+      id: 'ev_' + (e.sequence ?? Date.now()),
+      timestamp: e.timestamp ?? new Date().toISOString(),
+      taskId: e.task_id ?? e.taskId ?? 'default',
+    } as any;
+    switch (kind) {
+      case 'tool.execution':
+        return { ...base, category: 'tool.execution' as any, toolName: e.tool || '', specialistRole: 'core' as any, actionSummary: `Execute ${e.tool || 'step'}` };
+      case 'tool.verification':
+        return { ...base, category: 'tool.verification' as any, toolName: e.tool || '', isVerified: e.state === 'PASSED', verificationSummary: e.state || '' };
+      case 'approval.request':
+        return { ...base, category: 'approval.request' as any, request: { id: e.approval_id || '' } as any };
+      case 'approval.result':
+        return { ...base, category: 'approval.result' as any, result: { decision: e.state || 'APPROVED' } as any };
+      case 'agent.status':
+        return { ...base, category: 'agent.status' as any, specialistRole: 'core' as any, agentName: e.agent || '', status: e.state === 'RUNNING' ? 'busy' : 'idle', detail: e.text || '' };
+      case 'task.error':
+        return { ...base, category: 'task.error' as any, code: e.state || 'ERROR', message: e.text || 'Task error', isFatal: false };
+      default:
+        return { ...base, category: 'task.state' as any, state: e.state || 'RUNNING', progressPercent: 0, currentStepIndex: e.step || 1, totalSteps: 1, message: e.text || '' };
     }
   }
 
@@ -438,29 +479,54 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
 
   async get_history(limit = 20, _offset = 0): Promise<TaskHistoryResult> {
     try {
-      const res = await this.rpcCall<any[]>('history', { limit });
+      // Fix 7c: use the enriched history_detail so every entry carries the REAL
+      // steps/agents/tools from the execution trace (no more fake 'os_tool' rows).
+      const res = await this.rpcCall<any[]>('history_detail', { limit });
+      const roleFor = (agent?: string): SpecialistRole => {
+        switch (agent) {
+          case 'browser_agent': return 'browser';
+          case 'comm_agent': return 'communication';
+          case 'os_agent': return 'file_os';
+          case 'research_agent': return 'research';
+          default: return 'core';
+        }
+      };
       const tasks: Task[] = (res || []).map((t, idx) => {
-        const taskId = t.id || t.task_id || `task-hist-${idx}-${Date.now().toString(36)}`;
-        const instruction = t.instruction || t.text || 'Historical task';
+        const taskId = t.task_id || t.id || `task-hist-${idx}-${Date.now().toString(36)}`;
+        const instruction = t.text || t.instruction || 'Historical task';
+        const rawSteps: any[] = Array.isArray(t.steps) ? t.steps : [];
+        const currentStep = typeof t.current_step === 'number' ? t.current_step : 1;
+        const totalSteps = Math.max(rawSteps.length, 1);
+        const mappedSteps: TaskStep[] = rawSteps.map((s, i) => ({
+          id: `step-${taskId}-${s.step ?? i}`,
+          stepNumber: typeof s.step === 'number' ? s.step : i + 1,
+          totalSteps,
+          description: s.tool ? `Execute ${s.tool}` : instruction,
+          specialistRole: roleFor(s.agent),
+          toolName: s.tool || 'os_tool',
+          status: s.status === 'verified' ? 'verified' : t.state === 'COMPLETED' ? 'verified' : 'pending',
+          verificationOutcome: s.output ?? s.result ?? undefined,
+        }));
+        const lastAgent = (rawSteps[rawSteps.length - 1]?.agent) as string | undefined;
+        const lastTool = (rawSteps[rawSteps.length - 1]?.tool) as string | undefined;
+        const fallbackStep: TaskStep = {
+          id: `step-${taskId}-0`,
+          stepNumber: 1,
+          totalSteps: 1,
+          description: instruction,
+          specialistRole: roleFor(lastAgent || t.agent) || (lastAgent ? roleFor(lastAgent) : 'file_os'),
+          toolName: lastTool || 'os_tool',
+          status: t.state === 'COMPLETED' ? 'verified' : 'pending',
+        };
         return {
           id: taskId,
           instruction,
           state: t.state || 'COMPLETED',
           riskLevel: t.risk || 'LOW',
-          activeRole: t.activeRole || 'file_os',
-          currentStepIndex: t.current_step || 1,
-          totalSteps: 1,
-          steps: [
-            {
-              id: `step-${taskId}-0`,
-              stepNumber: 1,
-              totalSteps: 1,
-              description: instruction,
-              specialistRole: 'file_os',
-              toolName: 'os_tool',
-              status: t.state === 'COMPLETED' ? 'verified' : 'pending',
-            },
-          ],
+          activeRole: roleFor(lastAgent) || 'file_os',
+          currentStepIndex: Math.min(currentStep, Math.max(totalSteps, 1)),
+          totalSteps: totalSteps || 1,
+          steps: mappedSteps.length > 0 ? mappedSteps : [fallbackStep],
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         };
@@ -498,10 +564,19 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
       const res = await fetch(`${this.baseUrl}/health`);
       if (res.ok) {
         const data = await res.json();
+        const diag = (data && data.diagnostics) || {};
         return {
           ...this.healthCache,
           overallStatus: data.state === 'READY' ? 'HEALTHY' : 'DEGRADED',
           lastChecked: new Date().toISOString(),
+          // Fix 7e: real stack diagnostics (llama-server / Qwen3.5-4B / Kokoro) instead
+          // of the Q8_0/Ollama/8192 mock defaults that previously surfaced everywhere.
+          diagnostics: {
+            ...this.healthCache.diagnostics,
+            ...diag,
+          },
+          ...(data.resources ? { resources: { ...this.healthCache.resources, ...data.resources } } : {}),
+          ...(data.subsystems ? { subsystems: { ...this.healthCache.subsystems, ...data.subsystems } } : {}),
         };
       }
     } catch {}
@@ -590,29 +665,46 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
     return JSON.parse(JSON.stringify(this.voiceCache));
   }
 
-  // --- Memory Operations ---
+  // --- Memory Operations (Fix 7e: persisted via the encrypted backend, not wiped on reload) ---
 
   async get_memory_summary(): Promise<MemorySummary> {
+    try {
+      const res = await this.rpcCall<any>('memory_summary', {});
+      if (res && typeof res.totalItems === 'number') {
+        this.memorySummaryCache = { ...this.memorySummaryCache, ...res };
+      }
+    } catch { /* keep cache */ }
     return JSON.parse(JSON.stringify(this.memorySummaryCache));
   }
 
   async query_memory(query: MemoryQuery): Promise<MemoryItem[]> {
+    try {
+      const res = await this.rpcCall<MemoryItem[]>('memory_query', {
+        searchTerm: query.searchTerm || '',
+        category: query.category || 'all',
+        limit: 100,
+      });
+      if (Array.isArray(res)) return res;
+    } catch { /* fall through to local cache */ }
     let result = [...this.memories];
-    if (query.category && query.category !== 'all') {
-      result = result.filter((m) => m.category === query.category);
-    }
+    if (query.category && query.category !== 'all') result = result.filter((m) => m.category === query.category);
     if (query.searchTerm) {
       const term = query.searchTerm.toLowerCase();
-      result = result.filter(
-        (m) =>
-          m.title.toLowerCase().includes(term) ||
-          m.content.toLowerCase().includes(term)
-      );
+      result = result.filter((m) => m.title.toLowerCase().includes(term) || m.content.toLowerCase().includes(term));
     }
     return result;
   }
 
   async add_memory_item(item: Omit<MemoryItem, 'id' | 'createdAt' | 'updatedAt'>): Promise<MemoryItem> {
+    try {
+      const res = await this.rpcCall<MemoryItem>('memory_add', {
+        content: item.content,
+        category: item.category,
+        title: item.title || '',
+        sourceTaskId: item.sourceTaskId || '',
+      });
+      if (res && res.id) return res;
+    } catch { /* fall through */ }
     const newItem: MemoryItem = {
       ...item,
       id: `mem-${Date.now().toString(36)}`,
@@ -624,24 +716,43 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
   }
 
   async update_memory_item(id: string, partial: Partial<MemoryItem>): Promise<MemoryItem> {
+    try {
+      const res = await this.rpcCall<MemoryItem>('memory_update', {
+        memory_id: id,
+        content: partial.content ?? '',
+        category: partial.category || 'saved_knowledge',
+        title: partial.title || '',
+      });
+      if (res && res.id) return res;
+    } catch { /* fall through */ }
     const idx = this.memories.findIndex((m) => m.id === id);
     if (idx !== -1) {
-      this.memories[idx] = {
-        ...this.memories[idx],
-        ...partial,
-        updatedAt: new Date().toISOString(),
-      };
+      this.memories[idx] = { ...this.memories[idx], ...partial, updatedAt: new Date().toISOString() };
       return this.memories[idx];
     }
     throw new Error(`Memory item ${id} not found`);
   }
 
   async delete_memory_item(id: string): Promise<ActionResult> {
+    try {
+      const res = await this.rpcCall<boolean>('memory_delete', { memory_id: id });
+      if (res) {
+        this.memories = this.memories.filter((m) => m.id !== id);
+        return { success: true, message: `Memory item ${id} deleted` };
+      }
+    } catch { /* fall through */ }
     this.memories = this.memories.filter((m) => m.id !== id);
     return { success: true, message: `Memory item ${id} deleted` };
   }
 
-  async clear_memory(_category?: MemoryCategory | 'all'): Promise<ActionResult> {
+  async clear_memory(category?: MemoryCategory | 'all'): Promise<ActionResult> {
+    try {
+      const cleared = await this.rpcCall<number>('memory_clear', { category: category || 'all' });
+      if (typeof cleared === 'number') {
+        this.memories = category && category !== 'all' ? this.memories.filter((m) => m.category !== category) : [];
+        return { success: true, message: `${cleared} memory item(s) cleared` };
+      }
+    } catch { /* fall through */ }
     this.memories = [];
     return { success: true, message: 'Memory cleared successfully' };
   }

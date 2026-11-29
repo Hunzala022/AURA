@@ -99,3 +99,23 @@ Stack verified live: daemon :8765 ✅ · brain :8080 ✅ · frontend :5173 ✅ �
 - Await user → live barge-in/wake-word + /api/cue idle wiring when they're at the mic.
 
 Status: **ALL P0..P10 delivered** (live voice barge-in deferred by design until the user is at the machine).
+
+## P11 — Developer-exact-solution fix batch ✅ DONE (per `developer_exact_solution.md` §3–§4)
+- **Fix 1 — chat truncation**: `_generate_conversational_reply` `num_predict` 40→180. LIVE-VERIFIED: 30-number list returned fully (178 chars, all numbers), no cut-off.
+- **Fix 2 — Roman-Urdu homographs + filename-safe strip**: removed naive `urdu_indicators` set with `'the'/'or'/'main'/'par'/'in'` (false positives); `LanguageResolver().resolve()` is now primary w/ cleaned fallback set. Global `[*_#\[\]]` markdown strip (corrupted `liveprobetmp.txt` single-`_` filenames) replaced by `\*\*`/`__` + `[#\`\[\]]` (single underscores preserved) in `control_plane` + `voice` + `voice_language`.
+- **Fix 3 — approval card not rendering**: daemon sends `taskId` camelCase; adapter `pending_approvals` now reads `item.taskId || item.task_id`.
+- **Fix 4 — type_in_window false VERIFICATION_FAILED**: `verification._fuzzy_window` (exact→SubName→case-insensitive root scan mirroring os_agent) for `before_action`; `verify_action` type path only returns from before-value when `before is not None`, else falls through to tuple check; `focus_browser_tab` added to tuple-check list. Unit-tested.
+- **Fix 5 — Bing/DDG search**: `_decode_bing_redirect` strips `u=a1` prefix before urlsafe-b64; DDG 202 no longer hard-returns — `response=None` and falls through to Bing HTML → Playwright `browser_agent.web_search`. 3 new unit tests (+ registry test still green).
+- **Fix 6 — unreachable planner tools**: `web_search` + `get_accessibility_snapshot` registered in `core/tools.py` AND both `OPERATION_TOOLS`/`PRIMARY_TOOLS` in `intent_contract`.
+- **Fix 7 — UI/planner integrity**:
+  - Q&A hijack: adapter `submit_task` new router (`hasConcreteTarget`/`startsWithQuestion`/`actionVerb` w/o run/check/play/format); pure questions → `/api/rpc chat`.
+  - Honest `task_status` catch → FAILED + TRANSPORT_ERROR (removed fake COMPLETED).
+  - Global Activity Feed via `recent_events(limit=50)`; history via `history_detail` (real step/tool/agent mapping). LIVE-VERIFIED: open-notepad task returned real `open_application/verified` step in both `task_status` and newest `history_detail` entry.
+  - **Memory Persistence RPCs**: `memory_summary/query/add/update/delete/clear` + `add_memory/list_memories/update_memory/delete_memory/clear_memories` on the encrypted manager + strict API schemas. **LIVE-VERIFIED PERSISTENCE: marker added → daemon full restart → marker still queryable from encrypted DB (aes256_gcm).**
+  - Settings/Devices labels de-Ollama'd: diagnostics in GET /health (`modelName` Qwen3.5-4B-UD-Q4_K_XL, `backendRuntime` llama-server, `contextTokensMax` 12288, `ttsEngine` Kokoro, `sttEngine` faster-whisper); AdvancedSettingsSection/HostWorkstation/AudioPeripherals/InferenceOfflineModal/EmptyChat/NetworkSandboxing now render real stack.
+- **S4.1 — VRAM/context**: `-c 32768`→`12288` in both `START_BRAIN_SERVER.bat/.ps1` + health `contextTokensMax=12288`. LIVE-VERIFIED: `/props` `n_ctx=12288`, inference `OK` in 651ms.
+- **S4.3 — blocking extra LLM calls**: `summarize_for_speech` deterministic fast-path templates for verified/simple tools (0ms) BEFORE LLM synthesis; `ReasoningJudge(model_opinion=False)` default, model opinion only on HIGH-risk/failure. New tests incl. Roman-Urdu fast-path.
+- **S4.4 — two-tier tuning**: `AURA_DEEP_MIN_RAM_GB` 6→4.5, `AURA_DEEP_KEEP_SECONDS` 600→180. LIVE-VERIFIED: `deep_tier_status` reports `min_ram_gb=4.5`.
+- **S4.5 — instant voice cue**: `/api/cue` serves pre-generated static WAV cache (<5ms, no PowerShell spawn); `_prewarm_cues()` background thread at boot. LIVE-VERIFIED: warm `awake` 0ms / `ready` 5.5ms.
+- **S4.2 — deferred tool schemas (≈-80% prefill)** — NOT implemented (risky mid-batch); documented follow-up.
+- QA: backend full suite **green** (all suites); frontend `tsc --noEmit` clean + vitest **111/111**; destacked brain :8080 (`-c 12288`) + daemon :8765 restarted and live-verified.
