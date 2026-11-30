@@ -200,6 +200,35 @@ def test_fill_element_success():
         target_mock.fill.assert_called_with('AURA_TEST_VAL', timeout=5000)
 
 
+def test_fill_element_uses_aria_fallback_when_selector_matches_nothing():
+    """B-06: when a planner CSS selector matches zero elements, fill falls back to
+    the page's primary visible ARIA search input (e.g. 2026 DuckDuckGo combobox)."""
+    with patch('agents.browser_agent._ensure_page') as mock_page:
+        page = MagicMock()
+        mock_page.return_value = page
+
+        empty_mock = MagicMock()
+        empty_mock.count.return_value = 0
+
+        combo = MagicMock()
+        combo.count.return_value = 1
+        combo.nth(0).is_visible.return_value = True
+        combo.nth(0).bounding_box.return_value = None  # drive target.fill fallback
+        combo.nth(0).input_value.return_value = 'local AI voice assistant 2026'
+
+        page.locator.return_value = empty_mock
+        page.get_by_role.side_effect = lambda role, **kw: combo if role == 'combobox' else empty_mock
+
+        success, msg = fill_element({
+            'url': 'https://duckduckgo.com',
+            'selector': '#searchbox_input',
+            'text': 'local AI voice assistant 2026',
+        })
+        assert success
+        assert msg == 'Input value read back'
+        combo.nth(0).fill.assert_called_with('local AI voice assistant 2026', timeout=5000)
+
+
 def test_browser_agent_class_methods():
     """Verify class wrapper methods return structured dicts."""
     agent = BrowserAgent()
@@ -364,26 +393,17 @@ def test_open_url_validation():
 
 
 def test_open_url_cdp_success():
-    """Verify open_url connects over CDP and navigates when port 9222 is active."""
-    with patch('playwright.sync_api.sync_playwright') as mock_pw:
-        mock_driver = MagicMock()
-        mock_pw.return_value.start.return_value = mock_driver
-
-        mock_browser = MagicMock()
-        mock_driver.chromium.connect_over_cdp.return_value = mock_browser
-
-        mock_context = MagicMock()
-        mock_browser.contexts = [mock_context]
-        mock_context.pages = []  # no existing tab -> a fresh page is opened
+    """Verify open_url drives the AURA automation browser over CDP when reachable."""
+    with patch('agents.browser_agent._ensure_cdp_page') as mock_cdp:
         mock_page = MagicMock()
-        mock_context.new_page.return_value = mock_page
-
-        success, msg = open_url({'url': 'https://web.whatsapp.com'})
-        assert success is True
-        assert "CDP" in msg
-        mock_page.goto.assert_called_with('https://web.whatsapp.com', timeout=20000, wait_until='domcontentloaded')
-        mock_page.bring_to_front.assert_called_once()
-        mock_driver.stop.assert_called_once()
+        mock_cdp.return_value = (None, None, None, mock_page)
+        with patch('agents.browser_agent._close_cdp') as mock_close:
+            success, msg = open_url({'url': 'https://web.whatsapp.com'})
+            assert success is True
+            assert "CDP" in msg
+            mock_cdp.assert_called_once_with('https://web.whatsapp.com')
+            mock_page.bring_to_front.assert_called_once()
+            mock_close.assert_called_once_with(None)
 
 
 def test_send_web_message_validation():
@@ -422,14 +442,9 @@ def test_focus_browser_tab_validation():
 
 
 def test_focus_browser_tab_cdp_success():
-    """Verify focus_browser_tab switches tab via CDP when matching title/URL is found."""
-    with patch('playwright.sync_api.sync_playwright') as mock_pw:
-        mock_p_ctx = MagicMock()
-        mock_pw.return_value.__enter__.return_value = mock_p_ctx
-
-        mock_browser = MagicMock()
-        mock_p_ctx.chromium.connect_over_cdp.return_value = mock_browser
-
+    """Verify focus_browser_tab switches tab via the persistent CDP context when a
+    matching title/URL is found."""
+    with patch('agents.browser_agent._acquire_context') as mock_acquire:
         page1 = MagicMock()
         page1.title.return_value = "Inbox - Mail"
         page1.url = "https://mail.google.com"
@@ -438,9 +453,9 @@ def test_focus_browser_tab_cdp_success():
         page2.title.return_value = "WhatsApp - Web"
         page2.url = "https://web.whatsapp.com"
 
-        mock_context = MagicMock()
-        mock_context.pages = [page1, page2]
-        mock_browser.contexts = [mock_context]
+        mock_ctx = MagicMock()
+        mock_ctx.pages = [page1, page2]
+        mock_acquire.return_value = mock_ctx
 
         success, msg = focus_browser_tab({'tab_query': 'WhatsApp'})
         assert success is True
@@ -451,9 +466,7 @@ def test_focus_browser_tab_cdp_success():
 
 def test_focus_browser_tab_uiautomation_success():
     """Verify focus_browser_tab falls back to UIAutomation when CDP is unavailable."""
-    with patch('playwright.sync_api.sync_playwright') as mock_pw:
-        mock_pw.return_value.__enter__.side_effect = Exception("CDP unavailable")
-
+    with patch('agents.browser_agent._acquire_context', side_effect=Exception("CDP unavailable")):
         with patch('uiautomation.GetRootControl') as mock_root:
             with patch('uiautomation.WalkControl') as mock_walk:
                 # Mock Chrome Window

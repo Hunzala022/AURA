@@ -23,5 +23,13 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    // Playwright E2E specs are run by `playwright test`, never by vitest.
+    exclude: [
+      '**/node_modules/**',
+      '**/dist/**',
+      '**/e2e/**',
+      '**/playwright-report/**',
+      '**/test-results/**',
+    ],
   },
 });

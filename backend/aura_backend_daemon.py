@@ -774,6 +774,13 @@ class AuraBackendServer:
                     "summary": res["output_text"],
                     "details": (res.get("outcome") or {}).get("details", []),
                 }
+                # Surface the honest FAILED error so the UI shows the real reason
+                # (never the generic "Tool execution rejected or failed." text).
+                res["error"] = {
+                    "code": res.get("error_code") or "EXECUTION_FAILURE",
+                    "message": res["output_text"],
+                    "recoverable": False,
+                }
             return {"ok": True, "result": res}
 
         # COMPLETED with NO_ACTION (e.g. conversational/ambiguous) only synthesizes a

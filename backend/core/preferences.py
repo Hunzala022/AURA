@@ -14,6 +14,7 @@ import json
 import os
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -62,6 +63,22 @@ class PreferenceStore:
         self._init_sqlite()
 
     # ------------------------------------------------------------------ core
+    @contextmanager
+    def _connect(self):
+        """Open a scoped sqlite connection that is ALWAYS closed on exit.
+
+        `with sqlite3.connect(...) as conn` only commits — it never closes the
+        connection, and Python's sqlite3 Connection is caught in reference cycles
+        on Windows, leaving the DB file locked until the cycle GC runs. Explicitly
+        closing here keeps the file freely deletable (temp-store teardown, etc.).
+        """
+        conn = sqlite3.connect(self.db_path)
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     def _encrypt(self, value: str) -> str:
         return self.fernet.encrypt(value.encode('utf-8')).decode('ascii')
 
@@ -95,7 +112,7 @@ class PreferenceStore:
             pass
 
     def _sqlite_connect_and_create(self):
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS preferences (
                     namespace TEXT NOT NULL,
@@ -111,7 +128,7 @@ class PreferenceStore:
             raise ValueError('Preference namespace and key must be strings')
         with self._lock:
             try:
-                with sqlite3.connect(self.db_path) as conn:
+                with self._connect() as conn:
                     row = conn.execute(
                         'SELECT encrypted_value FROM preferences WHERE namespace=? AND pref_key=?',
                         (namespace, key)).fetchone()
@@ -133,7 +150,7 @@ class PreferenceStore:
         enc = self._encrypt(payload)
         with self._lock:
             try:
-                with sqlite3.connect(self.db_path) as conn:
+                with self._connect() as conn:
                     conn.execute(
                         'INSERT INTO preferences (namespace, pref_key, encrypted_value, updated_at) '
                         'VALUES (?,?,?,?) '
@@ -147,7 +164,7 @@ class PreferenceStore:
     def delete(self, namespace: str, key: str) -> bool:
         with self._lock:
             try:
-                with sqlite3.connect(self.db_path) as conn:
+                with self._connect() as conn:
                     conn.execute('DELETE FROM preferences WHERE namespace=? AND pref_key=?',
                                  (namespace, key))
                 return True
@@ -159,7 +176,7 @@ class PreferenceStore:
             raise ValueError('Namespace must be a string')
         with self._lock:
             try:
-                with sqlite3.connect(self.db_path) as conn:
+                with self._connect() as conn:
                     rows = conn.execute(
                         'SELECT pref_key, encrypted_value FROM preferences WHERE namespace=? LIMIT ?',
                         (namespace, max(1, min(int(limit), 1000)))).fetchall()
@@ -176,7 +193,7 @@ class PreferenceStore:
     def all_facts(self, limit: int = 500) -> dict:
         with self._lock:
             try:
-                with sqlite3.connect(self.db_path) as conn:
+                with self._connect() as conn:
                     rows = conn.execute(
                         'SELECT namespace, pref_key, encrypted_value FROM preferences LIMIT ?',
                         (max(1, min(int(limit), 2000)),)).fetchall()
@@ -239,7 +256,7 @@ class PreferenceStore:
         with self._lock:
             try:
                 enc = self._encrypt('1')
-                with sqlite3.connect(self.db_path) as conn:
+                with self._connect() as conn:
                     conn.execute(
                         'INSERT INTO preferences (namespace, pref_key, encrypted_value, updated_at) '
                         'VALUES (?,?,?,?) '

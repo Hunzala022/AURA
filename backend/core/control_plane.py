@@ -14,6 +14,7 @@ from core.verification import (
     capture_pre_action_observation, capture_post_action_observation,
 )
 from core.sanitization import sanitize_content
+from core.execution_control import sanitize_step_parameters, trace_completed_cleanly
 from core.reasoning import ReasoningJudge
 from core import inference
 
@@ -286,7 +287,11 @@ _NON_RECOVERABLE_ERROR_MARKERS = (
     'scheme must be', 'metadata endpoint',
 )
 _FOLLOWUP_ACTION_RE = re.compile(
-    r'\b(click|fill|type|enter|submit|send|reply|message|search|select|choose|press|tap|dismiss|close|accept|login|sign\s+in)\b',
+    r'\b('
+    r'click|fill|type|enter|submit|send|reply|message|search|select|choose|press|tap|dismiss|close|accept|login|sign\s+in|'
+    r'read|check|post|comment|dm|dms|inbox|view|upload|download|chat|'
+    r'bhej|bhejo|bhejna|likh|likho|kholo|dekho|dekh|parh|parho|padh|padho|dhundo|karo|karna|batao|bata'
+    r')\b',
     re.IGNORECASE,
 )
 
@@ -437,19 +442,25 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
     if plan.decision=='NO_ACTION' and intent and any(not c['prohibited'] for c in intent['clauses']):
         return finish('INVALID_PLAN','Requested operation cannot be completed by NO_ACTION')
     if plan.decision=='NO_ACTION' and is_iterative_context:
-        has_verified_prior = any(isinstance(t,dict) and t.get('verified') for t in prior_trace)
-        if has_verified_prior:
+        if trace_completed_cleanly(prior_trace):
             result['step_mode']='ITERATIVE'
             result['decision']='COMPLETE'
             result['is_complete']=True
             return finish('COMPLETED')
         last_err = ''
         for t in reversed(prior_trace):
-            if isinstance(t, dict):
+            if isinstance(t, dict) and not t.get('verified', False):
                 cand_err = t.get('error') or t.get('observation')
                 if cand_err:
                     last_err = str(cand_err).strip()
                     break
+        if not last_err:
+            for t in reversed(prior_trace):
+                if isinstance(t, dict):
+                    cand_err = t.get('error') or t.get('observation')
+                    if cand_err:
+                        last_err = str(cand_err).strip()
+                        break
         result['step_mode']='ITERATIVE'
         result['is_complete']=False
         fail_msg = (
@@ -488,7 +499,7 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
         result['planner']={'outcome':outcome,'stage':'operation_fidelity','detail':detail,'decision':plan.decision}
         return finish('INVALID_PLAN','Plan does not serve the verified operation')
     result['plan']={'digest':_plan_digest(steps),'steps':[{'step':s['step'],'tool':s['tool'],
-                                                             'agent':s['agent'],'parameters':s['parameters']} for s in steps]}
+                                                             'agent':s['agent'],'parameters':sanitize_step_parameters(s['parameters']) if isinstance(s['parameters'],dict) else s['parameters']} for s in steps]}
     def approval_for(step, params):
         check('before_approval',step.step)
         action={'tool':step.tool,'parameters':params,'reasoning':step.reasoning}
@@ -542,13 +553,13 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
     outputs={}
     for step in plan.plan:
         params=step.parameters
-        record={'step':step.step,'tool':step.tool,'agent':step.agent,'parameters':dict(params) if isinstance(params,dict) else params,'risk':None,'executed':False,'verified':False,'status':'PENDING'}
+        record={'step':step.step,'tool':step.tool,'agent':step.agent,'parameters':sanitize_step_parameters(params) if isinstance(params,dict) else params,'risk':None,'executed':False,'verified':False,'status':'PENDING'}
         result['steps'].append(record)
         try:
             check('bound_compound_step' if reserved and step.step <= reserved[0] else 'between_steps',step.step)
             params={k:outputs[v['from_step']] if isinstance(v,dict) else v for k,v in params.items()}
             params=validate_parameters(step.tool,params)
-            record['parameters']=dict(params) if isinstance(params,dict) else params
+            record['parameters']=sanitize_step_parameters(params) if isinstance(params,dict) else params
             risk=evaluate_risk(step.tool,params);record['risk']=risk
             memory.log_audit_trail(step.tool,risk,params,'ATTEMPTED')
             if risk not in ('LOW','MEDIUM','HIGH'):
@@ -601,7 +612,7 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
                         }
                         react_rec = {
                             'step': step.step, 'tool': 'react_popup_dismiss', 'agent': 'browser_agent',
-                            'parameters': dismiss_params,
+                            'parameters': sanitize_step_parameters(dismiss_params),
                             'risk': 'LOW', 'executed': True, 'verified': bool(dismiss_ok),
                             'status': 'VERIFIED' if dismiss_ok else 'FAILED',
                             'observation': react_obs,
@@ -642,7 +653,7 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
                         win_title = win_title or m_el.group(2).strip()
                 if win_title and elem_desc and 'vision_agent' in AGENT_REGISTRY and 'vision_locate_element' in AGENT_REGISTRY['vision_agent']:
                     vis_params = {'window_title': win_title, 'element_description': elem_desc}
-                    vis_rec = {'step': step.step, 'tool': 'vision_locate_element', 'agent': 'vision_agent', 'parameters': dict(vis_params), 'risk': 'MEDIUM', 'executed': True, 'verified': False, 'status': 'PENDING'}
+                    vis_rec = {'step': step.step, 'tool': 'vision_locate_element', 'agent': 'vision_agent', 'parameters': sanitize_step_parameters(vis_params), 'risk': 'MEDIUM', 'executed': True, 'verified': False, 'status': 'PENDING'}
                     result['steps'].append(vis_rec)
                     memory.log_audit_trail('vision_locate_element', 'MEDIUM', vis_params, 'ATTEMPTED')
                     vis_ok, vis_out = AGENT_REGISTRY['vision_agent']['vision_locate_element'](vis_params)

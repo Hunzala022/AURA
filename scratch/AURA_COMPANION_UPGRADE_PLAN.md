@@ -119,3 +119,12 @@ Status: **ALL P0..P10 delivered** (live voice barge-in deferred by design until 
 - **S4.5 — instant voice cue**: `/api/cue` serves pre-generated static WAV cache (<5ms, no PowerShell spawn); `_prewarm_cues()` background thread at boot. LIVE-VERIFIED: warm `awake` 0ms / `ready` 5.5ms.
 - **S4.2 — deferred tool schemas (≈-80% prefill)** — NOT implemented (risky mid-batch); documented follow-up.
 - QA: backend full suite **green** (all suites); frontend `tsc --noEmit` clean + vitest **111/111**; destacked brain :8080 (`-c 12288`) + daemon :8765 restarted and live-verified.
+
+## P12 — Developer-handoff bug fixes (B-06 + VS-01) ✅ DONE (live + E2E verified)
+- **B-06 (DuckDuckGo fill fails)**: 2026 DDG has NO CSS-selectable search input; only ARIA `combobox "Search with DuckDuckGo"` resolves. Added `_resolve_search_input` ARIA fallback (combobox→searchbox→textbox→native input) in `_run_browser_task` fill path; clearer "Selector '…' matched no element" error. LIVE: `browser_fill → verified`, task COMPLETED.
+- **VS-01 (OCR single-letter 'S' false click)**: `_match_text_similarity` substring branch returned 0.9 for `"s" in "quantumteleportnonexistent999"`. Single-char candidates now score 0.0; short labels match only as whole words; OCR skips <2-char detections. LIVE: fake element now FAILS honestly ("Element not found … Vision fallback also failed").
+- **Honesty hardening**: `trace_unresolved_action_failures` guard — a task with an unresolved goal-carrying failure (browser_fill/click/send) is FAILED, never fake-COMPLETED; daemon now returns `error.{code,message,recoverable}` so the UI shows the real reason.
+- **Deterministic sqlite close in `PreferenceStore`** (Windows ref-cycle lock) — fixes the `proactive_test.db` PermissionError cascade (13 orchestration tests were failing).
+- **Vitest e2e exclusion** in `frontend/vite.config.ts` (Playwright owns `e2e/**`).
+- Tests: aligned 3 stale browser-CDP tests + messaging risk expectation to current product policy; added fill-fallback, OCR single-letter, short-label, and unresolved-action regression tests.
+- QA: backend **237 passed**; `tsc` clean + vitest **111/111**; Playwright E2E **B-06 + VS-01 re-run: 2 passed** (live stack :5173/:8765/:8080 + real Chrome/Notepad).

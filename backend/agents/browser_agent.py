@@ -546,7 +546,7 @@ def _resolve_target(page, selector: str):
             pass
 
     if count == 0:
-        return None, 'Selector must identify exactly one element'
+        return None, f"Selector {selector!r} matched no element on the page"
 
     if count == 1:
         return target, None
@@ -565,6 +565,41 @@ def _resolve_target(page, selector: str):
         return visible_elements[0], None
 
     return target.first, None
+
+
+def _resolve_search_input(page):
+    """Resolve the page's primary visible search/text input via ARIA roles.
+
+    Modern sites (e.g. 2026 DuckDuckGo) often expose their search box only as a
+    role-based combobox with no stable CSS selector, so a planner-supplied CSS
+    selector may match zero elements. Fall back to the first visible ARIA
+    search-capable input before admitting the fill failed.
+    """
+    for role in ('combobox', 'searchbox', 'textbox'):
+        try:
+            loc = page.get_by_role(role)
+            count = loc.count()
+        except Exception:
+            count = 0
+        for i in range(count):
+            try:
+                if loc.nth(i).is_visible():
+                    return loc.nth(i)
+            except Exception:
+                continue
+    # Last resort: first visible native search/text field or contenteditable.
+    try:
+        loc = page.locator('input[type="search"], input[type="text"], textarea, [contenteditable="true"]')
+        count = loc.count()
+    except Exception:
+        count = 0
+    for i in range(count):
+        try:
+            if loc.nth(i).is_visible():
+                return loc.nth(i)
+        except Exception:
+            continue
+    return None
 
 
 def _clean_search_redirect_url(raw_url: str) -> str:
@@ -843,6 +878,13 @@ def _run_browser_task(
             return False, 'Selector required for interactive actions'
 
         target, error_msg = _resolve_target(page, selector)
+        if (error_msg or target is None) and action == 'fill':
+            # A page's search input often has no stable CSS selector (e.g. the
+            # 2026 DuckDuckGo redesign). Fall back to the page's primary visible
+            # search/text input via ARIA roles before declaring the fill failed.
+            fallback = _resolve_search_input(page)
+            if fallback is not None:
+                target, error_msg = fallback, None
         if error_msg or target is None:
             return False, error_msg or 'Selector must identify exactly one element'
 

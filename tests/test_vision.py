@@ -86,6 +86,17 @@ def test_text_similarity_and_normalization():
     assert _match_text_similarity('NonExistent', 'Cancel') == 0.0
 
 
+def test_text_similarity_vs01_single_letter_no_false_match():
+    """VS-01: a lone 'S' inside a fabricated element name must never score a match.
+    Short real labels (OK/New/Yes) still resolve via whole-word membership."""
+    assert _match_text_similarity('QuantumTeleportNonExistent999 button', 'S') == 0.0
+    assert _match_text_similarity('QuantumTeleportNonExistent999 button', 's') == 0.0
+    assert _match_text_similarity('QuantumTeleportNonExistent999 button', 'x') == 0.0
+    assert _match_text_similarity('OK button', 'OK') >= 0.9
+    assert _match_text_similarity('New button', 'New') >= 0.9
+    assert _match_text_similarity('Yes', 'Yes') == 1.0
+
+
 def test_ocr_exact_match():
     b64 = _generate_test_image_b64('Save Changes')
     found, result_str = _find_by_ocr(b64, 'Save Changes')
@@ -115,6 +126,15 @@ def test_ocr_partial_and_role_suffix_matching():
 def test_ocr_element_not_found():
     b64 = _generate_test_image_b64('Welcome Screen')
     found, msg = _find_by_ocr(b64, 'Delete Account')
+    assert found is False
+    assert 'No matching text found' in msg
+
+
+def test_ocr_vs01_no_false_match_on_fabricated_element():
+    """VS-01: OCR must fail honestly for a fabricated element name even when the
+    window contains unrelated words (and stray single letters)."""
+    b64 = _generate_test_image_b64('Save Changes Welcome Settings')
+    found, msg = _find_by_ocr(b64, 'QuantumTeleportNonExistent999 button')
     assert found is False
     assert 'No matching text found' in msg
 

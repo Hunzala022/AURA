@@ -6,7 +6,7 @@ task decomposition, conflict-free parallel agent dispatch, and micro-DAG executi
 from dataclasses import dataclass, field
 from enum import Enum
 import json
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 import concurrent.futures
 import threading
 import time
@@ -51,6 +51,205 @@ class StepObservation:
         return data
 
 
+def _default_param_sanitizer(text: str) -> str:
+    try:
+        from core.sanitization import sanitize_content
+        return sanitize_content(text)
+    except Exception:
+        return text
+
+
+def sanitize_step_parameters(
+    params: Any,
+    *,
+    sanitizer: Optional[Callable[[str], str]] = None,
+    max_str_len: int = 512,
+    max_total_len: int = 2048,
+) -> Any:
+    """Recursively sanitize and bound step parameters for trace/session storage."""
+    if params is None:
+        return None
+    san = sanitizer if sanitizer is not None else _default_param_sanitizer
+    try:
+        str_cap = max(8, int(max_str_len))
+    except Exception:
+        str_cap = 512
+    try:
+        total_cap = max(16, int(max_total_len))
+    except Exception:
+        total_cap = 2048
+    max_items = 32
+    max_depth = 6
+
+    def _trunc_str(val: str, cap: int) -> str:
+        if len(val) <= cap:
+            return val
+        if cap > 3:
+            return val[:cap - 3] + "..."
+        return val[:cap]
+
+    def _clean(val: Any, depth: int) -> Any:
+        if val is None or isinstance(val, (bool, int)):
+            return val
+        if isinstance(val, float):
+            import math
+            return val if math.isfinite(val) else str(val)
+        if isinstance(val, str):
+            try:
+                s = str(san(val))
+            except Exception:
+                s = val
+            return _trunc_str(s, str_cap)
+        if depth >= max_depth:
+            try:
+                s = str(san(str(val)))
+            except Exception:
+                s = str(val)
+            return _trunc_str(s, min(str_cap, 128))
+        if isinstance(val, dict):
+            out: Dict[str, Any] = {}
+            for idx, (k, v) in enumerate(val.items()):
+                if idx >= max_items:
+                    break
+                try:
+                    k_clean = str(san(str(k)))
+                except Exception:
+                    k_clean = str(k)
+                k_clean = _trunc_str(k_clean, min(str_cap, 128))
+                out[k_clean] = _clean(v, depth + 1)
+            return out
+        if isinstance(val, (list, tuple)):
+            return [_clean(item, depth + 1) for item in list(val)[:max_items]]
+        try:
+            s = str(san(str(val)))
+        except Exception:
+            s = str(val)
+        return _trunc_str(s, str_cap)
+
+    cleaned = _clean(params, 0)
+
+    def _ser_len(obj: Any) -> int:
+        try:
+            return len(json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str))
+        except Exception:
+            return len(str(obj))
+
+    def _max_leaf_len(obj: Any) -> int:
+        if isinstance(obj, str):
+            return len(obj)
+        if isinstance(obj, dict):
+            return max((_max_leaf_len(v) for v in obj.values()), default=0)
+        if isinstance(obj, list):
+            return max((_max_leaf_len(v) for v in obj), default=0)
+        return 0
+
+    def _cap_leaf_strs(obj: Any, cap: int) -> Any:
+        if isinstance(obj, str):
+            return _trunc_str(obj, cap)
+        if isinstance(obj, dict):
+            return {k: _cap_leaf_strs(v, cap) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [_cap_leaf_strs(v, cap) for v in obj]
+        return obj
+
+    while _ser_len(cleaned) > total_cap:
+        max_leaf = _max_leaf_len(cleaned)
+        if max_leaf > 16:
+            next_cap = max(16, (max_leaf * 3) // 4)
+            if next_cap >= max_leaf:
+                next_cap = max_leaf - 1
+            cleaned = _cap_leaf_strs(cleaned, next_cap)
+            continue
+        if isinstance(cleaned, dict) and cleaned:
+            last_key = next(reversed(cleaned))
+            cleaned.pop(last_key)
+        elif isinstance(cleaned, list) and cleaned:
+            cleaned.pop()
+        elif isinstance(cleaned, str) and len(cleaned) > 0:
+            cleaned = cleaned[:max(0, len(cleaned) // 2)]
+        else:
+            break
+
+    return cleaned
+
+
+def trace_completed_cleanly(trace: Optional[List[Dict[str, Any]]]) -> bool:
+    """Return True iff trace has >=1 verified=True step and no unresolved trailing/latest-iteration failure."""
+    if not trace or not isinstance(trace, list):
+        return False
+    entries = [e for e in trace if isinstance(e, dict)]
+    if not entries:
+        return False
+    if not any(e.get("verified") is True for e in entries):
+        return False
+    iter_vals = [
+        e.get("iteration")
+        for e in entries
+        if isinstance(e.get("iteration"), (int, float)) and not isinstance(e.get("iteration"), bool)
+    ]
+    if iter_vals:
+        max_iter = max(iter_vals)
+        latest_entries = [e for e in entries if e.get("iteration") == max_iter]
+    else:
+        latest_entries = entries[-1:]
+    if not latest_entries:
+        return False
+    if not all(bool(e.get("verified", False)) for e in latest_entries):
+        return False
+    return bool(entries[-1].get("verified", False))
+
+
+# Tools whose failure defeats the user's actual goal. A task must never be
+# reported COMPLETED when one of these failed and no later verified step of the
+# same tool succeeded: e.g. the model gave up on a botched browser search and
+# only read the page, but the pipeline claimed "completed successfully".
+_UNRESOLVED_ACTION_TOOLS = frozenset({
+    'browser_fill', 'browser_click', 'browser_scroll', 'send_web_message',
+    'focus_browser_tab',
+})
+
+
+def trace_unresolved_action_failures(
+    trace: Optional[List[Dict[str, Any]]],
+    tools: Optional[Iterable[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Return the failed doer-tool steps that were never later verified.
+
+    A failure is "unresolved" when a step with tool in *tools* (default
+    _UNRESOLVED_ACTION_TOOLS) has verified=False AND no later trace entry for
+    the same tool has verified=True. These are the steps that silently doomed
+    the user's goal even though a later read-only step (e.g. navigate_and_read)
+    verified and let the pipeline finish COMPLETED.
+    """
+    if not trace or not isinstance(trace, list):
+        return []
+    allowed = frozenset(tools) if tools is not None else _UNRESOLVED_ACTION_TOOLS
+    entries = [e for e in trace if isinstance(e, dict)]
+    if not entries:
+        return []
+    unresolved: List[Dict[str, Any]] = []
+    for i, e in enumerate(entries):
+        tool = str(e.get('tool') or '')
+        if tool not in allowed:
+            continue
+        failed = e.get('verified') is not True
+        if not failed:
+            continue
+        later_verified = any(
+            n.get('tool') == tool and n.get('verified') is True
+            for n in entries[i + 1:]
+        )
+        if not later_verified:
+            unresolved.append({
+                'tool': tool,
+                'step': e.get('step'),
+                'iteration': e.get('iteration'),
+                'error': e.get('error'),
+                'observation': e.get('observation'),
+            })
+    return unresolved
+
+
 class IterativeLoopController:
     """Coordinates multi-iteration Observe -> Act cycles with trace tracking and safety bounds."""
     def __init__(self, max_iterations: int = 8, sanitizer: Optional[Callable[[str], str]] = None):
@@ -73,7 +272,10 @@ class IterativeLoopController:
             (self.sanitizer(str(error)) if self.sanitizer is not None else str(error))
             if error is not None else None
         )
-        clean_params = dict(parameters) if isinstance(parameters, dict) else None
+        clean_params = (
+            sanitize_step_parameters(parameters, sanitizer=self.sanitizer)
+            if isinstance(parameters, dict) else None
+        )
         obs = StepObservation(
             iteration=iteration,
             step=step,
@@ -118,9 +320,10 @@ class IterativeLoopController:
         self.current_iteration = 0
 
 
-def _normalize_step_params(params: Any) -> str:
+def _normalize_step_params(params: Any, *, sanitizer: Optional[Callable[[str], str]] = None) -> str:
     try:
-        return json.dumps(params or {}, sort_keys=True, separators=(",", ":"), default=str)
+        sanitized = sanitize_step_parameters(params, sanitizer=sanitizer) if params is not None else {}
+        return json.dumps(sanitized or {}, sort_keys=True, separators=(",", ":"), default=str)
     except Exception:
         return str(params or {})
 
@@ -130,13 +333,15 @@ def detect_step_stagnation(
     tool: str,
     params: Optional[Dict[str, Any]],
     error: Optional[str],
+    *,
+    sanitizer: Optional[Callable[[str], str]] = None,
 ) -> bool:
     """Guard against infinite ReAct retries on repeated identical (tool, params, error)."""
     if not execution_trace:
         return False
     norm_tool = str(tool or "")
     norm_err = " ".join(str(error or "").split()).casefold()[:160]
-    norm_params = _normalize_step_params(params)
+    norm_params = _normalize_step_params(params, sanitizer=sanitizer)
 
     # Check if the immediately prior failed step (with matching stored params)
     # or >=2 prior failed steps match identically.
@@ -182,7 +387,7 @@ def detect_step_stagnation(
 
         if has_stored_params:
             if stored_params is not None:
-                same_params = (_normalize_step_params(stored_params) == norm_params)
+                same_params = (_normalize_step_params(stored_params, sanitizer=sanitizer) == norm_params)
             if not same_params:
                 # Adapted parameters (e.g. #cand_1 vs #cand_2) — not stagnation
                 continue

@@ -369,6 +369,18 @@ def _match_text_similarity(target: str, candidate: str) -> float:
 
     if t_core == c_clean or t_clean == c_clean:
         return 1.0
+
+    # Single characters are never a reliable clickable-label match: a lone "s"
+    # is just a letter inside a much longer described word, not the element.
+    if len(c_clean) < 2:
+        return 0.0
+
+    # Short labels (e.g. "OK", "New", "Yes") are only valid as whole words in
+    # the described target; a substring hit like "s" in "NonExistent" must not
+    # trigger a false positive match for a fabricated element name.
+    if len(c_clean) < 4:
+        return 0.9 if c_clean in set(t_core.split()) else 0.0
+
     if t_core in c_clean or c_clean in t_core:
         return 0.9
 
@@ -406,8 +418,13 @@ def _find_by_ocr(screenshot_b64: str, element_description: str):
                 conf = 0.5
             if conf < 0.4:
                 continue
+            txt = (text or '').strip()
+            if len(txt) < 2:
+                # Single stray glyphs/letters never identify a described element
+                # (VS-01: a lone "S" inside the target text must not become a hit).
+                continue
 
-            sim = _match_text_similarity(element_description, text)
+            sim = _match_text_similarity(element_description, txt)
             combined_score = (sim * 0.7) + (conf * 0.3)
             if sim >= 0.75 and combined_score > best_score:
                 best_score = combined_score
@@ -423,7 +440,7 @@ def _find_by_ocr(screenshot_b64: str, element_description: str):
                     'x': center_x,
                     'y': center_y,
                     'coordinate_space': 'image_pixels',
-                    'text_matched': text,
+                    'text_matched': txt,
                     'confidence': round(conf, 3),
                     'action_executed': False,
                 }

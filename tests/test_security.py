@@ -121,11 +121,12 @@ def test_policy_risk_evaluation():
     assert evaluate_risk('move_file', {'source': 'a.txt', 'destination': 'b.txt'}) == 'HIGH'
     assert evaluate_risk('run_system_command', {'command': 'dir'}) == 'HIGH'
     assert evaluate_risk('overwrite_file', {'path': 'important.txt'}) == 'HIGH'
-    # Browser/messaging actions are reversible, everyday operator actions and
-    # deliberately run WITHOUT a human approval round-trip (product requirement).
-    assert evaluate_risk('send_message', {'contact': 'Alice', 'text': 'Hi'}) == 'LOW'
-    assert evaluate_risk('send_message', {'contact': 'Alice', 'text': 'Hi', 'app_name': 'WhatsApp'}) == 'LOW'
-    assert evaluate_risk('send_web_message', {'app_name': 'whatsapp', 'contact': 'Alice', 'text': 'Hi'}) == 'LOW'
+    # Messaging tools require strict recipient confirmation (HITL approval) —
+    # deliberate product behavior surfaced by the CM-01/CM-02 approval-card E2E.
+    assert evaluate_risk('send_message', {'contact': 'Alice', 'text': 'Hi'}) == 'HIGH'
+    assert evaluate_risk('send_message', {'contact': 'Alice', 'text': 'Hi', 'app_name': 'WhatsApp'}) == 'HIGH'
+    assert evaluate_risk('send_web_message', {'app_name': 'whatsapp', 'contact': 'Alice', 'text': 'Hi'}) == 'HIGH'
+    # Browser actions are reversible, everyday operator actions that run directly.
     assert evaluate_risk('browser_click', {'url': 'https://example.com', 'selector': '#submit'}) == 'LOW'
     assert evaluate_risk('browser_fill', {'url': 'https://example.com', 'selector': '#user', 'text': 'admin'}) == 'LOW'
 

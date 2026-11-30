@@ -37,3 +37,48 @@
 - **Known Open Bugs Caught Live (2 Failed — Not Yet Fixed):**
   1. **`B-06: DuckDuckGo Search Fill & Click`:** AURA returned `"Execution stopped: Tool execution rejected or failed"` on `browser_fill`.
   2. **`VS-01: Non-existent button fails honestly without fake click`:** On prompt `Click the QuantumTeleportNonExistent999 button in Notepad`, `vision_locate_element` OCR tier matched single letter `"S"` (`confidence: 0.881`), and `click_ui_element` clicked `(616, 266)` via `SendInput` and reported success instead of failing honestly.
+
+## ✅ Both Open Bugs NOW FIXED (Playwright E2E re-verified: 2 passed)
+
+- **B-06 — DuckDuckGo fill fallback (`backend/agents/browser_agent.py`):**
+  The 2026 DuckDuckGo redesign has **no stable CSS selector** for its search box
+  (`#searchbox_input`, `input[name=q]`, `input[type=search]` all return 0 elements);
+  only the ARIA role `combobox "Search with DuckDuckGo"` resolves. `_run_browser_task`
+  now falls back to the page's primary visible ARIA search input
+  (`_resolve_search_input`: combobox → searchbox → textbox → native search/text field)
+  when the planner's selector matches zero elements. `_resolve_target` also now reports
+  `"Selector '...' matched no element on the page"` instead of the misleading
+  "must identify exactly one element" text.
+  **Live evidence:** `browser_fill → verified` on duckduckgo.com, task COMPLETED; Playwright
+  `B-06` passes.
+- **VS-01 — OCR single-letter false match (`backend/agents/vision_agent.py`):**
+  `_match_text_similarity` returned **0.9** for `"s" in "quantumteleportnonexistent999"`
+  (substring branch), so a lone OCR `"S"` (conf 0.881) passed `sim >= 0.75` and AURA
+  fake-clicked `(616,266)`. Now: single-char candidates score **0.0**; short labels
+  (`OK`/`New`/`Yes`) only match as whole words; OCR skips `<2` char detections.
+  **Live evidence:** `Click the QuantumTeleportNonExistent999 button in Notepad` now
+  FAILS honestly — `Element 'QuantumTeleportNonExistent999' not found ... (Vision
+  fallback also failed: Element not found)`; Playwright `VS-01` passes.
+
+### Supporting fixes in this batch
+- **Honest completion guard** (`execution_control.trace_unresolved_action_failures` +
+  `application.py`): a task is never reported COMPLETED when a goal-carrying action
+  (`browser_fill`/`browser_click`/`send_web_message`) failed with no later verified
+  same-tool step (e.g. the model abandoned the search and only read the page).
+- **Honest error propagation** (`aura_backend_daemon.py`): FAILED tasks now return
+  `error.{code,message,recoverable}` so the UI shows the real reason, never the generic
+  "Tool execution rejected or failed." text.
+- **Deterministic sqlite close** (`core/preferences.py`): every `PreferenceStore`
+  operation now closes its connection explicitly (Python sqlite3 leaves connections in
+  ref-cycles on Windows, locking the DB file until GC) — fixes the
+  `PermissionError: proactive_test.db` cascade that broke 13 orchestration tests.
+- **Vitest exclusion** (`frontend/vite.config.ts`): `e2e/**` + Playwright report dirs
+  excluded from vitest so `playwright test` owns the E2E specs (vitest: 15 files, 111/111).
+- **Test alignment** (`tests/`): browser CDP unit tests updated to the developer's
+  current open_url/focus_browser_tab implementations; `send_message`/`send_web_message`
+  risk expectation updated to the deliberate HIGH (HITL recipient confirmation, per the
+  CM-01/CM-02 approval-card E2E); new regression tests for fill fallback, OCR single-letter,
+  similarity short-label, and `trace_unresolved_action_failures`.
+
+**Status:** backend full suite green (237 passed) · frontend `tsc` clean + vitest 111/111 ·
+B-06 + VS-01 Playwright E2E re-verified passing.

@@ -53,7 +53,8 @@ except ImportError:
 
 from core.execution_control import (
     ExecutionCancelled, TaskDAG, DAGNode, MicroDAGExecutor, build_plan_dag,
-    IterativeLoopController, StepObservation
+    IterativeLoopController, StepObservation, trace_completed_cleanly,
+    trace_unresolved_action_failures
 )
 try:
     from core.sanitization import sanitize_content
@@ -1411,9 +1412,7 @@ class ApplicationService:
                         state = TaskState.FAILED
                         break
 
-                    if status == 'NO_ACTION' and task.execution_trace and not any(
-                        isinstance(e, dict) and e.get('verified', True) for e in task.execution_trace
-                    ):
+                    if status == 'NO_ACTION' and task.execution_trace and not trace_completed_cleanly(task.execution_trace):
                         has_browser = any(
                             isinstance(e, dict) and e.get('agent') == 'browser_agent'
                             for e in task.execution_trace
@@ -1424,6 +1423,28 @@ class ApplicationService:
 
                     is_iterative = (step_mode == 'ITERATIVE' or status in ('CONTINUE', 'STEP_COMPLETED'))
                     is_complete = (decision == 'COMPLETE' or result.get('is_complete') is True or (status in ('COMPLETED', 'NO_ACTION') and not is_iterative))
+
+                    # Honesty guard: a task must never be reported COMPLETED when
+                    # a goal-carrying action (search fill/click/send) failed and no
+                    # later verified step of the same tool succeeded — e.g. the model
+                    # gave up on a botched browser search and only read the page.
+                    if status in ('COMPLETED', 'NO_ACTION') and task.execution_trace:
+                        unresolved = trace_unresolved_action_failures(task.execution_trace)
+                        if unresolved:
+                            first = unresolved[0]
+                            err_txt = str(first.get('error') or first.get('observation') or first.get('tool') or 'step failed')[:300]
+                            has_browser = any(
+                                isinstance(e, dict) and e.get('agent') == 'browser_agent'
+                                for e in task.execution_trace
+                            )
+                            code = ErrorCode.BROWSER_FAILURE if has_browser else ErrorCode.TOOL_FAILURE
+                            state = TaskState.FAILED
+                            status = 'FAILED'
+                            task.output_text = (
+                                "A.U.R.A. could not complete this request (browser action failed). "
+                                f"Step {first.get('tool')} did not succeed: {err_txt}"
+                            )
+                            break
 
                     if is_complete or not is_iterative or iteration >= max_iterations:
                         state = TaskState.COMPLETED

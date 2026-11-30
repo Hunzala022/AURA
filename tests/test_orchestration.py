@@ -14,7 +14,7 @@ from core.application import (
 )
 from core.execution_control import (
     TaskDAG, DAGNode, MicroDAGExecutor, build_plan_dag,
-    IterativeLoopController, StepObservation
+    IterativeLoopController, StepObservation, trace_unresolved_action_failures
 )
 from core.application_contracts import TaskRequest, EventKind
 from core.application_api import ApplicationAPI
@@ -465,6 +465,46 @@ def test_iterative_loop_controller_unit():
     # Max iteration boundary check
     ctrl.current_iteration = 8
     assert ctrl.should_continue({"status": "CONTINUE", "step_mode": "ITERATIVE"}) is False
+
+
+def test_trace_unresolved_action_failures():
+    """B-06 honesty: a failed browser_fill never later verified must be flagged
+    even when a later read-only step (navigate_and_read) verified."""
+    trace = [
+        {'step': 1, 'tool': 'browser_fill', 'agent': 'browser_agent', 'iteration': 1,
+         'verified': False, 'error': 'Selector matched no element'},
+        {'step': 2, 'tool': 'browser_fill', 'agent': 'browser_agent', 'iteration': 2,
+         'verified': False, 'error': 'Selector matched no element'},
+        {'step': 3, 'tool': 'navigate_and_read', 'agent': 'browser_agent', 'iteration': 3,
+         'verified': True, 'observation': 'page text'},
+    ]
+    unresolved = trace_unresolved_action_failures(trace)
+    assert len(unresolved) == 2
+    assert all(u['tool'] == 'browser_fill' for u in unresolved)
+    assert unresolved[0]['error'] == 'Selector matched no element'
+
+    # A failure later redeemed by a verified same-tool step is NOT unresolved.
+    trace_recovered = [
+        {'step': 1, 'tool': 'browser_click', 'agent': 'browser_agent', 'iteration': 1,
+         'verified': False, 'error': 'stale'},
+        {'step': 2, 'tool': 'browser_click', 'agent': 'browser_agent', 'iteration': 2,
+         'verified': True, 'observation': 'clicked'},
+    ]
+    assert trace_unresolved_action_failures(trace_recovered) == []
+
+    # Non-action tools (e.g. read diagnostics) are outside the guard scope.
+    trace_readonly = [
+        {'step': 1, 'tool': 'navigate_and_read', 'agent': 'browser_agent', 'iteration': 1,
+         'verified': False, 'error': 'fetch failed'},
+        {'step': 2, 'tool': 'get_accessibility_snapshot', 'agent': 'browser_agent', 'iteration': 2,
+         'verified': True, 'observation': 'aria'},
+    ]
+    assert trace_unresolved_action_failures(trace_readonly) == []
+
+    # Empty / malformed traces never flag.
+    assert trace_unresolved_action_failures(None) == []
+    assert trace_unresolved_action_failures([]) == []
+    assert trace_unresolved_action_failures('not-a-list') == []
 
 
 def test_iterative_observe_act_loop_integration():

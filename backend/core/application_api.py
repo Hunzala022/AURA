@@ -63,7 +63,7 @@ class ApplicationAPI:
                 'proactive_configure':(set(),{'enabled','screen_context_consent'}),
                 'add_reminder':({'message'},{'delay_seconds','due_at'}),
                 'list_reminders':(set(),set()),
-                'cancel_reminder':({'id'},set()),
+                'cancel_reminder':(set(),{'id','reminder_id'}),
             }
             if method not in schemas:raise ValueError()
             required,optional=schemas[method]
@@ -89,6 +89,12 @@ class ApplicationAPI:
                     result.update(self._service.task_detail(payload.get('task_id')))
                 except Exception:
                     pass
+            elif method=='cancel_reminder':
+                for k in ('id','reminder_id'):
+                    if k in payload and payload[k] is not None and type(payload[k]) is not str:raise ValueError()
+                rem_id=payload.get('id') or payload.get('reminder_id')
+                if type(rem_id) is not str or not rem_id.strip():raise ValueError()
+                result=self._service.cancel_reminder(id=rem_id)
             else:result=getattr(self._service,method)(**payload)
             return {'version':1,'ok':True,'result':_value(result)}
         except (ValueError,TypeError,KeyError):code=ErrorCode.INVALID_REQUEST
