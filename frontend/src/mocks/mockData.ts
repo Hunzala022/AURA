@@ -59,6 +59,11 @@ export const INITIAL_SETTINGS: AuraSettings = {
     outputDeviceId: 'default_speakers',
     pushToTalkKey: 'Space',
     speechRate: 'natural',
+    wakeWordEnabled: false,
+    aecEnabled: true,
+    bargeInEnabled: true,
+    proactiveCompanionEnabled: false,
+    proactiveScreenContextConsent: false,
   },
   privacy: {
     localAiProcessingConfirmed: true,

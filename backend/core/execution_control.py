@@ -5,6 +5,7 @@ task decomposition, conflict-free parallel agent dispatch, and micro-DAG executi
 """
 from dataclasses import dataclass, field
 from enum import Enum
+import json
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 import concurrent.futures
 import threading
@@ -32,9 +33,10 @@ class StepObservation:
     verified: bool = True
     status: str = "VERIFIED"
     error: Optional[str] = None
+    parameters: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        data = {
             "iteration": self.iteration,
             "step": self.step,
             "tool": self.tool,
@@ -44,6 +46,9 @@ class StepObservation:
             "status": self.status,
             "error": self.error,
         }
+        if self.parameters is not None:
+            data["parameters"] = dict(self.parameters) if isinstance(self.parameters, dict) else self.parameters
+        return data
 
 
 class IterativeLoopController:
@@ -56,10 +61,19 @@ class IterativeLoopController:
 
     def add_observation(self, iteration: int, step: int, tool: str, agent: str,
                         output: Any, verified: bool = True, status: str = "VERIFIED",
-                        error: Optional[str] = None) -> Dict[str, Any]:
+                        error: Optional[str] = None,
+                        parameters: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Sanitizes raw output and appends the step observation to the trace."""
-        raw_text = str(output) if output is not None else ""
+        if isinstance(output, dict):
+            raw_text = json.dumps(output, ensure_ascii=False, default=str)
+        else:
+            raw_text = str(output) if output is not None else ""
         clean_text = self.sanitizer(raw_text) if self.sanitizer is not None else raw_text
+        clean_error = (
+            (self.sanitizer(str(error)) if self.sanitizer is not None else str(error))
+            if error is not None else None
+        )
+        clean_params = dict(parameters) if isinstance(parameters, dict) else None
         obs = StepObservation(
             iteration=iteration,
             step=step,
@@ -68,7 +82,8 @@ class IterativeLoopController:
             observation=clean_text,
             verified=verified,
             status=status,
-            error=error,
+            error=clean_error,
+            parameters=clean_params,
         )
         obs_dict = obs.to_dict()
         self.execution_trace.append(obs_dict)
@@ -101,6 +116,85 @@ class IterativeLoopController:
     def clear_trace(self) -> None:
         self.execution_trace.clear()
         self.current_iteration = 0
+
+
+def _normalize_step_params(params: Any) -> str:
+    try:
+        return json.dumps(params or {}, sort_keys=True, separators=(",", ":"), default=str)
+    except Exception:
+        return str(params or {})
+
+
+def detect_step_stagnation(
+    execution_trace: Optional[List[Dict[str, Any]]],
+    tool: str,
+    params: Optional[Dict[str, Any]],
+    error: Optional[str],
+) -> bool:
+    """Guard against infinite ReAct retries on repeated identical (tool, params, error)."""
+    if not execution_trace:
+        return False
+    norm_tool = str(tool or "")
+    norm_err = " ".join(str(error or "").split()).casefold()[:160]
+    norm_params = _normalize_step_params(params)
+
+    # Check if the immediately prior failed step (with matching stored params)
+    # or >=2 prior failed steps match identically.
+    matches = 0
+    for entry in reversed(execution_trace):
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("verified", True) and entry.get("status") not in ("FAILED", "ERROR"):
+            continue
+        e_tool = str(entry.get("tool") or "")
+        if e_tool != norm_tool:
+            continue
+        e_err = " ".join(str(entry.get("error") or "").split()).casefold()[:160]
+        raw_obs = entry.get("observation")
+        e_obs = str(raw_obs or "")
+        same_err = bool(norm_err) and (e_err == norm_err or norm_err in e_obs.casefold())
+        if not same_err:
+            continue
+
+        # Extract stored parameters cleanly from entry or observation fallback
+        has_stored_params = False
+        same_params = False
+        stored_params = None
+        if "parameters" in entry and entry.get("parameters") is not None:
+            stored_params = entry.get("parameters")
+            has_stored_params = True
+        elif "params" in entry and entry.get("params") is not None:
+            stored_params = entry.get("params")
+            has_stored_params = True
+        elif isinstance(raw_obs, dict) and ("params" in raw_obs or "parameters" in raw_obs):
+            stored_params = raw_obs.get("params") if "params" in raw_obs else raw_obs.get("parameters")
+            has_stored_params = stored_params is not None
+        elif '"params":' in e_obs or "'params':" in e_obs or '"parameters":' in e_obs:
+            has_stored_params = True
+            try:
+                parsed_obs = json.loads(e_obs)
+                if isinstance(parsed_obs, dict):
+                    stored_params = parsed_obs.get("params") if "params" in parsed_obs else parsed_obs.get("parameters")
+            except Exception:
+                stored_params = None
+            if stored_params is None:
+                same_params = norm_params in e_obs
+
+        if has_stored_params:
+            if stored_params is not None:
+                same_params = (_normalize_step_params(stored_params) == norm_params)
+            if not same_params:
+                # Adapted parameters (e.g. #cand_1 vs #cand_2) — not stagnation
+                continue
+            matches += 1
+            if entry is execution_trace[-1] or matches >= 2:
+                return True
+        else:
+            # Legacy caller without stored parameters: never abort on 1st retry
+            matches += 1
+            if matches >= 2:
+                return True
+    return False
 
 
 class NodeStatus(str, Enum):

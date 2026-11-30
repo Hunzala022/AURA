@@ -1,7 +1,13 @@
 """Presentation-only language policy. Execution text is never translated here."""
 from dataclasses import dataclass
+from pathlib import Path
 import re
+import threading
 from core.application_contracts import LanguageMode
+
+_ROOT = Path(__file__).resolve().parents[2]
+_LEXICON_LOCK = threading.Lock()
+_ENGLISH_LEXICON_CACHE: frozenset[str] | None = None
 
 LITERALS = re.compile(
     r'```[\s\S]*?```|`[^`]*`|"[^"\n]*"|\x27[^\x27\n]*\x27|https?://\S+|[A-Za-z]:[\\/][^\s]*|\b[\w.-]+\.(?:txt|pdf|docx|py|json|csv|exe)\b|\b[0-9a-fA-F]{16,}\b'
@@ -12,9 +18,11 @@ URDU_VERBS = {
     'karo', 'karein', 'karain', 'karna', 'karta', 'karti', 'karte', 'kardo', 'krdo', 'kro',
     'khol', 'kholo', 'kholna', 'kholein', 'parh', 'parho', 'padh', 'padho', 'parhein', 'padhein',
     'bata', 'batao', 'batayein', 'bataiye', 'dekho', 'dekh', 'dekhein', 'dikhao', 'dikhayein',
-    'bhej', 'bhejo', 'bhejna', 'bhejein', 'rakh', 'rakho', 'rok', 'roko', 'banao', 'banayein',
-    'hatao', 'mitao', 'nikalo', 'chalao', 'chalna', 'sun', 'suno', 'sunao', 'samajh', 'samjho'
-}
+    'bhej', 'bhejo', 'bhejna', 'bhejein', 'bhejdo', 'rakh', 'rakho', 'rakhdo', 'rok', 'roko',
+    'banao', 'banayein', 'hatao', 'mitao', 'nikalo', 'chalao', 'chalna', 'sun', 'suno',
+    'sunao', 'samajh', 'samjho', 'samjhao', 'dhundo', 'likho', 'bol', 'bolo', 'aaunga',
+    'jaunga', 'loonga', 'doonga', 'karunga', 'karoonga', 'karlein', 'check'  # note check is EN verb
+} - {'check'}
 
 URDU_AUXILIARIES = {
     'hai', 'hain', 'ho', 'hoon', 'hun', 'tha', 'thi', 'thay', 'theen', 'hoga', 'hogi', 'honge',
@@ -26,7 +34,8 @@ URDU_PARTICLES = {
     'hum', 'humein', 'yeh', 'ye', 'woh', 'wo', 'iss', 'uss', 'inhe', 'unhe',
     'ka', 'ki', 'ke', 'ko', 'se', 'par', 'pe', 'mein', 'aur', 'ya',
     'lekin', 'magar', 'balkay', 'nahi', 'nahin', 'nai', 'mat', 'theek', 'shukriya',
-    'zara', 'ab', 'abhi', 'pehle', 'baad', 'kya', 'kyun', 'kaise', 'kahan', 'kitna', 'kitne', 'kaun'
+    'zara', 'ab', 'abhi', 'pehle', 'baad', 'kya', 'kyun', 'kaise', 'kahan', 'kitna', 'kitne', 'kaun',
+    'bohot', 'bahut', 'zaroor', 'zaruri', 'zaroori', 'bilkul', 'filhal', 'subah', 'aaj', 'kal'
 }
 
 ENGLISH_GRAMMAR = {
@@ -131,41 +140,218 @@ class LanguageResolver:
         return LanguageDecision(chosen, reason, source if source in ('en', 'ur') else None)
 
 
-# Standard Devanagari Mappings for Urdu Words (Strictly WITHOUT Nukta Diacritics)
+# Roman Urdu words that collide with English tokens (never auto-treated as unconditional English)
+ROMAN_URDU_HOMOGRAPHS = {
+    'main', 'mein', 'do', 'to', 'is', 'in', 'no', 'so', 'me', 'a', 'us', 'par', 'pe',
+    'kar', 'bar', 'hum', 'tum', 'per', 'he', 'she', 'are', 'or', 'an', 'at', 'by', 'go',
+    'my', 'of', 'on', 'up', 'we', 'kal', 'ka', 'ki', 'ke', 'ko', 'se', 'aur', 'hai',
+    'tha', 'thi', 'the', 'acha', 'achha', 'ho', 'hi', 'ye', 'yeh', 'ya', 'na', 'ab',
+    'ek', 'aik', 'mat', 'sir', 'bas', 'bhi', 'jab', 'tab', 'sab', 'kuch', 'din', 'raat',
+    'baat', 'saath', 'naam', 'kaam', 'shukriya', 'ghar', 'subah', 'shaam', 'mausam',
+    'waqt', 'bohot', 'bahut', 'zaroor', 'zaroori', 'zaruri', 'khush', 'khushgawar',
+    'ijazat', 'faisla', 'ghalat', 'kharab', 'mehfooz', 'alfaaz', 'zara', 'zindagi',
+    'baje', 'khud', 'koi', 'nahi', 'nahin', 'nai', 'loonga', 'aaunga', 'jaunga',
+    'doonga', 'karunga', 'karoonga', 'bhej', 'bhejo', 'raha', 'rahi', 'rahe', 'hoon',
+    'hun', 'hain', 'aap', 'aapka', 'aapki', 'aapke', 'mera', 'meri', 'mere', 'mujhe',
+    'tumhara', 'woh', 'wo', 'humein', 'filhal', 'masla', 'mukammal', 'theek', 'jaan',
+    'jao', 'aao', 'lao', 'khao', 'piyo', 'socho', 'bolo', 'suno', 'dekho', 'padho',
+    'parho', 'likho', 'karo', 'karein', 'karain', 'karna', 'karta', 'karti', 'karte',
+    'kardo', 'krdo', 'kro', 'kholo', 'khol', 'batao', 'bata', 'dikhao', 'rakho',
+    'roko', 'rok', 'samjho', 'samajh', 'diya', 'liya', 'liye', 'diye', 'hua', 'hui',
+    'hue', 'gaya', 'gayi', 'gaye', 'mili', 'mila', 'mile', 'sakta', 'sakti', 'sakte',
+    'chahiye', 'pehle', 'baad', 'abhi', 'kyun', 'kaise', 'kahan', 'kitna', 'kitne',
+    'kaun', 'kya', 'bhai', 'janab', 'sahab', 'ne', 'tak', 'saaf', 'nazar', 'waise',
+    'aise', 'jaise', 'hamesha', 'kabhi', 'roz', 'aaj', 'phir', 'bilkul', 'zyada',
+    'thoda', 'aasan', 'mushkil', 'pareshaan', 'taiyaar', 'tayyar', 'madad', 'sawal',
+    'awaaz', 'awaz', 'cheez', 'andaaz', 'andaza', 'khabar', 'khair', 'khatam', 'ali',
+}
+
+# Curated <4-char & irregular/tech English vocabulary (never in whisper >=4 char filter)
+_CURATED_SHORT_AND_TECH_ENGLISH = {
+    'app', 'api', 'bug', 'cpu', 'css', 'csv', 'dev', 'dir', 'doc', 'dom', 'exe', 'faq',
+    'fix', 'git', 'gpu', 'gui', 'html', 'http', 'https', 'id', 'io', 'ip', 'jar', 'js',
+    'key', 'lan', 'log', 'mac', 'map', 'max', 'min', 'net', 'new', 'now', 'off', 'old',
+    'os', 'pdf', 'pin', 'py', 'ram', 'run', 'sdk', 'set', 'sql', 'ssh', 'tab', 'tag',
+    'tax', 'tcp', 'try', 'ui', 'url', 'usb', 'var', 'vpn', 'wav', 'web', 'win', 'xml',
+    'zip', 'yes', 'get', 'put', 'add', 'cut', 'buy', 'pay', 'see', 'say', 'ask', 'use',
+    'way', 'day', 'two', 'six', 'ten', 'one', 'all', 'any', 'can', 'had', 'has', 'may',
+    'out', 'own', 'who', 'why', 'how', 'did', 'not', 'but', 'for', 'and', 'you', 'its',
+    'let', 'top', 'end', 'via', 'low', 'big', 'hot', 'bad', 'red', 'box', 'row', 'col',
+    'msg', 'pic', 'vid', 'mic', 'cam', 'bot', 'llm', 'vlm', 'tts', 'stt', 'vad', 'aec',
+    'rpc', 'cli', 'ide', 'npm', 'pip', 'env', 'src', 'bin', 'lib', 'tmp', 'txt', 'md',
+    'png', 'jpg', 'svg', 'mp3', 'mp4', 'zip', 'tar', 'rar', 'iso', 'dns', 'tls', 'ssl',
+    'otp', 'pin', 'sim', 'gps', 'nfc', 'led', 'lcd', 'ssd', 'hdd', 'psu', 'bios', 'uefi',
+    'aura', 'whatsapp', 'instagram', 'linkedin', 'chrome', 'edge', 'firefox', 'youtube',
+    'gmail', 'outlook', 'teams', 'zoom', 'slack', 'discord', 'github', 'windows', 'excel',
+    'word', 'powerpoint', 'notepad', 'explorer', 'terminal', 'powershell', 'python',
+    'downloads', 'desktop', 'documents', 'pictures', 'videos', 'music', 'settings',
+    'browser', 'screen', 'button', 'click', 'double', 'scroll', 'hover', 'type', 'paste',
+    'copy', 'undo', 'redo', 'save', 'load', 'open', 'close', 'exit', 'quit', 'next',
+    'back', 'home', 'menu', 'file', 'edit', 'view', 'help', 'find', 'sort', 'list',
+    'send', 'read', 'call', 'ring', 'chat', 'post', 'like', 'join', 'host', 'link',
+    'icon', 'card', 'form', 'lock', 'keys', 'wifi', 'sync', 'ping', 'port', 'task',
+    'jobs', 'work', 'play', 'stop', 'wait', 'late', 'fast', 'slow', 'good', 'fine',
+    'nice', 'cool', 'okay', 'sure', 'done', 'true', 'false', 'null', 'none', 'void',
+    'data', 'info', 'user', 'name', 'pass', 'auth', 'role', 'mode', 'step', 'loop',
+    'item', 'node', 'path', 'root', 'tree', 'json', 'yaml', 'toml', 'html', 'http',
+    'test', 'mock', 'stub', 'live', 'prod', 'beta', 'demo', 'docs', 'spec', 'plan',
+    'note', 'memo', 'mail', 'text', 'line', 'word', 'font', 'size', 'dark', 'mode',
+    'time', 'date', 'week', 'year', 'hour', 'mins', 'secs', 'am', 'pm', 'ok', 'hi',
+    'bye', 'hey', 'sir', 'maam', 'schedule', 'meeting', 'approval', 'approve', 'details',
+    'status', 'check', 'folder', 'folders', 'message', 'messages', 'error', 'errors',
+    'build', 'finished', 'completed', 'action', 'actions', 'system', 'project', 'projects',
+    'daemon', 'window', 'application', 'please', 'thanks', 'hello', 'pause', 'resume',
+    'cancel', 'delete', 'create', 'search', 'update', 'upgrade', 'install', 'restart',
+    'server', 'client', 'local', 'cloud', 'model', 'voice', 'audio', 'speech', 'wake',
+    'reminder', 'reminders', 'alarm', 'calendar', 'weather', 'battery', 'volume', 'mute',
+}
+
+
+def _load_english_lexicon() -> frozenset[str]:
+    """Lazy-load offline English lexicon from whisper-small vocabulary + curated terms."""
+    global _ENGLISH_LEXICON_CACHE
+    if _ENGLISH_LEXICON_CACHE is not None:
+        return _ENGLISH_LEXICON_CACHE
+    with _LEXICON_LOCK:
+        if _ENGLISH_LEXICON_CACHE is not None:
+            return _ENGLISH_LEXICON_CACHE
+        words: set[str] = set(_CURATED_SHORT_AND_TECH_ENGLISH)
+        vocab_path = _ROOT / 'models' / 'voice' / 'whisper-small' / 'vocabulary.txt'
+        if vocab_path.exists():
+            try:
+                with vocab_path.open('r', encoding='utf-8', errors='ignore') as f:
+                    for raw_line in f:
+                        tok = raw_line.rstrip('\r\n')
+                        if tok.startswith('Ġ'):
+                            w = tok[1:].lower()
+                            if len(w) >= 4 and w.isascii() and w.isalpha():
+                                words.add(w)
+            except Exception:
+                pass
+        try:
+            import cmudict  # optional pure-python dictionary if installed
+            for w in cmudict.dict().keys():
+                if w.isascii() and w.isalpha():
+                    words.add(w.lower())
+        except Exception:
+            pass
+        # Never unconditionally classify Roman Urdu homographs/core words as English
+        words -= ROMAN_URDU_HOMOGRAPHS
+        _ENGLISH_LEXICON_CACHE = frozenset(words)
+        return _ENGLISH_LEXICON_CACHE
+
+
+# Nukta-preserving Devanagari Mappings for Urdu Words
 URDU_TO_DEVANAGARI = {
     'haan': 'हाँ', 'han': 'हाँ', 'ji': 'जी', 'jee': 'जी', 'dekh': 'देख', 'dekho': 'देखो',
     'dekhein': 'देखें', 'dekhna': 'देखना', 'raha': 'रहा', 'rahi': 'रही', 'rahe': 'रहे',
     'hoon': 'हूँ', 'hun': 'हूँ', 'hai': 'है', 'hain': 'हैं', 'ho': 'हो',
     'gaya': 'गया', 'gayi': 'गई', 'gaye': 'गए', 'kaam': 'काम', 'mukammal': 'मुकम्मल',
-    'karo': 'करो', 'karein': 'करें', 'karna': 'करना', 'karta': 'करता', 'karti': 'करती',
-    'karte': 'करते', 'kardo': 'कर दो', 'krdo': 'कर दो', 'kro': 'करो', 'kar': 'कर',
-    'do': 'दो', 'kholo': 'खोलो', 'khol': 'खोल', 'kholna': 'खोलना', 'batao': 'बताओ',
-    'bata': 'बता', 'dikhao': 'दिखाओ', 'dikhayein': 'दिखाएं', 'chalao': 'चलाओ',
-    'banao': 'बनाओ', 'bhejo': 'भेजो', 'rakho': 'रखो', 'roko': 'रोको', 'rok': 'रोक',
-    'suno': 'सुनो', 'sun': 'सुन', 'samjho': 'समझो', 'samajh': 'समझ', 'theek': 'ठीक',
-    'shukriya': 'शुक्रिया', 'aap': 'आप', 'aapka': 'आपका', 'aapki': 'आपकी', 'aapke': 'आपके',
-    'mera': 'मेरा', 'meri': 'मेरी', 'mere': 'मेरे', 'mujhe': 'मुझे', 'tum': 'तुम',
-    'tumhara': 'तुम्हारा', 'hum': 'हम', 'humein': 'हमें', 'yeh': 'यह', 'ye': 'यह',
-    'woh': 'वह', 'wo': 'वह', 'iss': 'इस', 'is': 'इस', 'uss': 'उस', 'us': 'उस',
-    'inhe': 'इन्हें', 'unhe': 'उन्हें', 'mein': 'में', 'me': 'में', 'se': 'से',
-    'ko': 'को', 'ka': 'का', 'ki': 'की', 'ke': 'के', 'par': 'पर', 'pe': 'पर',
-    'aur': 'और', 'ya': 'या', 'lekin': 'लेकिन', 'magar': 'मगर', 'nahi': 'नहीं',
-    'nahin': 'नहीं', 'nai': 'नहीं', 'mat': 'मत', 'kya': 'क्या', 'kyun': 'क्यों',
-    'kaise': 'कैसे', 'kahan': 'कहाँ', 'kitna': 'कितना', 'kitne': 'कितने', 'kaun': 'कौन',
-    'bhai': 'भाई', 'janab': 'जनाब', 'sir': 'सर', 'sahab': 'साहब', 'ab': 'अब',
-    'abhi': 'अभी', 'pehle': 'पहले', 'baad': 'बाद', 'zara': 'जरा', 'zaruri': 'जरूरी',
-    'zindagi': 'जिंदगी', 'ijazat': 'इजाजत', 'darkhwast': 'दरख्वास्त', 'kharab': 'खराब',
-    'ghalat': 'गलत', 'faisla': 'फैसला', 'wazeh': 'वाजेह', 'bol': 'बोल', 'ja': 'जा',
-    'sakti': 'सकती', 'sakta': 'सकता', 'sakte': 'सकते', 'chahiye': 'चाहिए', 'mili': 'मिली',
-    'mila': 'मिला', 'mile': 'मिले', 'mehfooz': 'महफूज', 'ruka': 'रुका', 'hua': 'हुआ',
-    'hui': 'हुई', 'hue': 'हुए', 'filhal': 'फिलहाल', 'masla': 'मसला', 'diya': 'दिया',
-    'saaf': 'साफ', 'alfaaz': 'अल्फाज', 'naam': 'नाम', 'aik': 'एक', 'ek': 'एक',
-    'teen': 'तीन', 'char': 'चार', 'paanch': 'पाँच', 'karlein': 'कर लें',
-    'ne': 'ने', 'liya': 'लिया', 'diya': 'दिया', 'liye': 'लिए', 'diye': 'दिए',
-    'nikal': 'निकल', 'nikalo': 'निकालो', 'nikalein': 'निकालें', 'bhejdo': 'भेजदो',
-    'samjhao': 'समझाओ', 'samjha': 'समझा', 'batana': 'बताना', 'batayein': 'बताएं',
-    'pohnch': 'पहुंच', 'pahunch': 'पहुंच', 'karwao': 'करवाओ', 'dhundo': 'ढूंढो',
-    'rakhdo': 'रखदो', 'kardo': 'कर दो', 'krdo': 'कर दो', 'chahiye': 'चाहिए'
+    'karo': 'करो', 'karein': 'करें', 'karain': 'करें', 'karna': 'करना', 'karta': 'करता',
+    'karti': 'करती', 'karte': 'करते', 'kardo': 'कर दो', 'krdo': 'कर दो', 'kro': 'करो',
+    'kar': 'कर', 'do': 'दो', 'kholo': 'खोलो', 'khol': 'खोल', 'kholna': 'खोलना',
+    'kholein': 'खोलें', 'batao': 'बताओ', 'bata': 'बता', 'batayein': 'बताएं',
+    'bataiye': 'बताइए', 'dikhao': 'दिखाओ', 'dikhayein': 'दिखाएं', 'chalao': 'चलाओ',
+    'chalna': 'चलना', 'chalo': 'चलो', 'banao': 'बनाओ', 'banayein': 'बनाएं',
+    'bhejo': 'भेजो', 'bhej': 'भेज', 'bhejna': 'भेजना', 'bhejein': 'भेजें',
+    'bhejdo': 'भेज दो', 'rakho': 'रखो', 'rakh': 'रख', 'rakhna': 'रखना',
+    'rakhdo': 'रख दो', 'roko': 'रोको', 'rok': 'रोक', 'rokna': 'रोकना',
+    'suno': 'सुनो', 'sun': 'सुन', 'sunao': 'सुनाओ', 'sunna': 'सुनना',
+    'samjho': 'समझो', 'samajh': 'समझ', 'samjhao': 'समझाओ', 'samjha': 'समझा',
+    'theek': 'ठीक', 'shukriya': 'शुक्रिया', 'meherbani': 'मेहरबानी',
+    'aap': 'आप', 'aapka': 'आपका', 'aapki': 'आपकी', 'aapke': 'आपके',
+    'mera': 'मेरा', 'meri': 'मेरी', 'mere': 'मेरे', 'mujhe': 'मुझे',
+    'tum': 'तुम', 'tumhara': 'तुम्हारा', 'tumhari': 'तुम्हारी', 'tumhare': 'तुम्हारे',
+    'hum': 'हम', 'humein': 'हमें', 'hamara': 'हमारा', 'hamari': 'हमारी', 'hamare': 'हमारे',
+    'yeh': 'यह', 'ye': 'यह', 'woh': 'वह', 'wo': 'वह', 'iss': 'इस', 'is': 'इस',
+    'uss': 'उस', 'us': 'उस', 'in': 'इन', 'inhe': 'इन्हें', 'unhe': 'उन्हें',
+    'main': 'मैं', 'main_I': 'मैं', 'main_in': 'में', 'mein': 'में', 'me': 'में',
+    'se': 'से', 'ko': 'को', 'ka': 'का', 'ki': 'की', 'ke': 'के', 'par': 'पर', 'pe': 'पे',
+    'aur': 'और', 'ya': 'या', 'lekin': 'लेकिन', 'magar': 'मगर', 'balkay': 'बल्कि',
+    'nahi': 'नहीं', 'nahin': 'नहीं', 'nai': 'नहीं', 'mat': 'मत', 'na': 'ना',
+    'kya': 'क्या', 'kyun': 'क्यों', 'kaise': 'कैसे', 'kaisa': 'कैसा', 'kaisi': 'कैसी',
+    'kahan': 'कहाँ', 'kab': 'कब', 'kitna': 'कितना', 'kitne': 'कितने', 'kitni': 'कितनी',
+    'kaun': 'कौन', 'koi': 'कोई', 'kuch': 'कुछ', 'sab': 'सब', 'kisi': 'किसी',
+    'bhai': 'भाई', 'janab': 'जनाब', 'sir': 'सर', 'sahab': 'साहब',
+    'ab': 'अब', 'abhi': 'अभी', 'pehle': 'पहले', 'baad': 'बाद', 'phir': 'फिर',
+    'aaj': 'आज', 'kal': 'कल', 'subah': 'सुबह', 'shaam': 'शाम', 'raat': 'रात',
+    'din': 'दिन', 'baje': 'बजे', 'waqt': 'वक़्त', 'mausam': 'मौसम',
+    'zara': 'ज़रा', 'zaroor': 'ज़रूर', 'zaruri': 'ज़रूरी', 'zaroori': 'ज़रूरी',
+    'zindagi': 'ज़िंदगी', 'ijazat': 'इजाज़त', 'darkhwast': 'दरख़्वास्त',
+    'kharab': 'ख़राब', 'ghalat': 'ग़लत', 'faisla': 'फ़ैसला', 'wazeh': 'वाज़ेह',
+    'mehfooz': 'महफ़ूज़', 'filhal': 'फ़िलहाल', 'alfaaz': 'अल्फ़ाज़', 'khushgawar': 'ख़ुशगवार',
+    'khush': 'ख़ुश', 'khud': 'ख़ुद', 'khabar': 'ख़बर', 'khair': 'ख़ैर', 'khatam': 'ख़त्म',
+    'khas': 'ख़ास', 'khayaal': 'ख़याल', 'khayal': 'ख़याल', 'khwahish': 'ख़्वाहिश',
+    'ghussa': 'ग़ुस्सा', 'ghair': 'ग़ैर', 'ghareeb': 'ग़रीब', 'ghazab': 'ग़ज़ब',
+    'ghar': 'घर', 'ghanta': 'घंटा', 'ghanti': 'घंटी', 'ghabra': 'घबरा',
+    'dimagh': 'दिमाग़', 'dimaagh': 'दिमाग़', 'farigh': 'फ़ारिग़', 'baagh': 'बाग़',
+    'bol': 'बोल', 'bolo': 'बोलो', 'bolna': 'बोलना', 'bolta': 'बोलता', 'bolti': 'बोलती',
+    'ja': 'जा', 'jao': 'जाओ', 'jana': 'जाना', 'aao': 'आओ', 'aana': 'आना',
+    'aaunga': 'आऊँगा', 'aaungi': 'आऊँगी', 'aayega': 'आएगा', 'aayegi': 'आएगी',
+    'jaunga': 'जाऊँगा', 'jaungi': 'जाऊँगी', 'loonga': 'लूँगा', 'lunga': 'लूँगा',
+    'doonga': 'दूँगा', 'dunga': 'दूँगा', 'karunga': 'करूँगा', 'karoonga': 'करूँगा',
+    'sakti': 'सकती', 'sakta': 'सकता', 'sakte': 'सकते', 'chahiye': 'चाहिए',
+    'mili': 'मिली', 'mila': 'मिला', 'mile': 'मिले', 'milna': 'मिलना',
+    'ruka': 'रुका', 'ruki': 'रुकी', 'ruke': 'रुके',
+    'hua': 'हुआ', 'hui': 'हुई', 'hue': 'हुए', 'hoga': 'होगा', 'hogi': 'होगी', 'honge': 'होंगे',
+    'masla': 'मसला', 'diya': 'दिया', 'liya': 'लिया', 'liye': 'लिए', 'diye': 'दिए',
+    'saaf': 'साफ़', 'sirf': 'सिर्फ़', 'taraf': 'तरफ़', 'waqai': 'वाक़ई', 'qalam': 'क़लम',
+    'qareeb': 'क़रीब', 'qism': 'क़िस्म', 'qeemat': 'क़ीमत', 'qaabil': 'क़ाबिल',
+    'mazboot': 'मज़बूत', 'mazaa': 'मज़ा', 'maza': 'मज़ा', 'lazmi': 'लाज़मी', 'nazar': 'नज़र',
+    'intezaar': 'इंतज़ार', 'intezar': 'इंतज़ार', 'tayar': 'तैयार', 'taiyaar': 'तैयार',
+    'tayyar': 'तैयार', 'madad': 'मदद', 'sawal': 'सवाल', 'jawab': 'जवाब', 'baat': 'बात',
+    'cheez': 'चीज़', 'awaaz': 'आवाज़', 'awaz': 'आवाज़', 'naam': 'नाम', 'kaam': 'काम',
+    'aik': 'एक', 'ek': 'एक', 'teen': 'तीन', 'char': 'चार', 'chaar': 'चार', 'paanch': 'पाँच',
+    'chhe': 'छह', 'saat': 'सात', 'aath': 'आठ', 'nau': 'नौ', 'das': 'दस',
+    'sau': 'सौ', 'hazaar': 'हज़ार', 'hazar': 'हज़ार',
+    'bohot': 'बहोत', 'bahut': 'बहुत', 'zyada': 'ज़्यादा', 'thoda': 'थोड़ा',
+    'bilkul': 'बिल्कुल', 'hamesha': 'हमेशा', 'kabhi': 'कभी', 'roz': 'रोज़',
+    'waise': 'वैसे', 'aise': 'ऐसे', 'jaise': 'जैसे', 'acha': 'अच्छा', 'achha': 'अच्छा',
+    'achi': 'अच्छी', 'ache': 'अच्छे', 'bada': 'बड़ा', 'badi': 'बड़ी', 'bade': 'बड़े',
+    'aasan': 'आसान', 'mushkil': 'मुश्किल', 'pareshaan': 'परेशान', 'pareshan': 'परेशान',
+    'karlein': 'कर लें', 'ne': 'ने', 'tak': 'तक', 'saath': 'साथ', 'andar': 'अंदर',
+    'baahar': 'बाहर', 'bahar': 'बाहर', 'oopar': 'ऊपर', 'upar': 'ऊपर', 'neeche': 'नीचे',
+    'niche': 'नीचे', 'paas': 'पास', 'door': 'दूर', 'baghair': 'बग़ैर', 'bina': 'बिना',
+    'bas': 'बस', 'bhi': 'भी', 'hi': 'ही', 'to': 'तो', 'toh': 'तो', 'jab': 'जब', 'tab': 'तब',
+    'jahan': 'जहाँ', 'wahan': 'वहाँ', 'yahan': 'यहाँ', 'nikal': 'निकल', 'nikalo': 'निकालो',
+    'nikalein': 'निकालें', 'batana': 'बताना', 'likho': 'लिखो', 'likh': 'लिख', 'likhna': 'लिखना',
+    'padho': 'पढ़ो', 'parho': 'पढ़ो', 'padhna': 'पढ़ना', 'parhna': 'पढ़ना',
+    'pohnch': 'पहुँच', 'pahunch': 'पहुँच', 'karwao': 'करवाओ', 'dhundo': 'ढूँढो',
+    'hatao': 'हटाओ', 'mitao': 'मिटाओ', 'apna': 'अपना', 'apni': 'अपनी', 'apne': 'अपने',
+    'uska': 'उसका', 'uski': 'उसकी', 'uske': 'उसके', 'iska': 'इसका', 'iski': 'इसकी',
+    'iske': 'इसके', 'unka': 'उनका', 'unki': 'उनकी', 'unke': 'उनके',
+    'the_plural': 'थे', 'ali': 'अली', 'sara': 'सारा', 'ahmed': 'अहमद', 'zain': 'ज़ैन',
+    'bilal': 'बिलाल', 'usman': 'उस्मान', 'hamza': 'हमज़ा', 'ayesha': 'आएशा',
+    'fatima': 'फ़ातिमा', 'hassan': 'हसन', 'hussain': 'हुसैन', 'pakistan': 'पाकिस्तान',
+    'karachi': 'कराची', 'lahore': 'लाहौर', 'islamabad': 'इस्लामाबाद',
+}
+
+# Direct Pakistani Urdu IPA overrides (all characters verified in Kokoro Tokenizer.vocab)
+URDU_IPA_OVERRIDES = {
+    'bohot': 'bəhˈɔːt',
+    'bahut': 'bˈʌhʊt',
+    'waqt': 'ʋˈʌqt',
+    'zaroor': 'zəɾˈuːɾ',
+    'zaroori': 'zəɾˈuːɾi',
+    'zaruri': 'zəɾˈuːɾi',
+    'faisla': 'fˈɛːslˌaː',
+    'khushgawar': 'xˌʊʃɡəʋˈaːɾ',
+    'hazaar': 'həzˈaːɾ',
+    'hazar': 'həzˈaːɾ',
+    'shukriya': 'ʃˈʊkɾɪjˌaː',
+    'mukammal': 'mʊkˈʌmməl',
+    'ijazat': 'ɪɟˈaːzət',
+    'mehfooz': 'mˌəhfˈuːz',
+    'filhal': 'fˌɪlhˈaːl',
+    'ghalat': 'ɣˈʌlət',
+    'bilkul': 'bˈɪlkʊl',
+    'zindagi': 'zˈɪndəɡi',
+    'kharab': 'xəɾˈaːb',
+    'alfaaz': 'əlfˈaːz',
+    'zara': 'zˈəɾaː',
+    'mausam': 'mˈɔːsəm',
+    'darkhwast': 'dəɾxʋˈaːst',
+    'wazeh': 'ʋˈaːzɛh',
 }
 
 ENGLISH_COMMON_AND_TECH = {
@@ -180,18 +366,19 @@ ENGLISH_COMMON_AND_TECH = {
     'on', 'at', 'to', 'for', 'from', 'by', 'about', 'the', 'a', 'an', 'is', 'are',
     'was', 'were', 'will', 'would', 'can', 'could', 'please', 'my', 'his', 'her', 'our',
     'their', 'this', 'that', 'these', 'those', 'what', 'where', 'when', 'why', 'how',
-    'who', 'which', 'there', 'here', 'but', 'not', 'done', 'hello', 'hi', 'thanks', 'you'
+    'who', 'which', 'there', 'here', 'but', 'not', 'done', 'hello', 'hi', 'thanks', 'you',
+    'meeting', 'schedule', 'whatsapp', 'message', 'late',
 }
 
 _CONSONANTS_MULTI = [
-    ('chh', 'छ'), ('kh', 'ख'), ('gh', 'ग'), ('ch', 'च'), ('jh', 'झ'),
+    ('chh', 'छ'), ('khw', 'ख़्व'), ('kh', 'ख'), ('gh', 'घ'), ('ch', 'च'), ('jh', 'झ'),
     ('th', 'थ'), ('dh', 'ध'), ('ph', 'फ'), ('bh', 'भ'), ('sh', 'श'),
-    ('zh', 'ज'), ('ng', 'ंग')
+    ('zh', 'ज़'), ('rh', 'ढ़'), ('ng', 'ंग')
 ]
 
 _CONSONANTS_SINGLE = {
-    'k': 'क', 'q': 'क', 'g': 'ग', 'c': 'क', 'j': 'ज', 'z': 'ज',
-    't': 'त', 'd': 'द', 'n': 'न', 'p': 'प', 'f': 'फ', 'b': 'ब',
+    'k': 'क', 'q': 'क़', 'g': 'ग', 'c': 'क', 'j': 'ज', 'z': 'ज़',
+    't': 'त', 'd': 'द', 'n': 'न', 'p': 'प', 'f': 'फ़', 'b': 'ब',
     'm': 'म', 'y': 'य', 'r': 'र', 'l': 'ल', 'v': 'व', 'w': 'व',
     's': 'स', 'h': 'ह', 'x': 'क्स'
 }
@@ -203,23 +390,262 @@ _INITIAL_VOWELS = [
 ]
 
 _MATRAS = [
-    ('aao', 'ाओ'), ('ao', 'ाओ'), ('iye', 'िए'), ('ein', 'ें'), ('ain', 'ें'),
+    ('aao', 'ाओ'), ('ao', 'ाओ'), ('iye', 'िए'), ('ein', 'ें'), ('ain', 'ैं'),
     ('aan', 'ाँ'), ('oon', 'ूँ'), ('on', 'ों'), ('en', 'ें'), ('un', 'ूँ'),
     ('aa', 'ा'), ('ee', 'ी'), ('oo', 'ू'), ('ai', 'ै'), ('au', 'ौ'),
     ('i', 'ि'), ('u', 'ु'), ('e', 'े'), ('o', 'ो')
 ]
 
+_ENGLISH_SUFFIX_RE = re.compile(
+    r'(?:tion|sion|ment|ness|able|ible|ology|graphy|ship|ware|izing|ising|ized|ised|ated|ating|ing|ous|ful|less|ive|ity|ize|ise)$'
+)
+_ENGLISH_CLUSTER_RE = re.compile(
+    r'^(?:str|scr|sch|thr|chr|spr|spl|shr|wh|wr|kn|qu)|(?:ck|tch|dge|igh|ough|augh)$'
+)
+
+
+def _looks_english(token: str) -> bool:
+    """Orthographic/morphological heuristic for unseen English words."""
+    t = token.strip()
+    if not t or not t.isascii():
+        return False
+    low = t.lower()
+    if low in URDU_TO_DEVANAGARI or low in ROMAN_URDU_HOMOGRAPHS:
+        return False
+    # CamelCase (e.g. WhatsApp, PowerShell, iPhone)
+    if re.search(r'[a-z][A-Z]', t) or (len(t) >= 3 and t[0].islower() and any(c.isupper() for c in t[1:])):
+        return True
+    # All-caps acronym (e.g. PDF, API, URL, CPU, GPU, OTP)
+    if 2 <= len(t) <= 6 and t.isupper() and t.isalpha():
+        return True
+    if not low.isalpha():
+        return False
+    if len(low) >= 5 and _ENGLISH_SUFFIX_RE.search(low):
+        return True
+    if len(low) >= 3 and _ENGLISH_CLUSTER_RE.search(low):
+        return True
+    return False
+
+
+def _is_english_candidate(token: str, lexicon: frozenset[str]) -> bool:
+    low = token.lower().strip()
+    if not low:
+        return False
+    if low in URDU_TO_DEVANAGARI or low in ROMAN_URDU_HOMOGRAPHS:
+        return False
+    if low in lexicon or low in ENGLISH_COMMON_AND_TECH:
+        return True
+    if _looks_english(token):
+        return True
+    if re.search(r'[:\\/.]|\b[0-9a-fA-F]{8,}\b', token):
+        return True
+    return False
+
+
+def classify_tokens(tokens: list[str]) -> list[str]:
+    """Classify a token list into 'en', 'ur', 'ur_I', 'ur_in', 'ur_arabic', or 'punct'.
+
+    Preserves whitespace/punctuation slots 1-to-1 with `tokens`.
+    Performs context-aware disambiguation for Roman Urdu / English homographs
+    (`main`, `is`, `us`, `in`, `do`, `to`, `so`, `no`, `me`, `par`, `pe`, `kar`,
+    `hum`, `tum`, `per`, `the`, etc.).
+    """
+    lexicon = _load_english_lexicon()
+    n = len(tokens)
+    labels = ['punct'] * n
+
+    # Collect indices of word tokens (ignoring whitespace and pure punctuation)
+    word_indices: list[int] = []
+    for idx, tok in enumerate(tokens):
+        if not tok or not tok.strip() or re.fullmatch(r'[.,!?;:()\[\]"\'`।۔\-–—/\\]+', tok):
+            labels[idx] = 'punct'
+        elif re.search(r'[\u0600-\u06ff]', tok):
+            labels[idx] = 'ur_arabic'
+            word_indices.append(idx)
+        elif re.search(r'[\u0900-\u097f]', tok):
+            labels[idx] = 'ur'
+            word_indices.append(idx)
+        else:
+            word_indices.append(idx)
+
+    # First pass: classify unambiguous tokens
+    for idx in word_indices:
+        if labels[idx] in ('ur_arabic', 'ur'):
+            continue
+        tok = tokens[idx]
+        low = tok.lower().strip()
+        if low in ROMAN_URDU_HOMOGRAPHS:
+            labels[idx] = 'ambig'
+        elif low in URDU_TO_DEVANAGARI or low in URDU_IPA_OVERRIDES:
+            labels[idx] = 'ur'
+        elif _is_english_candidate(tok, lexicon):
+            labels[idx] = 'en'
+        elif re.fullmatch(r'\d+(?:[.,]\d+)?', low):
+            labels[idx] = 'num'
+        else:
+            labels[idx] = 'ur'
+
+    # Detect overall sentence matrix hints
+    ur_anchors = sum(
+        1 for i in word_indices
+        if labels[i] in ('ur', 'ur_arabic') or tokens[i].lower().strip() in (
+            URDU_VERBS | URDU_AUXILIARIES | URDU_PARTICLES
+        )
+    )
+    en_anchors = sum(1 for i in word_indices if labels[i] == 'en')
+    urdu_matrix = ur_anchors >= 1
+
+    # Helper to find previous / next word index
+    pos_map = {idx: pos for pos, idx in enumerate(word_indices)}
+
+    def neighbor_tok(idx: int, offset: int) -> tuple[str, str]:
+        pos = pos_map[idx] + offset
+        if 0 <= pos < len(word_indices):
+            n_idx = word_indices[pos]
+            return tokens[n_idx].lower().strip(), labels[n_idx]
+        return '', 'punct'
+
+    # Second pass: resolve homographs and numbers using local context
+    _en_main_nouns = {
+        'file', 'menu', 'page', 'screen', 'branch', 'window', 'folder', 'code',
+        'server', 'thread', 'function', 'app', 'loop', 'view', 'tab', 'panel',
+        'button', 'module', 'script', 'entry', 'door', 'road', 'issue', 'point',
+    }
+    _ur_location_nouns = {
+        'ghar', 'kamre', 'room', 'folder', 'file', 'browser', 'chrome', 'system',
+        'code', 'list', 'app', 'message', 'screen', 'office', 'baat', 'kaam',
+        'duniya', 'waqt', 'shehar', 'pakistan', 'lahore', 'karachi', 'islamabad',
+        'dimaagh', 'dimagh', 'dil', 'haath', 'zindagi', 'mobile', 'phone', 'laptop',
+        'project', 'window', 'inbox', 'chat', 'group',
+    }
+    _ur_is_us_neighbors = {
+        'par', 'pe', 'ke', 'ko', 'ki', 'ka', 'se', 'tarah', 'waqt', 'action',
+        'kaam', 'file', 'folder', 'baat', 'cheez', 'masla', 'liye', 'mein', 'main',
+    }
+    _ur_do_neighbors = {
+        'kar', 'bhej', 'rakh', 'de', 'bol', 'bata', 'dikha', 'khol', 'hata',
+        'chhod', 'baje', 'minute', 'minutes', 'ghante', 'din', 'haftay', 'mahine',
+        'doosra', 'baar', 'dafa', 'percent', 'baat',
+    }
+    _ur_the_prev = {
+        'rahe', 'karte', 'gaye', 'kiye', 'woh', 'wo', 'hum', 'aap', 'log',
+        'achhe', 'ache', 'bade', 'chhote', 'bol', 'dekh', 'sun', 'likh', 'parh',
+        'padh', 'ja', 'aa', 'ho', 'so', 'kha', 'pi', 'mil', 'chal', 'baith',
+    }
+    _ur_pronoun_matrix = {
+        'main', 'aap', 'woh', 'wo', 'yeh', 'ye', 'hum', 'tum', 'mujhe', 'karo',
+        'karein', 'hai', 'hain', 'hoon', 'hun', 'nahi', 'nahin', 'kya', 'kyun',
+    }
+    _strict_ur_only = {
+        'mein', 'par', 'pe', 'kar', 'hum', 'tum', 'kal', 'ka', 'ki', 'ke', 'ko',
+        'se', 'aur', 'hai', 'tha', 'thi', 'acha', 'achha', 'ho', 'hi', 'ye',
+        'yeh', 'ya', 'na', 'ab', 'ek', 'aik', 'mat', 'bas', 'bhi', 'jab', 'tab',
+        'sab', 'kuch', 'din', 'raat', 'baat', 'saath', 'naam', 'kaam', 'shukriya',
+        'ghar', 'subah', 'shaam', 'mausam', 'waqt', 'bohot', 'bahut', 'zaroor',
+        'zaroori', 'zaruri', 'khush', 'khushgawar', 'ijazat', 'faisla', 'ghalat',
+        'kharab', 'mehfooz', 'alfaaz', 'zara', 'zindagi', 'baje', 'khud', 'koi',
+        'nahi', 'nahin', 'nai', 'loonga', 'aaunga', 'jaunga', 'doonga', 'karunga',
+        'karoonga', 'bhej', 'bhejo', 'raha', 'rahi', 'rahe', 'hoon', 'hun', 'hain',
+        'aap', 'aapka', 'aapki', 'aapke', 'mera', 'meri', 'mere', 'mujhe', 'tumhara',
+        'woh', 'wo', 'humein', 'filhal', 'masla', 'mukammal', 'theek', 'jaan',
+        'jao', 'aao', 'lao', 'khao', 'piyo', 'socho', 'bolo', 'suno', 'dekho',
+        'padho', 'parho', 'likho', 'karo', 'karein', 'karain', 'karna', 'karta',
+        'karti', 'karte', 'kardo', 'krdo', 'kro', 'kholo', 'khol', 'batao', 'bata',
+        'dikhao', 'rakho', 'roko', 'rok', 'samjho', 'samajh', 'diya', 'liya',
+        'liye', 'diye', 'hua', 'hui', 'hue', 'gaya', 'gayi', 'gaye', 'mili',
+        'mila', 'mile', 'sakta', 'sakti', 'sakte', 'chahiye', 'pehle', 'baad',
+        'abhi', 'kyun', 'kaise', 'kahan', 'kitna', 'kitne', 'kaun', 'kya',
+        'bhai', 'janab', 'sahab', 'ne', 'tak', 'saaf', 'nazar', 'waise', 'aise',
+        'jaise', 'hamesha', 'kabhi', 'roz', 'aaj', 'phir', 'bilkul', 'zyada',
+        'thoda', 'aasan', 'mushkil', 'pareshaan', 'taiyaar', 'tayyar', 'madad',
+        'sawal', 'awaaz', 'awaz', 'cheez', 'andaaz', 'andaza', 'khabar', 'khair',
+        'khatam', 'ali',
+    }
+
+    for idx in word_indices:
+        if labels[idx] == 'num':
+            prev_w, prev_l = neighbor_tok(idx, -1)
+            next_w, next_l = neighbor_tok(idx, 1)
+            if urdu_matrix or prev_l.startswith('ur') or next_l.startswith('ur'):
+                labels[idx] = 'ur'
+            else:
+                labels[idx] = 'en'
+            continue
+        if labels[idx] != 'ambig':
+            continue
+
+        low = tokens[idx].lower().strip()
+        prev_w, prev_l = neighbor_tok(idx, -1)
+        next_w, next_l = neighbor_tok(idx, 1)
+
+        if low == 'main':
+            if next_w in _en_main_nouns and not urdu_matrix:
+                labels[idx] = 'en'
+            elif next_w in _en_main_nouns and prev_w in ('the', 'a', 'this', 'open', 'check', 'my', 'your'):
+                labels[idx] = 'en'
+            elif prev_w in _ur_location_nouns or (prev_l == 'en' and prev_w not in ('please', 'and', 'or', 'that', 'ke', 'ki')):
+                labels[idx] = 'ur_in'
+            else:
+                labels[idx] = 'ur_I'
+        elif low in ('is', 'us', 'in'):
+            if prev_w in _ur_is_us_neighbors or next_w in _ur_is_us_neighbors:
+                labels[idx] = 'ur'
+            elif prev_l == 'en' and next_l == 'en':
+                labels[idx] = 'en'
+            elif low == 'is' and (prev_w in ('what', 'where', 'when', 'how', 'who', 'this', 'that', 'it', 'there', 'here') or next_w in ('the', 'a', 'an', 'not', 'my', 'your', 'this', 'that')):
+                labels[idx] = 'en'
+            elif low == 'in' and next_w in ('the', 'a', 'an', 'my', 'your', 'chrome', 'english', 'urdu'):
+                labels[idx] = 'en'
+            elif urdu_matrix:
+                labels[idx] = 'ur'
+            else:
+                labels[idx] = 'en'
+        elif low == 'do':
+            if prev_w in _ur_do_neighbors or next_w in _ur_do_neighbors:
+                labels[idx] = 'ur'
+            elif next_w in ('you', 'not', 'we', 'they', 'i', 'it', 'this', 'that') or prev_w in ('to', 'please', 'how', 'what'):
+                labels[idx] = 'en'
+            elif urdu_matrix:
+                labels[idx] = 'ur'
+            else:
+                labels[idx] = 'en'
+        elif low == 'the':
+            if prev_w in _ur_the_prev or (urdu_matrix and not next_w and prev_l.startswith('ur')):
+                labels[idx] = 'ur'
+            else:
+                labels[idx] = 'en'
+        elif low in ('to', 'so', 'no', 'me', 'a', 'bar', 'per', 'he', 'she', 'are', 'or', 'an', 'at', 'by', 'go', 'my', 'of', 'on', 'up', 'we', 'sir'):
+            has_en_context = (prev_l == 'en' or next_l == 'en')
+            has_ur_neighbor = (prev_w in _ur_pronoun_matrix or next_w in _ur_pronoun_matrix or prev_l.startswith('ur') or next_l.startswith('ur'))
+            if low == 'sir' and urdu_matrix:
+                labels[idx] = 'ur'
+            elif low == 'to' and prev_w in ('nahi', 'nahin', 'main', 'aap', 'woh', 'yeh', 'agar', 'phir', 'warna') and not next_l == 'en':
+                labels[idx] = 'ur'
+            elif has_en_context and not (low == 'to' and prev_l.startswith('ur') and next_l.startswith('ur')):
+                labels[idx] = 'en'
+            elif urdu_matrix and has_ur_neighbor:
+                labels[idx] = 'ur'
+            else:
+                labels[idx] = 'en' if not urdu_matrix else 'ur'
+        elif low in _strict_ur_only:
+            labels[idx] = 'ur'
+        else:
+            labels[idx] = 'ur' if urdu_matrix else 'en'
+
+    return labels
+
 
 def phonetic_roman_to_devanagari(token: str) -> str:
-    """Fast rule-based phonetic Roman-to-Devanagari mapper for unseen Urdu words."""
+    """Fast rule-based phonetic Roman-to-Devanagari mapper (nukta-preserving)."""
     token = token.lower().strip()
     if not token:
         return ''
 
     irregulars = {
-        'pohnch': 'पहुंच', 'pahunch': 'पहुंच', 'samjhao': 'समझाओ', 'samjha': 'समझा',
-        'bhejdo': 'भेजदो', 'nikal': 'निकल', 'batana': 'बताना', 'batayein': 'बताएं',
-        'chahiye': 'चाहिए', 'bhejiye': 'भेजिए', 'kahiye': 'कहिए'
+        'pohnch': 'पहुँच', 'pahunch': 'पहुँच', 'samjhao': 'समझाओ', 'samjha': 'समझा',
+        'bhejdo': 'भेज दो', 'nikal': 'निकल', 'batana': 'बताना', 'batayein': 'बताएं',
+        'chahiye': 'चाहिए', 'bhejiye': 'भेजिए', 'kahiye': 'कहिए',
+        'aaunga': 'आऊँगा', 'aaungi': 'आऊँगी', 'jaunga': 'जाऊँगा', 'loonga': 'लूँगा',
     }
     if token in irregulars:
         return irregulars[token]
@@ -264,7 +690,7 @@ def phonetic_roman_to_devanagari(token: str) -> str:
                 i += len(m_str)
                 prev_was_consonant = False
             elif token.startswith('a', i):
-                if i + 1 == n or (i + 2 < n and token[i+1] in ('h', 'n') and i + 2 == n):
+                if i + 1 == n or (i + 1 < n and token[i + 1] in ('h', 'n') and i + 2 == n):
                     res.append(c_char + 'ा')
                 else:
                     res.append(c_char)
@@ -278,44 +704,204 @@ def phonetic_roman_to_devanagari(token: str) -> str:
             i += 1
             prev_was_consonant = False
 
-    return ''.join(res).replace('\u093c', '')
+    return ''.join(res)
+
+
+def _roman_token_to_devanagari(token: str, label: str = 'ur') -> str:
+    clean = token.lower().strip()
+    if label == 'ur_I':
+        return URDU_TO_DEVANAGARI['main_I']
+    if label == 'ur_in':
+        return URDU_TO_DEVANAGARI['main_in']
+    if clean == 'the' and label == 'ur':
+        return URDU_TO_DEVANAGARI['the_plural']
+    if clean in URDU_TO_DEVANAGARI:
+        return URDU_TO_DEVANAGARI[clean]
+    if re.fullmatch(r'[a-zA-Z]+', token):
+        return phonetic_roman_to_devanagari(clean)
+    return token
 
 
 def roman_to_devanagari_codeswitch(text: str) -> str:
-    """Transliterate ONLY Urdu words to standard Devanagari (WITHOUT nukta diacritics).
+    """Transliterate ONLY Urdu words to nukta-preserving Devanagari.
 
-    Known English words and technical terms remain inline in Latin script so Kokoro-82M
-    handles bilingual code-switching natively. Unknown non-English tokens are routed
-    through a fast phonetic Roman-to-Devanagari mapper.
+    Known English words and technical terms remain inline in Latin script.
+    Unknown non-English tokens are routed through the phonetic Devanagari mapper.
     """
     if not text or not text.strip():
         return text
 
-    tokens = re.split(r'(\s+|[.,!?;:()\[\]"\'`]+)', text)
+    tokens = re.split(r'(\s+|[.,!?;:()\[\]"\'`।۔]+)', text)
+    labels = classify_tokens(tokens)
     out = []
-    for token in tokens:
-        if not token or not token.strip() or re.match(r'^[.,!?;:()\[\]"\'`]+$', token):
+    for token, label in zip(tokens, labels):
+        if label in ('punct', 'en', 'ur_arabic'):
             out.append(token)
+        elif re.search(r'[\u0900-\u097f]', token):
+            out.append(token)
+        else:
+            out.append(_roman_token_to_devanagari(token, label))
+    return ''.join(out)
+
+
+def _phonemize_urdu_arabic(span: str) -> str:
+    """Phonemize native Perso-Arabic Urdu under espeak's global lock."""
+    import phonemizer
+    try:
+        from kokoro_onnx.tokenizer import _espeak_lock
+    except Exception:
+        _espeak_lock = threading.Lock()
+    with _espeak_lock:
+        return phonemizer.phonemize(
+            span, 'ur', preserve_punctuation=True, with_stress=True
+        )
+
+
+def _clean_ipa_fragment(ipa: str) -> str:
+    # Strip any espeak language-switch tags like (en), (hi), (ur), (ne)
+    cleaned = re.sub(r'\([a-z]{2,3}\)', '', ipa)
+    # Normalize danda / Urdu full stop to standard period for Kokoro pause
+    cleaned = cleaned.replace('।', '.').replace('۔', '.')
+    return re.sub(r'[ \t]+', ' ', cleaned).strip()
+
+
+def _split_ipa_chunks(ipa: str, max_len: int = 450) -> list[str]:
+    """Split IPA string safely below Kokoro MAX_PHONEME_LENGTH (510)."""
+    ipa = ipa.strip()
+    if not ipa or len(ipa) <= max_len:
+        return [ipa] if ipa else []
+    chunks: list[str] = []
+    remaining = ipa
+    while len(remaining) > max_len:
+        window = remaining[:max_len]
+        split_at = max(window.rfind('. '), window.rfind(', '), window.rfind(' '))
+        if split_at <= 0:
+            split_at = max_len
+        chunks.append(remaining[:split_at].strip())
+        remaining = remaining[split_at:].strip()
+    if remaining:
+        chunks.append(remaining)
+    return [c for c in chunks if c]
+
+
+def roman_urdu_to_ipa(text: str, tokenizer=None) -> str:
+    """Dual-language per-run IPA compiler for Kokoro (`is_phonemes=True`).
+
+    Tokenizes mixed Roman Urdu + English (as well as pre-converted Devanagari
+    or Perso-Arabic Urdu) into contiguous language runs:
+    - `'en'` runs -> `tokenizer.phonemize(span, lang='en-us')`
+    - `'ur'` runs -> `URDU_IPA_OVERRIDES` / nukta-preserving Devanagari -> `tokenizer.phonemize(span, lang='hi')`
+    - `'ur_arabic'` runs -> `phonemizer.phonemize(span, 'ur', ...)`
+    All `(en)`/`(hi)` markers are stripped and output is strictly filtered
+    against `tokenizer.vocab` (`tokenizer.known`).
+    """
+    if not text or not text.strip():
+        return ''
+    if tokenizer is None:
+        from kokoro_onnx import Tokenizer
+        tokenizer = Tokenizer()
+
+    # Normalize sentence-ending Urdu/Devanagari stops before tokenizing
+    norm_text = text.replace('।', '.').replace('۔', '.')
+    tokens = re.split(r'(\s+|[.,!?;:()\[\]"\'`]+)', norm_text)
+    labels = classify_tokens(tokens)
+
+    # Build contiguous runs of ('en' | 'ur' | 'ur_arabic' | 'ur_override' | 'punct', text)
+    runs: list[tuple[str, str]] = []
+
+    def append_run(kind: str, piece: str):
+        if not piece:
+            return
+        if kind == 'punct':
+            if not piece.strip():
+                if runs and runs[-1][0] in ('en', 'ur', 'ur_arabic'):
+                    runs[-1] = (runs[-1][0], runs[-1][1] + piece)
+                elif runs:
+                    runs.append(('punct', piece))
+                return
+            runs.append(('punct', piece))
+            return
+        if kind == 'ur_override':
+            runs.append(('ur_override', piece))
+            return
+        if runs and runs[-1][0] == kind:
+            runs[-1] = (kind, runs[-1][1] + piece)
+        else:
+            runs.append((kind, piece))
+
+    for idx, (tok, label) in enumerate(zip(tokens, labels)):
+        if not tok:
+            continue
+        if label == 'punct':
+            if not tok.strip():
+                # Only fold space into current run if next token belongs to the exact same non-override run
+                if runs and runs[-1][0] in ('en', 'ur', 'ur_arabic') and idx + 1 < len(tokens):
+                    next_tok = tokens[idx + 1]
+                    next_lbl = labels[idx + 1]
+                    next_low = next_tok.lower().strip()
+                    next_is_override = (
+                        next_lbl not in ('en', 'ur_arabic', 'punct')
+                        and next_low in URDU_IPA_OVERRIDES
+                        and not re.search(r'[\u0900-\u097f]', next_tok)
+                    )
+                    if not next_is_override:
+                        if next_lbl == runs[-1][0] or (runs[-1][0] == 'ur' and next_lbl in ('ur_I', 'ur_in')):
+                            runs[-1] = (runs[-1][0], runs[-1][1] + ' ')
+                            continue
+                runs.append(('punct', ' '))
+            else:
+                runs.append(('punct', tok))
             continue
 
-        clean = token.lower().strip()
-        # 1. Existing Devanagari or Perso-Arabic script
-        if re.search(r'[\u0900-\u097f\u0600-\u06ff]', token):
-            out.append(token)
-        # 2. Known static Urdu lexicon
-        elif clean in URDU_TO_DEVANAGARI:
-            out.append(URDU_TO_DEVANAGARI[clean])
-        # 3. Known English words, file paths, extensions, code literals
-        elif clean in ENGLISH_COMMON_AND_TECH or re.search(r'[:\\/.]|\b[0-9a-fA-F]{8,}\b|\d', token):
-            out.append(token)
-        # 4. Unseen Roman Urdu word fallback -> phonetic mapper
-        elif re.fullmatch(r'[a-zA-Z]+', token):
-            out.append(phonetic_roman_to_devanagari(clean))
+        if label == 'en':
+            append_run('en', tok)
+        elif label == 'ur_arabic':
+            append_run('ur_arabic', tok)
         else:
-            out.append(token)
+            low = tok.lower().strip()
+            if low in URDU_IPA_OVERRIDES and not re.search(r'[\u0900-\u097f]', tok):
+                append_run('ur_override', URDU_IPA_OVERRIDES[low])
+            elif re.search(r'[\u0900-\u097f]', tok):
+                append_run('ur', tok)
+            else:
+                append_run('ur', _roman_token_to_devanagari(tok, label))
 
-    res = ''.join(out)
-    return res.replace('\u093c', '')
+    ipa_parts: list[str] = []
+    for kind, span in runs:
+        if kind == 'punct':
+            ipa_parts.append(span)
+            continue
+        if kind == 'ur_override':
+            ipa_parts.append(span)
+            continue
+        stripped = span.strip()
+        if not stripped:
+            continue
+        if kind == 'en':
+            phon = tokenizer.phonemize(stripped, lang='en-us')
+        elif kind == 'ur_arabic':
+            phon = _phonemize_urdu_arabic(stripped)
+        else:
+            phon = tokenizer.phonemize(stripped, lang='hi')
+            # Fix occasional espeak Hindi 'हज़ार' -> 'hˈʌɟaːɾ' to Pakistani 'z'
+            phon = phon.replace('ʌɟaːɾ', 'əzaːɾ')
+        phon = _clean_ipa_fragment(phon)
+        if phon:
+            ipa_parts.append(phon)
+
+    merged = ''.join(ipa_parts)
+    merged = _clean_ipa_fragment(merged)
+    # Remove spaces before punctuation marks
+    merged = re.sub(r'\s+([.,!?;:])', r'\1', merged)
+    merged = re.sub(r'([.,!?;:])([^\s.,!?;:])', r'\1 \2', merged)
+    merged = re.sub(r'[ \t]+', ' ', merged).strip()
+
+    if hasattr(tokenizer, 'known'):
+        merged = tokenizer.known(merged)
+    elif hasattr(tokenizer, 'vocab'):
+        vocab = tokenizer.vocab
+        merged = ''.join(ch for ch in merged if ch in vocab)
+    return re.sub(r'[ \t]+', ' ', merged).strip()
 
 
 # Conversational natural replies replace rigid IVR-style canned announcements
@@ -323,37 +909,37 @@ MESSAGES = {
     'PROCESSING': (
         'Got it, checking now.',
         'Haan ji, dekh raha hoon.',
-        'हाँ जी, देख रहा हूँ।'
+        'Haan ji, dekh raha hoon.'
     ),
     'COMPLETED': (
         'Task completed successfully.',
         'Kaam mukammal ho gaya hai.',
-        'काम मुकम्मल हो गया है।'
+        'Kaam mukammal ho gaya hai.'
     ),
     'WAITING_FOR_APPROVAL': (
         'This action requires approval. Please click approve on the screen.',
         'Is action ke liye screen par approval button click karein. Bol kar ijazat nahi di ja sakti.',
-        'इस action के लिए screen पर approval button click करें। बोल कर इजाजत नहीं दी जा सकती।'
+        'Is action ke liye screen par approval button click karein. Bol kar ijazat nahi di ja sakti.'
     ),
     'FAILED': (
         'The task encountered an error. Please check the screen.',
         'Kaam mein masla aa gaya hai. Screen par details check karlein.',
-        'काम में मसला आ गया है। screen पर details check कर लें।'
+        'Kaam mein masla aa gaya hai. Screen par details check karlein.'
     ),
     'DENIED': (
         'Action was not authorized.',
         'Is action ki ijazat nahi mili.',
-        'इस action की इजाजत नहीं मिली।'
+        'Is action ki ijazat nahi mili.'
     ),
     'CANCELLED': (
         'Task has been cancelled.',
         'Kaam rok diya gaya hai.',
-        'काम रोक दिया गया है।'
+        'Kaam rok diya gaya hai.'
     ),
     'PAUSED': (
         'Task is currently paused.',
         'Kaam filhal ruka hua hai.',
-        'काम फिलहाल रुका हुआ है।'
+        'Kaam filhal ruka hua hai.'
     ),
 }
 
@@ -405,9 +991,7 @@ def summary_response(raw_output: str | None, language: LanguageMode) -> Response
     if not candidate:
         return status_response('COMPLETED', language)
 
-    if language == LanguageMode.ROMAN_URDU:
-        speech_text = roman_to_devanagari_codeswitch(candidate)
-        return ResponseText(candidate, speech_text, language)
+    # Keep clean Roman Urdu in speech so LocalTTS runs dual-language IPA directly
     return ResponseText(candidate, candidate, language)
 
 
@@ -467,7 +1051,6 @@ def roman_transcript(text):
             for c in word:
                 if c in deva_vowels:
                     # replace the trailing implicit-vowel of the previous consonant
-                    base = deva_chars.get(c)
                     if out:
                         prev = out[-1]
                         if prev.endswith('a') and len(prev) > 1:

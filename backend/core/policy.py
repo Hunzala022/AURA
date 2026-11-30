@@ -1,5 +1,7 @@
 """Deterministic risk decisions. Model-supplied risk never authorizes execution."""
 import functools
+import hashlib
+import json
 import ntpath
 import os
 from pathlib import Path
@@ -18,12 +20,13 @@ CANONICAL_TOOLS = {
     'read_line', 'verify_file', 'open_application', 'type_in_window',
     'read_ui_tree', 'click_ui_element', 'verify_window',
     'click_at_coordinates',
-    'navigate_and_read', 'browser_click', 'browser_fill',
+    'navigate_and_read', 'browser_click', 'browser_fill', 'browser_scroll',
     'web_search', 'get_accessibility_snapshot',
     'open_browser', 'research_web', 'fetch_source',
     'send_message', 'read_latest_message', 'send_web_message',
     'search_files_by_name', 'search_files_by_content',
     'vision_locate_element', 'capture_screenshot',
+    'add_reminder', 'list_reminders', 'cancel_reminder',
     'run_system_command', 'overwrite_file'
 }
 for tool in CANONICAL_TOOLS:
@@ -40,7 +43,8 @@ READ_ONLY_TOOLS = {
     'verify_file', 'verify_window', 'read_ui_tree',
     'navigate_and_read', 'web_search', 'get_accessibility_snapshot',
     'research_web',
-    'read_latest_message', 'vision_locate_element'
+    'read_latest_message', 'vision_locate_element',
+    'list_reminders',
 }
 
 # State-mutating / external-action tools strictly require HITL authorization.
@@ -53,14 +57,16 @@ HIGH_TOOLS = {
     'delete_file', 'overwrite_file', 'move_file',
     'run_system_command',
     'capture_screenshot',  # potentially records the screen; keep gated
+    'send_message', 'send_web_message',  # strict recipient confirmation required
 }
-# Communicating, browsing and app-launch tools are reversible, non-destructive
-# operator actions: they proceed WITHOUT a human approval round-trip.
+# Communicating read-only inspection, browsing and app-launch tools are
+# reversible, non-destructive operator actions: they proceed directly.
 LOW_TOOLS = {
     'open_application', 'open_browser', 'open_url',
     'type_in_window', 'click_ui_element', 'click_at_coordinates', 'verify_window',
-    'browser_click', 'browser_fill',
-    'send_message', 'read_latest_message', 'send_web_message',
+    'browser_click', 'browser_fill', 'browser_scroll', 'focus_browser_tab',
+    'read_latest_message',
+    'add_reminder', 'cancel_reminder',
 }
 
 DANGEROUS_EXTENSIONS = ('.py', '.pyw', '.ps1', '.bat', '.cmd', '.exe', '.dll', '.pyd')
@@ -182,6 +188,37 @@ def evaluate_risk(tool_name, parameters, workspace=None):
         return 'HIGH'
 
     return 'MEDIUM'
+
+def canonical_message_action_key(tool_name, parameters):
+    """Deterministic SHA-256 key over normalized outbound message (tool, platform, recipient, text).
+
+    Used strictly by trusted host code to avoid duplicate SEND_MESSAGE prompts
+    when a ReAct retry re-executes the exact same already-approved message within
+    the same task before token expiry. Any change to platform, recipient, or
+    message body produces a completely different key and forces fresh approval.
+    """
+    params = parameters if isinstance(parameters, dict) else {}
+    platform = str(params.get('app_name') or params.get('platform') or '').strip().casefold()
+    recipient = str(
+        params.get('contact')
+        or params.get('recipient')
+        or params.get('recipient_control_name')
+        or ''
+    ).strip().casefold()
+    text = str(params.get('text') or params.get('message') or '')
+    body = json.dumps(
+        {
+            'tool': str(tool_name or ''),
+            'platform': platform,
+            'recipient': recipient,
+            'text': text,
+        },
+        sort_keys=True,
+        separators=(',', ':'),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(body.encode('utf-8')).hexdigest()
+
 
 def authorize_high_risk_action(action_details, *, request=None):
     """Backward-compatible software default; not biometric authentication."""

@@ -1121,44 +1121,146 @@ def parse_chat_thread(auto, win, contact: str = '', geom: Optional[WindowGeometr
 
 
 # =========================================================================
-# PUBLIC AGENT TOOLS (TOOL_REGISTRY)
+# UNIFIED PLATFORM ROUTER (WEB DOM vs NATIVE DESKTOP UIA)
 # =========================================================================
 
-def send_message(parameters: Dict[str, Any]) -> Tuple[bool, str]:
-    """
-    Universal Send Message Tool:
-    Sends text or file attachments to any contact on any software without external APIs.
-    Enhanced with:
-      - [P1] Spatial Scoping & Tree Pruning for 10x faster execution.
-      - [P2] User Focus Preservation: Restores previous active window and cursor.
-      - [P3] Native Attachment Streaming: Automatically routes file_path / attachment_path.
-    Parameters:
-      - app_name: Name of the application (e.g. 'WhatsApp', 'Telegram', 'Discord', 'Slack', etc.)
-      - contact: Recipient name / contact identifier
-      - text: Message content or attachment caption
-      - file_path / attachment_path: Optional local file path to attach
-      - file_paths: Optional list of local file paths to attach
-      - recipient_control_name: Optional expected recipient control header (auto-filled if omitted)
-      - search_bar_name: Optional search bar name (defaults to 'Search')
-      - message_box_name: Optional message box name (defaults to 'Type a message')
-      - preserve_draft: Optional boolean; if False (default), clears any old draft cleanly
-    """
+WEB_ONLY_PLATFORMS = {
+    'linkedin', 'linkedin messaging', 'linkedin web',
+    'instagram', 'instagram direct', 'instagram dm', 'instagram web', 'ig',
+    'facebook', 'facebook web', 'messenger', 'facebook messenger',
+    'x', 'twitter',
+}
+
+DUAL_MODE_WEB_ALIASES = {
+    'whatsapp', 'whatsapp web', 'wa',
+    'telegram', 'telegram web',
+    'discord', 'discord web',
+    'slack',
+}
+
+
+def _normalize_platform_name(app_name: str) -> str:
+    raw = re.sub(r'\s+', ' ', (app_name or '').strip().casefold())
+    if raw in ('whatsapp', 'whatsapp web', 'wa'):
+        return 'whatsapp'
+    if raw in ('linkedin', 'linkedin messaging', 'linkedin web'):
+        return 'linkedin'
+    if raw in ('instagram', 'instagram direct', 'instagram dm', 'instagram web', 'ig'):
+        return 'instagram'
+    if raw in ('telegram', 'telegram web'):
+        return 'telegram'
+    if raw in ('discord', 'discord web'):
+        return 'discord'
+    if raw in ('messenger', 'facebook messenger'):
+        return 'messenger'
+    if raw in ('facebook', 'facebook web'):
+        return 'facebook'
+    if raw.endswith(' web'):
+        return raw[:-4].strip()
+    return raw
+
+
+def _comm_result(
+    *,
+    ok: bool,
+    status: str,
+    platform: str,
+    recipient: str,
+    observed_url: str = '',
+    error: Optional[str] = None,
+    detail: str = '',
+) -> Dict[str, Any]:
+    res: Dict[str, Any] = {
+        'ok': ok,
+        'status': status,
+        'platform': platform,
+        'recipient': recipient,
+        'observed_url': observed_url,
+        'error': error,
+    }
+    if detail:
+        res['detail'] = detail
+    return res
+
+
+def _should_route_to_web(app_name: str, route: Optional[str] = None) -> Tuple[bool, str]:
+    """Determine whether messaging for `app_name` should use browser DOM vs desktop UIA."""
+    raw = re.sub(r'\s+', ' ', (app_name or '').strip().casefold())
+    norm = _normalize_platform_name(app_name)
+    explicit = (route or '').strip().casefold()
+
+    if explicit == 'web':
+        return True, norm
+    if explicit == 'desktop':
+        return False, norm
+
+    if raw.startswith(('http://', 'https://')) or raw in WEB_ONLY_PLATFORMS or raw.endswith(' web'):
+        return True, norm
+
+    if raw in DUAL_MODE_WEB_ALIASES or norm in DUAL_MODE_WEB_ALIASES:
+        # 1. Honor saved user habit preference if recorded
+        try:
+            from core.preferences import shared_store
+            pref = shared_store().app_mode(norm) or shared_store().app_mode(raw)
+            if pref == 'web':
+                return True, norm
+            if pref == 'desktop':
+                return False, norm
+        except Exception:
+            pass
+
+        # 2. Check if native desktop app window is currently open; otherwise route to web
+        try:
+            import uiautomation as auto
+            win = find_application_window(auto, app_name, timeout=0.8)
+            if win is not None:
+                return False, norm
+        except Exception:
+            pass
+        return True, norm
+
+    return False, norm
+
+
+def _send_message_structured(parameters: Dict[str, Any]) -> Dict[str, Any]:
+    """Unified internal send_message implementation returning standardized dict."""
     file_path = parameters.pop('file_path', None) or parameters.pop('attachment_path', None)
     file_paths = parameters.pop('file_paths', None)
+    route = parameters.pop('route', None)
     all_attachments: List[str] = []
     if file_path:
         all_attachments.append(str(file_path))
     if file_paths and isinstance(file_paths, list):
         all_attachments.extend(str(p) for p in file_paths)
 
-    if not parameters.get('app_name') or not parameters.get('contact'):
-        return False, "Missing mandatory parameters: app_name and contact are required."
+    app_name_raw = (parameters.get('app_name') or '').strip()
+    contact_raw = (parameters.get('contact') or '').strip()
+    norm_platform = _normalize_platform_name(app_name_raw)
+
+    if not app_name_raw or not contact_raw:
+        err = "Missing mandatory parameters: app_name and contact are required."
+        return _comm_result(
+            ok=False,
+            status='invalid_input',
+            platform=norm_platform,
+            recipient=contact_raw,
+            error=err,
+            detail=err,
+        )
 
     if not parameters.get('text'):
         if all_attachments:
             parameters['text'] = ''
         else:
-            return False, "Missing mandatory parameter: text or file_path is required."
+            err = "Missing mandatory parameter: text or file_path is required."
+            return _comm_result(
+                ok=False,
+                status='invalid_input',
+                platform=norm_platform,
+                recipient=contact_raw,
+                error=err,
+                detail=err,
+            )
 
     if not parameters.get('recipient_control_name'):
         parameters['recipient_control_name'] = parameters['contact']
@@ -1175,55 +1277,215 @@ def send_message(parameters: Dict[str, Any]) -> Tuple[bool, str]:
                 from core.tools import validate_parameters
                 parameters = validate_parameters('send_message', parameters)
             except Exception:
-                return False, f"Recipient contract rejected: {ve}"
+                err = f"Recipient contract rejected: {ve}"
+                return _comm_result(
+                    ok=False,
+                    status='invalid_input',
+                    platform=norm_platform,
+                    recipient=contact,
+                    error=err,
+                    detail=err,
+                )
     except Exception as exc:
         logger.debug("Contract validation handled: %s", exc)
 
-    try:
-        if not RATE_LIMITER.check_limit(parameters['app_name']):
-            return False, "Communication rate limit exceeded (hourly/daily quota protected)."
-    except Exception as rle:
-        logger.warning("Rate limiter check warning: %s; proceeding in safe mode.", rle)
+    app_name = parameters['app_name']
+    contact_name = parameters['contact']
+    msg_text = parameters.get('text', '')
+    use_web, norm_platform = _should_route_to_web(app_name, route=route)
 
+    if use_web:
+        if all_attachments:
+            err = "Web DOM messaging does not support file attachments yet; open the desktop app to attach files."
+            return _comm_result(
+                ok=False,
+                status='unsupported_attachment_web',
+                platform=norm_platform,
+                recipient=contact_name,
+                error=err,
+                detail=err,
+            )
+        try:
+            if not RATE_LIMITER.check_limit(norm_platform or app_name):
+                err = "Communication rate limit exceeded (hourly/daily quota protected)."
+                return _comm_result(
+                    ok=False,
+                    status='rate_limited',
+                    platform=norm_platform,
+                    recipient=contact_name,
+                    error=err,
+                    detail=err,
+                )
+        except Exception as rle:
+            logger.warning("Rate limiter check warning: %s; proceeding in safe mode.", rle)
+
+        from agents.browser_agent import _send_web_message_impl
+        web_res = _send_web_message_impl(norm_platform, contact_name, msg_text)
+        return _comm_result(
+            ok=bool(web_res.get('ok')),
+            status=str(web_res.get('status') or ('sent' if web_res.get('ok') else 'error')),
+            platform=str(web_res.get('platform') or norm_platform),
+            recipient=str(web_res.get('recipient') or contact_name),
+            observed_url=str(web_res.get('observed_url') or ''),
+            error=web_res.get('error'),
+            detail=str(web_res.get('detail') or web_res.get('error') or ''),
+        )
+
+    # Desktop UIA path
     try:
         import uiautomation as auto
     except ImportError:
-        return False, "uiautomation library is not available in the current environment."
+        err = "uiautomation library is not available in the current environment."
+        return _comm_result(
+            ok=False,
+            status='uia_unavailable',
+            platform=norm_platform,
+            recipient=contact_name,
+            error=err,
+            detail=err,
+        )
 
     with UserFocusPreserver(restore_cursor=True):
         try:
-            win = find_application_window(auto, parameters['app_name'], timeout=4.0)
+            win = find_application_window(auto, app_name, timeout=4.0)
             if not win:
-                return False, f"Application window matching '{parameters['app_name']}' not found. Please ensure the app is open."
+                err = f"Application window matching '{app_name}' not found. Please ensure the app is open."
+                return _comm_result(
+                    ok=False,
+                    status='window_not_found',
+                    platform=norm_platform,
+                    recipient=contact_name,
+                    error=err,
+                    detail=err,
+                )
+
+            try:
+                if not RATE_LIMITER.check_limit(app_name):
+                    err = "Communication rate limit exceeded (hourly/daily quota protected)."
+                    return _comm_result(
+                        ok=False,
+                        status='rate_limited',
+                        platform=norm_platform,
+                        recipient=contact_name,
+                        error=err,
+                        detail=err,
+                    )
+            except Exception as rle:
+                logger.warning("Rate limiter check warning: %s; proceeding in safe mode.", rle)
 
             geom = WindowGeometry(win)
 
-            contact_name = parameters['contact']
             search_bar = parameters.get('search_bar_name', 'Search')
             chat_ok, chat_msg = select_contact_chat(auto, win, contact_name, search_bar, geom=geom)
             if not chat_ok:
-                return False, chat_msg
+                return _comm_result(
+                    ok=False,
+                    status='recipient_not_found',
+                    platform=norm_platform,
+                    recipient=contact_name,
+                    error=chat_msg,
+                    detail=chat_msg,
+                )
 
             box_name = parameters.get('message_box_name', 'Type a message')
             box = find_message_composer(auto, win, box_name, geom=geom)
             if not box:
-                return False, f"Message composer input not found in '{parameters['app_name']}'. Please check chat window."
+                err = f"Message composer input not found in '{app_name}'. Please check chat window."
+                return _comm_result(
+                    ok=False,
+                    status='composer_not_found',
+                    platform=norm_platform,
+                    recipient=contact_name,
+                    error=err,
+                    detail=err,
+                )
 
             if all_attachments:
-                caption = parameters.get('text', '')
-                return dispatch_attachment_stream(auto, win, box, all_attachments, caption=caption)
+                att_ok, att_msg = dispatch_attachment_stream(auto, win, box, all_attachments, caption=msg_text)
+                return _comm_result(
+                    ok=att_ok,
+                    status='sent' if att_ok else 'send_unconfirmed',
+                    platform=norm_platform,
+                    recipient=contact_name,
+                    error=None if att_ok else att_msg,
+                    detail=att_msg,
+                )
 
             preserve_draft = parameters.get('preserve_draft', False)
-            type_ok, type_msg = enter_message_like_human(auto, win, box, parameters['text'], preserve_draft=preserve_draft)
+            type_ok, type_msg = enter_message_like_human(auto, win, box, msg_text, preserve_draft=preserve_draft)
             if not type_ok:
-                return False, type_msg
+                return _comm_result(
+                    ok=False,
+                    status='draft_preserved',
+                    platform=norm_platform,
+                    recipient=contact_name,
+                    error=type_msg,
+                    detail=type_msg,
+                )
 
-            send_ok, send_msg = send_and_verify_dispatch(auto, win, box, parameters['text'], geom=geom)
-            return send_ok, send_msg
+            send_ok, send_msg = send_and_verify_dispatch(auto, win, box, msg_text, geom=geom)
+            return _comm_result(
+                ok=send_ok,
+                status='sent' if send_ok else 'send_unconfirmed',
+                platform=norm_platform,
+                recipient=contact_name,
+                error=None if send_ok else send_msg,
+                detail=send_msg,
+            )
 
         except Exception as error:
             logger.error("send_message unexpected failure: %s", error, exc_info=True)
-            return False, f"Communication operation failed: {type(error).__name__} - {str(error)}"
+            err = f"Communication operation failed: {type(error).__name__} - {str(error)}"
+            return _comm_result(
+                ok=False,
+                status='error',
+                platform=norm_platform,
+                recipient=contact_name,
+                error=err,
+                detail=err,
+            )
+
+
+# =========================================================================
+# PUBLIC AGENT TOOLS (TOOL_REGISTRY)
+# =========================================================================
+
+def send_message(
+    parameters_or_platform: Union[Dict[str, Any], str],
+    recipient: Optional[str] = None,
+    message: Optional[str] = None,
+    **kwargs,
+) -> Union[Tuple[bool, str], Dict[str, Any]]:
+    """
+    Universal Send Message Tool (Dual-Signature):
+    - Legacy dict call (`send_message(parameters_dict)`): returns `Tuple[bool, str]`
+      for `TOOL_REGISTRY` / `control_plane.py` compatibility.
+    - M2 unified call (`send_message(app_or_platform, recipient, message, **kwargs)`):
+      returns `{ok, status, platform, recipient, observed_url, error}`.
+
+    Routes web-only platforms (LinkedIn, Instagram, Facebook/Messenger, X, URLs) and
+    dual-mode apps without an open desktop window (WhatsApp, Telegram, Discord, Slack)
+    to `browser_agent._send_web_message_impl`, and native desktop apps to Windows UIA.
+    """
+    if isinstance(parameters_or_platform, dict):
+        res = _send_message_structured(parameters_or_platform)
+        msg = res.get('detail') or res.get('error') or (
+            f"Message sent to {res['recipient']} on {res['platform']}."
+            if res['ok'] else f"send_message failed ({res['status']})"
+        )
+        return bool(res['ok']), str(msg)
+
+    params: Dict[str, Any] = {
+        'app_name': str(parameters_or_platform or ''),
+        'contact': str(recipient if recipient is not None else kwargs.get('contact', '')),
+        'text': str(message if message is not None else kwargs.get('text', '')),
+    }
+    for k, v in kwargs.items():
+        if k not in params:
+            params[k] = v
+    res = _send_message_structured(params)
+    res.pop('detail', None)
+    return res
 
 
 def send_file(parameters: Dict[str, Any]) -> Tuple[bool, str]:
@@ -1334,8 +1596,21 @@ class CommAgent:
             'recipient_control_name': recipient_control_name or contact,
             **kwargs
         }
-        ok, msg = send_message(params)
-        return {"success": ok, "message": msg}
+        res = _send_message_structured(params)
+        msg = res.get('detail') or res.get('error') or (
+            f"Message sent to {res['recipient']} on {res['platform']}."
+            if res['ok'] else f"send_message failed ({res['status']})"
+        )
+        return {
+            "success": bool(res['ok']),
+            "message": str(msg),
+            "ok": bool(res['ok']),
+            "status": res['status'],
+            "platform": res['platform'],
+            "recipient": res['recipient'],
+            "observed_url": res['observed_url'],
+            "error": res['error'],
+        }
 
     def read_latest_message(self, app_name: str, **kwargs) -> Dict[str, Any]:
         params = {'app_name': app_name, **kwargs}

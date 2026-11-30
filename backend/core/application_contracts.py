@@ -38,6 +38,11 @@ class Settings:
     # The mic is NEVER opened while this is off, and closing AURA (or muting)
     # always stops listening. Default OFF preserves the privacy invariant.
     continuous_voice: bool = False
+    wake_word_enabled: bool = False
+    aec_enabled: bool = True
+    barge_in_enabled: bool = True
+    proactive_companion_enabled: bool = False
+    proactive_screen_context_consent: bool = False
 
     def __post_init__(self):
         if type(self.version) is not int or self.version != 1:
@@ -52,9 +57,21 @@ class Settings:
             raise ValueError('Approval timeout must be 1..300 seconds')
         for device in (self.input_device,self.output_device):
             if device is not None and (type(device) is not int or not 0<=device<=1024):raise ValueError('Invalid audio device')
-        if self.push_to_talk is not True:raise ValueError('Only explicit push-to-talk is supported')
+        if type(self.push_to_talk) is not bool:
+            raise ValueError('push_to_talk must be boolean')
         if type(self.speech_acknowledgement) is not bool:raise ValueError('Invalid acknowledgement setting')
         if type(self.continuous_voice) is not bool:raise ValueError('continuous_voice must be boolean')
+        for flag_name in (
+            'wake_word_enabled',
+            'aec_enabled',
+            'barge_in_enabled',
+            'proactive_companion_enabled',
+            'proactive_screen_context_consent',
+        ):
+            if type(getattr(self, flag_name)) is not bool:
+                raise ValueError(f'{flag_name} must be boolean')
+        if not self.push_to_talk and not (self.wake_word_enabled or self.continuous_voice or self.barge_in_enabled):
+            raise ValueError('push_to_talk=False requires wake_word_enabled, continuous_voice, or barge_in_enabled')
 
 class EventKind(str, Enum):
     TASK_STATE = 'task.state'

@@ -105,3 +105,10 @@ scratch/agc_test.py
 scratch/asset_raw.py
 scratch/audio_defaults.py
 scratch/final_sweep.py
+scratch/manual_*.txt
+scratch/py_summary.txt
+
+# Playwright E2E test outputs & TestMu AI Rook state
+frontend/test-results/
+frontend/playwright-report/
+.testmuai/

@@ -128,7 +128,7 @@ export const VoiceLanguageSettingsSection: React.FC<VoiceLanguageSettingsSection
             <div>
               <p className="font-semibold text-text-primary">Verbal Audio Feedback (TTS)</p>
               <p className="text-text-muted text-[11px] mt-0.5">
-                Enable local Piper neural speech synthesis to read responses aloud upon task completion.
+                Enable local neural speech synthesis (Kokoro / Piper) to read responses aloud upon task completion.
               </p>
             </div>
           </div>
@@ -141,6 +141,58 @@ export const VoiceLanguageSettingsSection: React.FC<VoiceLanguageSettingsSection
             />
             <div className="w-9 h-5 bg-surface-raised peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-border-subtle after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-accent-primary border border-border-subtle" />
           </label>
+        </div>
+
+        {/* Full-Duplex AEC, Mid-Speech Barge-In, Wake Word & Proactive Companion */}
+        <div className="pt-4 border-t border-border-subtle space-y-3">
+          {[
+            {
+              key: 'aecEnabled' as const,
+              val: settings.aecEnabled ?? true,
+              title: 'Full-Duplex Echo Cancellation (AEC)',
+              desc: 'Filters speaker playback from the microphone so voice input stays active while A.U.R.A. speaks.',
+            },
+            {
+              key: 'bargeInEnabled' as const,
+              val: settings.bargeInEnabled ?? true,
+              title: 'Mid-Speech Voice Barge-In',
+              desc: 'Immediately stops A.U.R.A. speech output when local Silero VAD detects you speaking.',
+            },
+            {
+              key: 'wakeWordEnabled' as const,
+              val: settings.wakeWordEnabled ?? false,
+              title: 'Local Wake-Word Detection ("Hey Jarvis")',
+              desc: 'Offline CPU openWakeWord listener (opt-in; off by default for microphone privacy).',
+            },
+            {
+              key: 'proactiveCompanionEnabled' as const,
+              val: settings.proactiveCompanionEnabled ?? false,
+              title: 'Proactive Companion Reminders',
+              desc: 'Allows background scheduled reminders and helpful nudges in the local UI.',
+            },
+            {
+              key: 'proactiveScreenContextConsent' as const,
+              val: settings.proactiveScreenContextConsent ?? false,
+              title: 'Screen Context Awareness (Explicit Consent)',
+              desc: 'Opt-in read-only active browser title/URL awareness for proactive companion context (off by default).',
+            },
+          ].map((item) => (
+            <div key={item.key} className="flex items-center justify-between gap-4">
+              <div>
+                <p className="font-semibold text-text-primary">{item.title}</p>
+                <p className="text-text-muted text-[11px] mt-0.5">{item.desc}</p>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={item.val}
+                  onChange={(e) => onUpdate({ [item.key]: e.target.checked })}
+                  className="sr-only peer"
+                />
+                <div className="w-9 h-5 bg-surface-raised peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-border-subtle after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-accent-primary border border-border-subtle" />
+              </label>
+            </div>
+          ))}
         </div>
 
         {/* Push-to-Talk Key & Speech Rate */}

@@ -246,7 +246,12 @@ export const MemoryPage: React.FC = () => {
               {/* Action Buttons: Human First [Edit] [Forget] */}
               <div className="pt-3 border-t border-white/5 flex items-center justify-between">
                 <span className="text-[10px] font-mono text-slate-500">
-                  {new Date(item.updatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
+                  {(() => {
+                    const parsed = item.updatedAt ? new Date(item.updatedAt) : null;
+                    return parsed && !Number.isNaN(parsed.getTime())
+                      ? parsed.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+                      : 'Saved locally';
+                  })()}
                 </span>
 
                 <div className="flex items-center gap-2">

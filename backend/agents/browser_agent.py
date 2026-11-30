@@ -9,10 +9,11 @@ and persistent session handling.
 """
 from urllib.parse import urlsplit
 import urllib.parse
+import urllib.request
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 import atexit
 import base64
 import ipaddress
@@ -37,6 +38,21 @@ _session = ContextVar('aura_browser_session', default=None)
 
 # Process-level persistent session for multi-step workflow execution
 _global_session: Optional[Dict[str, Any]] = None
+
+# Shared live Chrome / Patchright runtime & stateful per-page cursor memory
+_persistent_runtime: Optional[Dict[str, Any]] = None
+_cursor_positions: Dict[int, Tuple[float, float]] = {}
+_last_web_message_result: Optional[Dict[str, Any]] = None
+
+
+def _get_sync_playwright():
+    """Prefer Patchright (CDP-leak patched) and fall back to Playwright only if missing."""
+    try:
+        from patchright.sync_api import sync_playwright
+        return sync_playwright
+    except ImportError:
+        from playwright.sync_api import sync_playwright
+        return sync_playwright
 
 
 def is_ssrf_or_private_target(hostname: str) -> bool:
@@ -110,60 +126,107 @@ def _validate_url(url: str) -> Tuple[bool, str]:
     return True, ''
 
 
-def _close_session_state(state: Dict[str, Any]) -> None:
-    """Safely closes browser and stops driver for a session state dict."""
+def _is_context_alive(context: Any) -> bool:
+    """Return True when a Playwright/Patchright BrowserContext still responds."""
+    if context is None:
+        return False
+    try:
+        _ = context.pages
+        return True
+    except Exception:
+        return False
+
+
+def _is_cdp_port_open(host: str = '127.0.0.1', port: int = 9222, timeout: float = 0.8) -> bool:
+    """Check whether Chrome DevTools HTTP endpoint is listening on :9222."""
+    try:
+        req = urllib.request.Request(f'http://{host}:{port}/json/version', method='GET')
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def _close_session_state(state: Dict[str, Any], *, close_persistent: bool = True) -> None:
+    """Safely closes browser/context and stops driver for a session state dict."""
+    global _persistent_runtime
     if not state:
         return
+    is_cdp = bool(state.get('is_cdp'))
+    is_shared = (
+        not close_persistent
+        and _persistent_runtime is not None
+        and state.get('driver') is _persistent_runtime.get('driver')
+    )
+    if is_shared:
+        state.clear()
+        return
     try:
-        if 'browser' in state:
+        if state.get('is_persistent_launch') and 'context' in state and not is_cdp:
+            try:
+                state['context'].close()
+            except Exception as error:
+                logger.warning('Persistent context cleanup failed: %s', type(error).__name__)
+        elif 'browser' in state and state['browser'] is not None and not is_cdp:
             try:
                 state['browser'].close()
             except Exception as error:
                 logger.warning('Browser cleanup failed: %s', type(error).__name__)
     finally:
         try:
-            if 'driver' in state:
+            if 'driver' in state and state['driver'] is not None:
                 try:
                     state['driver'].stop()
                 except Exception as error:
                     logger.warning('Browser driver cleanup failed: %s', type(error).__name__)
         finally:
+            if _persistent_runtime is not None and state.get('driver') is _persistent_runtime.get('driver'):
+                _persistent_runtime = None
             state.clear()
 
 
 @atexit.register
 def _cleanup_global_session() -> None:
     """Process exit hook to prevent orphaned Chromium zombie instances."""
-    global _global_session
+    global _global_session, _persistent_runtime
     if _global_session:
-        _close_session_state(_global_session)
+        _close_session_state(_global_session, close_persistent=True)
         _global_session = None
+    if _persistent_runtime:
+        _close_session_state(_persistent_runtime, close_persistent=True)
+        _persistent_runtime = None
 
 
 @contextmanager
 def browser_session():
     """
     Context manager providing a dedicated, scoped browser session.
-    Automatically cleans up driver and browser instances upon context exit.
+    Closes ephemeral headless sessions on exit while keeping persistent live Chrome open.
     """
     state: Dict[str, Any] = {}
     token = _session.set(state)
     try:
         yield state
     finally:
-        _close_session_state(state)
+        close_persistent = bool(state.get('ephemeral_scoped'))
+        _close_session_state(state, close_persistent=close_persistent)
         _session.reset(token)
 
 
 def close_active_session() -> None:
     """Explicitly closes any active persistent browser session."""
-    global _global_session
+    global _global_session, _persistent_runtime
     scoped = _session.get()
     if scoped is not None:
-        _close_session_state(scoped)
+        _close_session_state(scoped, close_persistent=True)
     if _global_session:
-        _close_session_state(_global_session)
+        _close_session_state(_global_session, close_persistent=True)
         _global_session = None
+    if _persistent_runtime:
+        _close_session_state(_persistent_runtime, close_persistent=True)
+        _persistent_runtime = None
+    _cursor_positions.clear()
 
 
 def _get_or_create_state() -> Dict[str, Any]:
@@ -177,30 +240,228 @@ def _get_or_create_state() -> Dict[str, Any]:
     return _global_session
 
 
-def _ensure_page(state: Dict[str, Any], url: str):
-    """Initializes Playwright Chromium if needed and navigates to target URL."""
-    if 'page' not in state:
-        from playwright.sync_api import sync_playwright
-        state['driver'] = sync_playwright().start()
-        state['browser'] = state['driver'].chromium.launch(
+def _acquire_context(state: Dict[str, Any], *, allow_launch: bool = True):
+    """Acquire or reuse the unified Patchright Chrome BrowserContext.
+
+    Tier 1: Reuse alive in-process context (`state` or `_persistent_runtime`).
+    Tier 2: Ephemeral headless Chromium when `AURA_BROWSER_HEADLESS_ONLY=1`.
+    Tier 3: Attach to already-open live Chrome on `:9222` (`is_cdp=True`).
+    Tier 4: Launch persistent local Chrome (`channel="chrome"`, `headless=False`,
+            `no_viewport=True`) using `data/aura_browser_profile` (with session
+            fallback on non-CDP lock conflict).
+    """
+    global _persistent_runtime
+
+    if _is_context_alive(state.get('context')):
+        return state['context']
+
+    if _persistent_runtime and _is_context_alive(_persistent_runtime.get('context')):
+        for key in ('driver', 'browser', 'context', 'is_cdp', 'is_persistent_launch', 'user_data_dir'):
+            if key in _persistent_runtime:
+                state[key] = _persistent_runtime[key]
+        state['ephemeral_scoped'] = False
+        return state['context']
+    elif _persistent_runtime:
+        _persistent_runtime = None
+
+    sync_pw = _get_sync_playwright()
+
+    # Tier 2: Explicit headless test mode
+    if os.environ.get('AURA_BROWSER_HEADLESS_ONLY', '') == '1':
+        driver = sync_pw().start()
+        browser = driver.chromium.launch(
             headless=True,
-            args=['--no-sandbox', '--disable-dev-shm-usage']
+            args=['--disable-blink-features=AutomationControlled', '--no-sandbox', '--disable-dev-shm-usage'],
         )
-        state['context'] = state['browser'].new_context(
-            viewport={'width': 1280, 'height': 800},
-            user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
-        )
-        state['page'] = state['context'].new_page()
+        context = browser.new_context(viewport={'width': 1280, 'height': 800})
+        state.update({
+            'driver': driver,
+            'browser': browser,
+            'context': context,
+            'is_cdp': False,
+            'is_persistent_launch': False,
+            'ephemeral_scoped': True,
+        })
+        return context
 
-    page = state['page']
+    # Tier 3: Attach to live Chrome already listening on :9222
+    if _is_cdp_port_open():
+        driver = sync_pw().start()
+        try:
+            browser = driver.chromium.connect_over_cdp('http://127.0.0.1:9222', timeout=2500)
+            context = browser.contexts[0] if browser.contexts else browser.new_context()
+            runtime = {
+                'driver': driver,
+                'browser': browser,
+                'context': context,
+                'is_cdp': True,
+                'is_persistent_launch': False,
+                'user_data_dir': str(Path(__file__).resolve().parent.parent.parent / 'data' / 'aura_browser_profile'),
+            }
+            _persistent_runtime = runtime
+            state.update(runtime)
+            state['ephemeral_scoped'] = False
+            return context
+        except Exception as cdp_err:
+            logger.debug('CDP :9222 attach failed: %s', cdp_err)
+            try:
+                driver.stop()
+            except Exception:
+                pass
 
-    # Normalize URLs for comparison to prevent unnecessary reload
-    current_url = state.get('requested_url', '')
-    if current_url != url:
-        page.goto(url, timeout=15000, wait_until='domcontentloaded')
-        state['requested_url'] = url
+    if not allow_launch:
+        raise RuntimeError('Live Chrome browser is not active and allow_launch=False')
 
+    # Tier 4: Launch persistent real Chrome via Patchright
+    aura_profile = str(Path(__file__).resolve().parent.parent.parent / 'data' / 'aura_browser_profile')
+    os.makedirs(aura_profile, exist_ok=True)
+    launch_args = [
+        '--disable-blink-features=AutomationControlled',
+        '--no-default-browser-check',
+        '--no-first-run',
+    ]
+
+    driver = sync_pw().start()
+    try:
+        try:
+            context = driver.chromium.launch_persistent_context(
+                user_data_dir=aura_profile,
+                channel='chrome',
+                headless=False,
+                no_viewport=True,
+                args=launch_args,
+            )
+            used_profile = aura_profile
+        except Exception as lock_err:
+            # Tier 5: Non-CDP Chrome process may hold aura_browser_profile lock
+            session_profile = str(Path(aura_profile).parent / 'aura_browser_profile_session')
+            os.makedirs(session_profile, exist_ok=True)
+            logger.warning(
+                'Primary profile %s locked/unavailable (%s); falling back to %s',
+                aura_profile, type(lock_err).__name__, session_profile,
+            )
+            context = driver.chromium.launch_persistent_context(
+                user_data_dir=session_profile,
+                channel='chrome',
+                headless=False,
+                no_viewport=True,
+                args=launch_args,
+            )
+            used_profile = session_profile
+    except Exception:
+        try:
+            driver.stop()
+        except Exception:
+            pass
+        raise
+
+    runtime = {
+        'driver': driver,
+        'browser': None,
+        'context': context,
+        'is_cdp': False,
+        'is_persistent_launch': True,
+        'user_data_dir': used_profile,
+    }
+    _persistent_runtime = runtime
+    state.update(runtime)
+    state['ephemeral_scoped'] = False
+    return context
+
+
+def _select_tab_for_url(context, url: str):
+    """Select an existing tab matching the target URL host (preferring non-login)."""
+    pages = list(getattr(context, 'pages', []) or [])
+    host = url.split('//')[-1].split('/')[0].casefold() if url else ''
+    clean_host = host[4:] if host.startswith('www.') else host
+    chosen = None
+    if clean_host:
+        for p in pages:
+            try:
+                p_url = (p.url or '').casefold()
+                if clean_host in p_url and '/login' not in p_url and '/accounts/login' not in p_url:
+                    chosen = p
+                    break
+            except Exception:
+                continue
+        if chosen is None:
+            for p in pages:
+                try:
+                    if clean_host in (p.url or '').casefold():
+                        chosen = p
+                        break
+                except Exception:
+                    continue
+    return chosen
+
+
+def _ensure_page(state: Dict[str, Any], url: str):
+    """Acquire unified Patchright/Chrome context and return a ready Page for ``url``."""
+    context = _acquire_context(state, allow_launch=True)
+
+    # Prefer matching open tab in live/persistent browser contexts
+    if state.get('is_cdp') or state.get('is_persistent_launch'):
+        chosen = _select_tab_for_url(context, url)
+        if chosen is not None:
+            state['page'] = chosen
+            state['requested_url'] = chosen.url
+            try:
+                chosen.bring_to_front()
+            except Exception:
+                pass
+            if url and not _urls_same_app(chosen.url, url):
+                chosen.goto(url, timeout=15000, wait_until='domcontentloaded')
+                state['requested_url'] = url
+            return chosen
+
+    page = state.get('page')
+    try:
+        if page is not None and page.is_closed():
+            page = None
+    except Exception:
+        page = None
+
+    if page is None:
+        pages = list(getattr(context, 'pages', []) or [])
+        if not url and pages:
+            page = pages[-1]
+        elif pages and len(pages) == 1 and (pages[0].url or '') in ('', 'about:blank', 'chrome://newtab/'):
+            page = pages[0]
+        else:
+            page = context.new_page()
+        state['page'] = page
+
+    if url:
+        current_url = state.get('requested_url', '')
+        if current_url != url:
+            page.goto(url, timeout=15000, wait_until='domcontentloaded')
+            state['requested_url'] = url
+            if state.get('is_cdp') or state.get('is_persistent_launch'):
+                try:
+                    page.bring_to_front()
+                except Exception:
+                    pass
     return page
+
+
+def _urls_same_app(current_url: str, target_url: str) -> bool:
+    """Return True if current tab URL already satisfies target_url path/host."""
+    if not current_url or not target_url:
+        return False
+    c_split = urlsplit(current_url)
+    t_split = urlsplit(target_url)
+    c_host = (c_split.hostname or '').casefold()
+    t_host = (t_split.hostname or '').casefold()
+    if c_host.startswith('www.'):
+        c_host = c_host[4:]
+    if t_host.startswith('www.'):
+        t_host = t_host[4:]
+    if not c_host or c_host != t_host:
+        return False
+    t_path = (t_split.path or '/').rstrip('/')
+    if not t_path:
+        return True
+    return (c_split.path or '').casefold().startswith(t_path.casefold())
 
 
 def _build_locator(page, selector: str):
@@ -337,8 +598,88 @@ def _clean_search_redirect_url(raw_url: str) -> str:
     return raw_url
 
 
+def _get_viewport_dims(page) -> Tuple[float, float]:
+    """Return active viewport dimensions even when ``no_viewport=True``."""
+    try:
+        vp = getattr(page, 'viewport_size', None)
+        if isinstance(vp, dict) and vp.get('width') and vp.get('height'):
+            return float(vp['width']), float(vp['height'])
+    except Exception:
+        pass
+    try:
+        dims = page.evaluate('() => ({width: window.innerWidth || 1280, height: window.innerHeight || 720})')
+        if isinstance(dims, dict) and dims.get('width') and dims.get('height'):
+            return float(dims['width']), float(dims['height'])
+    except Exception:
+        pass
+    return 1280.0, 720.0
+
+
+def _get_cursor_pos(page) -> Tuple[float, float]:
+    """Return persistent per-page cursor position, initializing once near interior."""
+    pid = id(page)
+    if pid in _cursor_positions:
+        return _cursor_positions[pid]
+    vw, vh = _get_viewport_dims(page)
+    pos = (vw * random.uniform(0.35, 0.65), vh * random.uniform(0.35, 0.65))
+    _cursor_positions[pid] = pos
+    return pos
+
+
+def _human_move_to(page, tx: float, ty: float) -> None:
+    """Move cursor from persistent per-page position to (tx, ty) via minimum-jerk Cubic Bézier + WindMouse jitter."""
+    sx, sy = _get_cursor_pos(page)
+    dx = tx - sx
+    dy = ty - sy
+    dist = math.hypot(dx, dy)
+    if dist < 2.0:
+        page.mouse.move(tx, ty)
+        _cursor_positions[id(page)] = (tx, ty)
+        return
+
+    vw, vh = _get_viewport_dims(page)
+    ux = dx / dist
+    uy = dy / dist
+    px, py = -uy, ux  # perpendicular unit vector
+
+    bend = min(90.0, dist * 0.22) * random.choice((-1.0, 1.0))
+    c1_x = sx + dx * random.uniform(0.22, 0.36) + px * bend * random.uniform(0.55, 1.1)
+    c1_y = sy + dy * random.uniform(0.22, 0.36) + py * bend * random.uniform(0.55, 1.1)
+    c2_x = sx + dx * random.uniform(0.66, 0.84) + px * bend * random.uniform(0.15, 0.55)
+    c2_y = sy + dy * random.uniform(0.66, 0.84) + py * bend * random.uniform(0.15, 0.55)
+
+    steps = max(12, min(48, int(dist / 16) + random.randint(6, 12)))
+    for i in range(1, steps + 1):
+        t = i / steps
+        # Minimum-jerk velocity profile: slow start, smooth peak, natural deceleration
+        u = 10.0 * (t ** 3) - 15.0 * (t ** 4) + 6.0 * (t ** 5)
+        bx = (1 - u) ** 3 * sx + 3 * (1 - u) ** 2 * u * c1_x + 3 * (1 - u) * u ** 2 * c2_x + u ** 3 * tx
+        by = (1 - u) ** 3 * sy + 3 * (1 - u) ** 2 * u * c1_y + 3 * (1 - u) * u ** 2 * c2_y + u ** 3 * ty
+        if 0.1 < t < 0.9:
+            bx += random.uniform(-0.7, 0.7)
+            by += random.uniform(-0.7, 0.7)
+        bx = max(0.0, min(vw, bx))
+        by = max(0.0, min(vh, by))
+        page.mouse.move(bx, by)
+        delay = random.uniform(0.004, 0.014) * (1.4 - 0.6 * math.sin(math.pi * t))
+        time.sleep(delay)
+
+    # Subtle overshoot & settle on long pointer travels
+    if dist > 260.0:
+        over = random.uniform(1.5, 4.0)
+        ox = max(0.0, min(vw, tx + ux * over + random.uniform(-0.8, 0.8)))
+        oy = max(0.0, min(vh, ty + uy * over + random.uniform(-0.8, 0.8)))
+        page.mouse.move(ox, oy)
+        time.sleep(random.uniform(0.014, 0.028))
+        page.mouse.move((ox + tx) * 0.5, (oy + ty) * 0.5)
+        time.sleep(random.uniform(0.010, 0.022))
+
+    page.mouse.move(tx, ty)
+    _cursor_positions[id(page)] = (tx, ty)
+
+
 def _human_click(page, target) -> None:
-    """Click via a curved, jittered mouse path rather than an instant synthetic click."""
+    """Click via stateful human cursor motion to a randomized interior point of target."""
     try:
         box = target.bounding_box()
     except Exception:
@@ -348,30 +689,131 @@ def _human_click(page, target) -> None:
         target.click(timeout=5000)
         return
     try:
-        cx = float(box['x']) + float(box['width']) / 2.0
-        cy = float(box['y']) + float(box['height']) / 2.0
+        bx = float(box['x'])
+        by = float(box['y'])
+        w = float(box['width'])
+        h = float(box['height'])
+        if w > 8.0 and h > 8.0:
+            tx = bx + w * random.uniform(0.25, 0.75)
+            ty = by + h * random.uniform(0.25, 0.75)
+        else:
+            tx = bx + w / 2.0
+            ty = by + h / 2.0
     except Exception:
         target.click(timeout=5000)
         return
-    vp = page.viewport_size
-    if not isinstance(vp, dict) or not vp.get('width') or not vp.get('height'):
-        vp = {'width': 1280, 'height': 720}
-    start_x = max(0.0, min(float(vp['width']), cx + random.uniform(-120, 120)))
-    start_y = max(0.0, min(float(vp['height']), cy + random.uniform(-90, 90)))
-    c1_x = start_x + random.uniform(-40, 40)
-    c1_y = start_y + random.uniform(-30, 30)
-    c2_x = cx + random.uniform(-30, 30)
-    c2_y = cy + random.uniform(-25, 25)
-    steps = 18
-    page.mouse.move(start_x, start_y)
-    for i in range(1, steps + 1):
-        t = i / steps
-        # Cubic Bezier: P0 -> C1 -> C2 -> P1
-        x = (1 - t) ** 3 * start_x + 3 * (1 - t) ** 2 * t * c1_x + 3 * (1 - t) * t ** 2 * c2_x + t ** 3 * cx
-        y = (1 - t) ** 3 * start_y + 3 * (1 - t) ** 2 * t * c1_y + 3 * (1 - t) * t ** 2 * c2_y + t ** 3 * cy
-        page.mouse.move(x + random.uniform(-0.6, 0.6), y + random.uniform(-0.6, 0.6))
-        time.sleep(0.006)
-    page.mouse.click(cx, cy)
+
+    _human_move_to(page, tx, ty)
+    time.sleep(random.uniform(0.03, 0.08))
+    page.mouse.down()
+    time.sleep(random.uniform(0.045, 0.115))
+    page.mouse.up()
+
+
+def _human_type(
+    page,
+    target,
+    text: str,
+    *,
+    clear_existing: bool = True,
+    multiline_shift_enter: bool = True,
+) -> None:
+    """Focus target humanly and type text with jittered cadence and Shift+Enter newlines."""
+    try:
+        box = target.bounding_box()
+    except Exception:
+        target.fill(text, timeout=5000)
+        return
+    if not isinstance(box, dict):
+        target.fill(text, timeout=5000)
+        return
+
+    _human_click(page, target)
+    time.sleep(random.uniform(0.12, 0.28))
+
+    if clear_existing:
+        page.keyboard.press('Control+a')
+        time.sleep(random.uniform(0.05, 0.12))
+        page.keyboard.press('Backspace')
+        time.sleep(random.uniform(0.08, 0.18))
+
+    if not text:
+        return
+
+    has_non_bmp = any(ord(c) > 0xFFFF for c in text)
+    if len(text) > 240 or has_non_bmp:
+        # Type a short leading BMP prefix humanly when safe, then insert remainder quickly
+        prefix_len = 0
+        for ch in text[:12]:
+            if ord(ch) > 0xFFFF or ch == '\n':
+                break
+            prefix_len += 1
+        if prefix_len > 0 and '\n' not in text[prefix_len:]:
+            for ch in text[:prefix_len]:
+                page.keyboard.type(ch, delay=0)
+                time.sleep(random.uniform(0.045, 0.11))
+            time.sleep(random.uniform(0.06, 0.14))
+            page.keyboard.insert_text(text[prefix_len:])
+        else:
+            page.keyboard.insert_text(text)
+        return
+
+    lines = text.split('\n')
+    for line_idx, line in enumerate(lines):
+        for ch in line:
+            page.keyboard.type(ch, delay=0)
+            delay = random.uniform(0.042, 0.115)
+            if ch in ' .,!?;:':
+                delay += random.uniform(0.08, 0.22)
+            if random.random() < 0.03:
+                delay += random.uniform(0.16, 0.38)
+            time.sleep(delay)
+        if line_idx < len(lines) - 1:
+            if multiline_shift_enter:
+                page.keyboard.press('Shift+Enter')
+            else:
+                page.keyboard.press('Enter')
+            time.sleep(random.uniform(0.10, 0.22))
+
+
+def _inertial_scroll(page, direction: str, pixels: int) -> None:
+    """Perform ease-out inertial mouse wheel scroll pulses with SPA container fallback."""
+    if direction == 'top':
+        page.evaluate('window.scrollTo({top: 0, behavior: "smooth"})')
+        return
+    if direction == 'bottom':
+        page.evaluate('window.scrollTo({top: document.body.scrollHeight, behavior: "smooth"})')
+        return
+
+    sign = 1 if direction == 'down' else -1
+    before_y = int(page.evaluate('Math.round(window.scrollY)') or 0)
+    n_steps = max(6, min(14, max(1, pixels // 75)))
+    raw_weights = [math.sin(math.pi * (i + 0.5) / n_steps) ** 0.8 for i in range(n_steps)]
+    total_w = sum(raw_weights) or 1.0
+    sent = 0
+    for idx, w in enumerate(raw_weights):
+        if idx == n_steps - 1:
+            chunk = pixels - sent
+        else:
+            chunk = max(1, int(round(pixels * (w / total_w))))
+            sent += chunk
+        if chunk != 0:
+            page.mouse.wheel(0, sign * chunk)
+        time.sleep(random.uniform(0.018, 0.042))
+
+    time.sleep(0.12)
+    mid_y = int(page.evaluate('Math.round(window.scrollY)') or 0)
+    if mid_y == before_y:
+        delta = sign * pixels
+        page.evaluate(f'''() => {{
+            window.scrollBy(0, {delta});
+            const el = document.scrollingElement || document.documentElement;
+            if (el) el.scrollTop += {delta};
+            for (const sel of ['ytd-app', 'main', '[role="main"]']) {{
+                const c = document.querySelector(sel);
+                if (c && c.scrollHeight > c.clientHeight) c.scrollTop += {delta};
+            }}
+        }}''')
 
 
 def _run_browser_task(
@@ -413,7 +855,7 @@ def _run_browser_task(
             except Exception:
                 pass
 
-            target.fill(text, timeout=5000)
+            _human_type(page, target, text, clear_existing=True, multiline_shift_enter=False)
 
             # Verification of written input
             try:
@@ -494,6 +936,62 @@ def fill_element(parameters: Dict[str, Any]) -> Tuple[bool, str]:
     return _run_browser_task(url, 'fill', selector=selector, text=text)
 
 
+def browser_scroll(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
+    """Scrolls the active live Chrome tab (or target URL) up/down/top/bottom with inertial wheel pulses."""
+    params = parameters if isinstance(parameters, dict) else kwargs
+    raw_url = (params.get('url') or '').strip() if params else ''
+    direction = str((params.get('direction') or 'down') if params else 'down').strip().casefold()
+    if direction not in ('down', 'up', 'top', 'bottom'):
+        return False, "direction must be 'down', 'up', 'top', or 'bottom'"
+    try:
+        pixels = int(params.get('pixels', 650)) if params else 650
+    except (TypeError, ValueError):
+        return False, 'pixels must be an integer'
+    pixels = max(50, min(pixels, 5000))
+
+    target_url = ''
+    if raw_url:
+        target_url = _resolve_app_target(raw_url)
+        is_valid, validation_error = _validate_url(target_url)
+        if not is_valid:
+            return False, validation_error
+
+    try:
+        state = _get_or_create_state()
+        if not target_url:
+            context = _acquire_context(state, allow_launch=False)
+            pages = list(getattr(context, 'pages', []) or [])
+            if not pages:
+                return False, 'No open browser tab to scroll'
+            page = state.get('page') if state.get('page') in pages else pages[-1]
+            for candidate in pages:
+                try:
+                    if candidate.evaluate('document.hasFocus()'):
+                        page = candidate
+                        break
+                except Exception:
+                    continue
+        else:
+            page = _ensure_page(state, target_url)
+            try:
+                page.bring_to_front()
+            except Exception:
+                pass
+
+        before_y = int(page.evaluate('Math.round(window.scrollY)') or 0)
+        _inertial_scroll(page, direction, pixels)
+        time.sleep(0.18)
+        after_y = int(page.evaluate('''() => Math.round(Math.max(
+            window.scrollY || 0,
+            (document.scrollingElement && document.scrollingElement.scrollTop) || 0,
+            ...['ytd-app', 'main', '[role="main"]'].map(s => (document.querySelector(s) && document.querySelector(s).scrollTop) || 0)
+        ))''') or 0)
+        return True, f"Scrolled {direction} on '{page.title()}' ({before_y}px -> {after_y}px)"
+    except Exception as error:
+        logger.exception('browser_scroll failed')
+        return False, f'browser_scroll failed: {type(error).__name__}'
+
+
 def get_accessibility_snapshot(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
     """
     Extracts a compact, clean, token-efficient ARIA Accessibility Tree snapshot.
@@ -544,6 +1042,119 @@ def get_accessibility_snapshot(parameters: Optional[Dict[str, Any]] = None, **kw
     except Exception as error:
         logger.exception("Failed to extract accessibility snapshot")
         return False, f"Accessibility snapshot failed: {type(error).__name__}"
+
+
+def _resolve_active_page(page: Any = None):
+    """Resolve explicit page, active session page, or live persistent context page."""
+    if page is not None:
+        return page
+    state = _get_or_create_state()
+    p = state.get('page')
+    if p is not None:
+        try:
+            if not p.is_closed():
+                return p
+        except Exception:
+            pass
+    runtime = _persistent_runtime or state
+    ctx = runtime.get('context') if isinstance(runtime, dict) else None
+    if _is_context_alive(ctx):
+        pages = list(getattr(ctx, 'pages', []) or [])
+        for cand in pages:
+            try:
+                if cand.evaluate('document.hasFocus()'):
+                    return cand
+            except Exception:
+                continue
+        if pages:
+            return pages[-1]
+    return None
+
+
+def get_browser_observation(page: Any = None, *, max_chars: int = 800) -> Dict[str, Any]:
+    """Return structured sanitized observation of the current browser page for ReAct/adapters."""
+    empty = {
+        'url': '',
+        'title': '',
+        'visible_text_snippet': '',
+        'login_required': False,
+        'popup_detected': False,
+    }
+    target_page = _resolve_active_page(page)
+    if target_page is None:
+        return empty
+
+    try:
+        url = str(getattr(target_page, 'url', '') or '')
+    except Exception:
+        url = ''
+    try:
+        title = str(target_page.title() or '')
+    except Exception:
+        title = ''
+
+    try:
+        dom_info = target_page.evaluate(
+            """(maxLen) => {
+                const isVisible = (el) => {
+                    if (!el) return false;
+                    const st = window.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 2 && r.height > 2;
+                };
+                const rawText = (document.body && (document.body.innerText || document.body.textContent)) || '';
+                const snippet = rawText.replace(/\\s+/g, ' ').trim().slice(0, Math.max(200, maxLen * 2));
+                const hasPw = Array.from(document.querySelectorAll('input[type="password"]')).some(isVisible);
+                const hasUser = Array.from(document.querySelectorAll('input#username, input[name="session_key"], input[name="username"]')).some(isVisible);
+                const hasWaSearch = Array.from(document.querySelectorAll('[role="textbox"][data-tab="3"], [aria-label="Search or start a new chat"]')).some(isVisible);
+                const hasWaQr = !hasWaSearch && (
+                    Array.from(document.querySelectorAll('canvas[aria-label*="Scan"], [data-ref] canvas')).some(isVisible) ||
+                    /use whatsapp on your computer|link a device|steps to log in|log in with phone number/i.test(rawText)
+                );
+                const hasModal = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).some(isVisible);
+                return {
+                    snippet,
+                    hasPw,
+                    hasUser,
+                    hasWaQr,
+                    hasModal,
+                    rawHead: rawText.slice(0, 1500),
+                };
+            }""",
+            max_chars,
+        )
+    except Exception:
+        dom_info = {}
+
+    raw_snippet = str(dom_info.get('snippet') or '') if isinstance(dom_info, dict) else ''
+    clean_snippet = sanitize_content(raw_snippet)[:max_chars]
+    lower_url = url.casefold()
+    raw_head = str(dom_info.get('rawHead') or '').casefold() if isinstance(dom_info, dict) else ''
+
+    login_url_tokens = ('/login', '/checkpoint', '/authwall', '/uas/login', '/accounts/login', '/challenge')
+    login_text_tokens = (
+        'log in to instagram',
+        'sign in to linkedin',
+        'join linkedin',
+        'sign up to see photos',
+        'use whatsapp on your computer',
+        'log in with phone number',
+    )
+    login_required = bool(
+        any(tok in lower_url for tok in login_url_tokens)
+        or (isinstance(dom_info, dict) and (dom_info.get('hasPw') or dom_info.get('hasUser') or dom_info.get('hasWaQr')))
+        or any(tok in raw_head for tok in login_text_tokens)
+    )
+    popup_detected = bool(isinstance(dom_info, dict) and dom_info.get('hasModal'))
+
+    return {
+        'url': url,
+        'title': sanitize_content(title)[:200],
+        'visible_text_snippet': clean_snippet,
+        'login_required': login_required,
+        'popup_detected': popup_detected,
+    }
 
 
 def web_search(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
@@ -662,81 +1273,25 @@ APP_WEB_ALIASES = {
 
 def _ensure_cdp_page(url: str):
     """
-    Guarantees the AURA automation browser (dedicated profile, CDP port 9222) is
-    running and returns the attached Playwright driver/browser/page for the given
-    URL inside a single `with sync_playwright()` block owned by the caller.
-    This browser is the ONLY one the browser agent can drive: it has a real,
-    logged-in profile and remote-debugging enabled. The default Chrome profile
-    cannot expose CDP (Chrome >=136 hardens it), so never fall back to it.
-    Returns None when the browser cannot be made available.
+    Guarantees the AURA automation Chrome browser (Patchright persistent profile or
+    attached CDP :9222) is running and returns (driver, browser, context, page).
     """
-    from playwright.sync_api import sync_playwright  # noqa: PLC0415
-    endpoint = 'http://127.0.0.1:9222'
-
-    def _connect(driver, url):
-        drv = driver
-        browser = drv.chromium.connect_over_cdp(endpoint, timeout=4000)
-        context = browser.contexts[0] if browser.contexts else browser.new_context()
-        host = url.split('//')[-1].split('/')[0]
-        # Prefer an ALREADY-LOADED tab (the app mounted, not /login and not a
-        # freshly-opened still-loading page) so actions are instant and never
-        # run against a half-booted SPA.
-        for page in context.pages:
-            try:
-                if host in page.url and '/login' not in page.url:
-                    return browser, context, page
-            except Exception:
-                continue
-        for page in context.pages:
-            try:
-                if host in page.url:
-                    return browser, context, page
-            except Exception:
-                continue
-        page = context.new_page()
+    state = _get_or_create_state()
+    context = _acquire_context(state, allow_launch=True)
+    page = _select_tab_for_url(context, url)
+    if page is None:
+        pages = list(getattr(context, 'pages', []) or [])
+        if pages and len(pages) == 1 and (pages[0].url or '') in ('', 'about:blank', 'chrome://newtab/'):
+            page = pages[0]
+        else:
+            page = context.new_page()
         page.goto(url, timeout=20000, wait_until='domcontentloaded')
-        return browser, context, page
-
-    try:
-        driver = sync_playwright().start()
-        try:
-            browser, context, page = _connect(driver, url)
-            return driver, browser, context, page
-        except Exception:
-            driver.stop()
-            raise
-    except Exception as first_error:
-        # Launch the AURA automation browser (visible) with its own profile so
-        # the login and CDP port persist, then retry once.
-        chrome_bin = shutil.which('chrome')
-        if not chrome_bin and os.name == 'nt':
-            for c in (os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
-                      os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
-                      os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe")):
-                if os.path.isfile(c):
-                    chrome_bin = c
-                    break
-        if not chrome_bin:
-            raise first_error
-        aura_profile = str(Path(__file__).resolve().parent.parent.parent / 'data' / 'aura_browser_profile')
-        try:
-            os.makedirs(aura_profile, exist_ok=True)
-        except Exception:
-            pass
-        subprocess.Popen(
-            [chrome_bin, '--user-data-dir=' + aura_profile,
-             '--remote-debugging-port=9222', '--no-first-run', url],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(30):  # up to ~15s for Chrome to open the port
-            time.sleep(0.5)
-            driver = sync_playwright().start()
-            try:
-                browser, context, page = _connect(driver, url)
-                return driver, browser, context, page
-            except Exception:
-                driver.stop()
-                continue
-        raise RuntimeError('AURA automation browser did not open the CDP port')
+    else:
+        if url and not _urls_same_app(page.url, url):
+            page.goto(url, timeout=20000, wait_until='domcontentloaded')
+    state['page'] = page
+    state['requested_url'] = url
+    return state.get('driver'), state.get('browser'), context, page
 
 
 def _resolve_app_target(raw: str) -> str:
@@ -839,19 +1394,18 @@ def open_browser(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple
     app_name = (params.get('app_name') or 'Chrome').strip() if params else 'Chrome'
     lower = app_name.casefold()
 
-    # 1. Reuse an already-running Chrome via CDP instead of spawning a new one.
+    # 1. Reuse or launch the persistent Patchright Chrome context for Chrome requests.
     if 'chrome' in lower:
         try:
-            from playwright.sync_api import sync_playwright
-            with sync_playwright() as p:
-                browser = p.chromium.connect_over_cdp("http://127.0.0.1:9222", timeout=2000)
-                if browser.contexts:
-                    pages = browser.contexts[0].pages
-                    page = pages[0] if pages else browser.contexts[0].new_page()
-                    page.bring_to_front()
-                return True, f"{app_name} is already open and focused"
+            state = _get_or_create_state()
+            context = _acquire_context(state, allow_launch=True)
+            pages = list(getattr(context, 'pages', []) or [])
+            page = pages[0] if pages else context.new_page()
+            page.bring_to_front()
+            state['page'] = page
+            return True, f"{app_name} is open and focused"
         except Exception as e:
-            logger.debug("Browser already running via CDP? %s", type(e).__name__)
+            logger.debug("Persistent Patchright Chrome check failed: %s", type(e).__name__)
 
     # 2. Resolve a real executable, then launch it.
     candidates = []
@@ -901,23 +1455,22 @@ def focus_browser_tab(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> 
     if not tab_query:
         return False, "tab_query parameter required for focus_browser_tab"
 
-    # Strategy 1: Playwright connect_over_cdp
+    # Strategy 1: Reuse persistent Patchright / CDP context if open
     try:
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as p:
-            browser = p.chromium.connect_over_cdp("http://127.0.0.1:9222", timeout=2000)
-            for context in browser.contexts:
-                for page in context.pages:
-                    try:
-                        title = page.title() or ''
-                        url = page.url or ''
-                        if tab_query.lower() in title.lower() or tab_query.lower() in url.lower():
-                            page.bring_to_front()
-                            return True, f"Focused tab matching '{tab_query}' (title: '{title}') via CDP"
-                    except Exception:
-                        continue
+        state = _get_or_create_state()
+        context = _acquire_context(state, allow_launch=False)
+        for page in list(getattr(context, 'pages', []) or []):
+            try:
+                title = page.title() or ''
+                url = page.url or ''
+                if tab_query.lower() in title.lower() or tab_query.lower() in url.lower():
+                    page.bring_to_front()
+                    state['page'] = page
+                    return True, f"Focused tab matching '{tab_query}' (title: '{title}') via CDP"
+            except Exception:
+                continue
     except Exception as e:
-        logger.debug("CDP tab focus unavailable: %s; falling back to UIAutomation", e)
+        logger.debug("CDP/Patchright tab focus unavailable: %s; falling back to UIAutomation", e)
 
     # Strategy 2: Windows UIAutomation fallback
     try:
@@ -1036,166 +1589,740 @@ def _cdp_page(app_url: str):
 
 
 def _close_cdp(driver) -> None:
-    """Stops the Playwright driver (and its browser connection)."""
+    """Stops an ephemeral Playwright driver without shutting down the shared persistent runtime."""
+    if driver is None:
+        return
+    if _persistent_runtime is not None and driver is _persistent_runtime.get('driver'):
+        return
     try:
         driver.stop()
     except Exception:
         pass
 
 
-def send_web_message(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
-    """
-    Sends a message inside a WEB messaging application (WhatsApp Web, Telegram
-    Web, Messenger, ...) by driving the real page DOM in the visible automation
-    browser: opens the app, searches the contact in the app's OWN search box,
-    opens the chat, types the message in the app's composer and presses Enter.
-    Success is claimed only when the outgoing message bubble is observed in the
-    open conversation. Parameters: app_name, contact, text. Optional:
-    recipient_control_name (kept for contract compatibility), search_bar_name,
-    message_box_name.
-    """
-    params = parameters if isinstance(parameters, dict) else kwargs
-    app_name = (params.get('app_name') or '').strip()
-    contact = (params.get('contact') or '').strip()
-    text = (params.get('text') or '').strip()
+_SOCIAL_PLATFORM_URLS = {
+    'whatsapp': 'https://web.whatsapp.com',
+    'linkedin': 'https://www.linkedin.com/messaging/',
+    'instagram': 'https://www.instagram.com/direct/inbox/',
+    'telegram': 'https://web.telegram.org',
+    'discord': 'https://discord.com/app',
+    'messenger': 'https://www.messenger.com',
+    'facebook': 'https://www.facebook.com/messages/',
+}
 
-    if not app_name or not contact or not text:
-        return False, 'send_web_message requires app_name, contact and text'
 
-    url = _resolve_app_target(app_name)
-    is_valid, validation_error = _validate_url(url)
-    if not is_valid:
-        return False, validation_error
+def _normalize_social_platform(platform: str) -> str:
+    raw = (platform or '').strip().casefold()
+    raw = re.sub(r'\s+', ' ', raw)
+    if raw in ('whatsapp', 'whatsapp web', 'wa'):
+        return 'whatsapp'
+    if raw in ('linkedin', 'linkedin messaging', 'linkedin web'):
+        return 'linkedin'
+    if raw in ('instagram', 'instagram direct', 'instagram dm', 'instagram web', 'ig'):
+        return 'instagram'
+    if raw in ('telegram', 'telegram web'):
+        return 'telegram'
+    if raw in ('discord', 'discord web'):
+        return 'discord'
+    if raw in ('messenger', 'facebook messenger'):
+        return 'messenger'
+    if raw in ('facebook', 'facebook web', 'fb'):
+        return 'facebook'
+    if raw.endswith(' web'):
+        raw = raw[:-4].strip()
+    return raw
 
-    driver = None
-    try:
-        driver, browser, context, page = _cdp_page(url)
-        page.bring_to_front()
+
+def _dismiss_web_overlays(page, labels: Tuple[str, ...] = ('Not now', 'Not Now', 'Continue', 'Close', 'Use here', 'Dismiss')) -> None:
+    """Safely dismiss notification/consent prompts without disturbing compose dialogs."""
+    for label in labels:
         try:
-            page.wait_for_load_state('domcontentloaded', timeout=15000)
+            btn = page.get_by_role('button', name=label, exact=False)
+            if btn.count() and btn.first.is_visible():
+                _human_click(page, btn.first)
+                page.wait_for_timeout(350)
+        except Exception:
+            continue
+
+
+def _first_visible_locator(page, selectors: List[str], *, timeout_s: float = 10.0, dismiss_overlays: bool = False):
+    """Poll multiple selectors (ARIA/CSS) and return the first visible locator."""
+    deadline = time.monotonic() + max(0.5, timeout_s)
+    while time.monotonic() < deadline:
+        for sel in selectors:
+            try:
+                loc = page.locator(sel).first
+                if loc.count() and loc.is_visible():
+                    return loc
+            except Exception:
+                continue
+        if dismiss_overlays:
+            _dismiss_web_overlays(page)
+        page.wait_for_timeout(450)
+    return None
+
+
+def _web_result(
+    *,
+    ok: bool,
+    status: str,
+    platform: str,
+    recipient: str,
+    observed_url: str = '',
+    error: Optional[str] = None,
+    detail: str = '',
+) -> Dict[str, Any]:
+    res = {
+        'ok': ok,
+        'status': status,
+        'platform': platform,
+        'recipient': recipient,
+        'observed_url': observed_url,
+        'error': error,
+    }
+    if detail:
+        res['detail'] = detail
+    return res
+
+
+def _is_platform_login_required(page, platform: str) -> Tuple[bool, Dict[str, Any]]:
+    obs = get_browser_observation(page)
+    url_l = (obs.get('url') or '').casefold()
+    if obs.get('login_required'):
+        return True, obs
+    if platform == 'linkedin':
+        if any(tok in url_l for tok in ('/login', '/checkpoint', '/authwall', '/uas/login')):
+            return True, obs
+    elif platform == 'instagram':
+        if any(tok in url_l for tok in ('/accounts/login', '/challenge')):
+            return True, obs
+    return False, obs
+
+
+def _send_whatsapp_web_message(page, recipient: str, message: str) -> Dict[str, Any]:
+    _dismiss_web_overlays(page, ('Not now', 'Continue', 'Close', 'Use here'))
+
+    search = _first_visible_locator(
+        page,
+        [
+            '[role="textbox"][data-tab="3"]',
+            '[aria-label="Search or start a new chat"]',
+            'div[contenteditable="true"][data-tab="3"]',
+        ],
+        timeout_s=18.0,
+        dismiss_overlays=True,
+    )
+    if search is None:
+        login_req, obs = _is_platform_login_required(page, 'whatsapp')
+        if login_req:
+            return _web_result(
+                ok=False,
+                status='login_required',
+                platform='whatsapp',
+                recipient=recipient,
+                observed_url=obs.get('url', getattr(page, 'url', '')),
+                error='whatsapp login required in AURA Chrome profile (scan QR code once)',
+            )
+        return _web_result(
+            ok=False,
+            status='search_not_found',
+            platform='whatsapp',
+            recipient=recipient,
+            observed_url=getattr(page, 'url', ''),
+            error='Could not find the search box inside WhatsApp Web.',
+        )
+
+    _human_type(page, search, recipient, clear_existing=True, multiline_shift_enter=False)
+    page.wait_for_timeout(1300)
+
+    safe_contact = recipient.replace('"', '\\"')
+    chat = page.locator(f'[role="row"]:has([title="{safe_contact}"]), [role="listitem"]:has([title="{safe_contact}"])').first
+    clicked_chat = False
+    try:
+        chat.wait_for(state='visible', timeout=10000)
+        _human_click(page, chat)
+        clicked_chat = True
+    except Exception:
+        try:
+            alt = page.locator('[role="row"]', has_text=recipient).first
+            alt.wait_for(state='visible', timeout=5000)
+            _human_click(page, alt)
+            clicked_chat = True
+        except Exception:
+            clicked_chat = False
+
+    if not clicked_chat:
+        return _web_result(
+            ok=False,
+            status='recipient_not_found',
+            platform='whatsapp',
+            recipient=recipient,
+            observed_url=getattr(page, 'url', ''),
+            error=f'Contact "{recipient}" not found in WhatsApp chat search results.',
+        )
+
+    page.wait_for_timeout(1200)
+    composer = _first_visible_locator(
+        page,
+        [
+            'footer [role="textbox"][data-tab="10"]',
+            '[role="textbox"][data-tab="10"]',
+            '[aria-label="Type a message"]',
+            'footer div[contenteditable="true"]',
+        ],
+        timeout_s=10.0,
+    )
+    if composer is None:
+        return _web_result(
+            ok=False,
+            status='composer_not_found',
+            platform='whatsapp',
+            recipient=recipient,
+            observed_url=getattr(page, 'url', ''),
+            error='Message composer not found in WhatsApp Web; the chat may not have opened.',
+        )
+
+    _human_type(page, composer, message, clear_existing=True, multiline_shift_enter=True)
+    page.wait_for_timeout(350)
+
+    sent_norm = message.replace('\n', ' ').strip().casefold()
+    for _ in range(3):
+        try:
+            page.keyboard.press('Enter')
+        except Exception:
+            pass
+        for _ in range(12):
+            page.wait_for_timeout(700)
+            try:
+                out_containers = page.locator('[data-testid="msg-container"]:has([data-testid="tail-out"])')
+                if out_containers.count():
+                    last_body = out_containers.last.locator('[data-testid="selectable-text"], .copyable-text').last
+                    last_text = last_body.inner_text() if last_body.count() else ''
+                    if sent_norm and sent_norm in last_text.replace('\n', ' ').strip().casefold():
+                        return _web_result(
+                            ok=True,
+                            status='sent',
+                            platform='whatsapp',
+                            recipient=recipient,
+                            observed_url=getattr(page, 'url', ''),
+                            detail=f'Message sent to {recipient} on whatsapp and verified in the conversation.',
+                        )
+                draft_now = composer.inner_text() or ''
+                if sent_norm and sent_norm not in draft_now.replace('\n', ' ').strip().casefold():
+                    return _web_result(
+                        ok=True,
+                        status='sent',
+                        platform='whatsapp',
+                        recipient=recipient,
+                        observed_url=getattr(page, 'url', ''),
+                        detail=f'Message sent to {recipient} on whatsapp and verified (composer accepted it).',
+                    )
+            except Exception:
+                continue
+        try:
+            _human_click(page, composer)
+            page.wait_for_timeout(200)
+        except Exception:
+            pass
+
+    return _web_result(
+        ok=False,
+        status='send_unconfirmed',
+        platform='whatsapp',
+        recipient=recipient,
+        observed_url=getattr(page, 'url', ''),
+        error='Message was typed into WhatsApp composer but could not be confirmed as sent.',
+    )
+
+
+def _send_linkedin_web_message(page, recipient: str, message: str) -> Dict[str, Any]:
+    if '/messaging' not in (getattr(page, 'url', '') or '').casefold():
+        try:
+            page.goto('https://www.linkedin.com/messaging/', timeout=20000, wait_until='domcontentloaded')
             page.wait_for_timeout(1200)
         except Exception:
             pass
 
-        # WhatsApp opens a notification prompt on a fresh profile. Dismiss it.
-        for label in ('Not now', 'Continue', 'Close'):
+    login_req, obs = _is_platform_login_required(page, 'linkedin')
+    if login_req:
+        return _web_result(
+            ok=False,
+            status='login_required',
+            platform='linkedin',
+            recipient=recipient,
+            observed_url=obs.get('url', getattr(page, 'url', '')),
+            error='linkedin login required in AURA Chrome profile',
+        )
+
+    _dismiss_web_overlays(page, ('Not now', 'Dismiss', 'Close'))
+
+    # Try existing conversation search first
+    opened_chat = False
+    search = _first_visible_locator(
+        page,
+        [
+            'input#search-conversations',
+            'input[aria-label*="Search messages"]',
+            'input[placeholder*="Search messages"]',
+        ],
+        timeout_s=8.0,
+        dismiss_overlays=True,
+    )
+    if search is not None:
+        _human_type(page, search, recipient, clear_existing=True, multiline_shift_enter=False)
+        page.wait_for_timeout(1200)
+        for row_sel in (
+            'li.msg-conversation-listitem',
+            'li.msg-conversations-container__pillar',
+            'a[href*="/messaging/thread/"]',
+        ):
             try:
-                button = page.get_by_role('button', name=label, exact=False)
-                if button.count():
-                    button.first.click(timeout=2000)
-                    page.wait_for_timeout(400)
+                match = page.locator(row_sel, has_text=recipient).first
+                if match.count() and match.is_visible():
+                    _human_click(page, match)
+                    opened_chat = True
+                    break
             except Exception:
                 continue
 
-        # 1. Locate the app's SEARCH box (in-page, never the browser chrome).
-        # WhatsApp Web is an SPA: the search box mounts only after the app has
-        # booted, so poll patiently and re-dismiss the notification dialog.
-        search = page.locator('[role="textbox"][data-tab="3"], [aria-label="Search or start a new chat"]').first
-        search_found = False
-        for _ in range(20):  # up to ~20s
+    # Fallback: compose new message dialog
+    if not opened_chat:
+        compose_btn = _first_visible_locator(
+            page,
+            [
+                'button[aria-label*="Compose"]',
+                'a[href*="/messaging/compose/"]',
+                'button:has-text("New message")',
+            ],
+            timeout_s=4.0,
+        )
+        if compose_btn is not None:
+            _human_click(page, compose_btn)
+            page.wait_for_timeout(800)
+            to_input = _first_visible_locator(
+                page,
+                [
+                    'input.msg-connections-typeahead__search-field',
+                    'input[aria-label*="Type a name"]',
+                    'input[placeholder*="Type a name"]',
+                ],
+                timeout_s=6.0,
+            )
+            if to_input is not None:
+                _human_type(page, to_input, recipient, clear_existing=True, multiline_shift_enter=False)
+                page.wait_for_timeout(1200)
+                pick = _first_visible_locator(
+                    page,
+                    [
+                        f'.msg-connections-typeahead__search-result:has-text("{recipient}")',
+                        f'[role="option"]:has-text("{recipient}")',
+                    ],
+                    timeout_s=5.0,
+                )
+                if pick is not None:
+                    _human_click(page, pick)
+                    opened_chat = True
+
+    if not opened_chat:
+        login_req2, obs2 = _is_platform_login_required(page, 'linkedin')
+        if login_req2:
+            return _web_result(
+                ok=False,
+                status='login_required',
+                platform='linkedin',
+                recipient=recipient,
+                observed_url=obs2.get('url', getattr(page, 'url', '')),
+                error='linkedin login required in AURA Chrome profile',
+            )
+        return _web_result(
+            ok=False,
+            status='recipient_not_found',
+            platform='linkedin',
+            recipient=recipient,
+            observed_url=getattr(page, 'url', ''),
+            error=f'Recipient "{recipient}" not found in LinkedIn Messaging.',
+        )
+
+    page.wait_for_timeout(900)
+    composer = _first_visible_locator(
+        page,
+        [
+            'div.msg-form__contenteditable[contenteditable="true"]',
+            'div[role="textbox"][aria-label*="Write a message"]',
+            'div.msg-form__msg-content-container [contenteditable="true"]',
+        ],
+        timeout_s=8.0,
+    )
+    if composer is None:
+        return _web_result(
+            ok=False,
+            status='composer_not_found',
+            platform='linkedin',
+            recipient=recipient,
+            observed_url=getattr(page, 'url', ''),
+            error='LinkedIn message composer not found.',
+        )
+
+    _human_type(page, composer, message, clear_existing=True, multiline_shift_enter=True)
+    page.wait_for_timeout(350)
+
+    send_btn = _first_visible_locator(
+        page,
+        [
+            'button.msg-form__send-button[type="submit"]',
+            'button[type="submit"]:has-text("Send")',
+            'button[aria-label="Send"]',
+        ],
+        timeout_s=3.0,
+    )
+    if send_btn is not None:
+        _human_click(page, send_btn)
+    else:
+        page.keyboard.press('Enter')
+
+    sent_norm = message.replace('\n', ' ').strip().casefold()
+    for _ in range(10):
+        page.wait_for_timeout(600)
+        try:
+            draft_now = (composer.inner_text() or '').replace('\n', ' ').strip().casefold()
+            if not draft_now or (sent_norm and sent_norm not in draft_now):
+                return _web_result(
+                    ok=True,
+                    status='sent',
+                    platform='linkedin',
+                    recipient=recipient,
+                    observed_url=getattr(page, 'url', ''),
+                    detail=f'Message sent to {recipient} on linkedin and verified.',
+                )
+            msg_bodies = page.locator('.msg-s-event-listitem__body')
+            if msg_bodies.count():
+                last_txt = (msg_bodies.last.inner_text() or '').replace('\n', ' ').strip().casefold()
+                if sent_norm and sent_norm in last_txt:
+                    return _web_result(
+                        ok=True,
+                        status='sent',
+                        platform='linkedin',
+                        recipient=recipient,
+                        observed_url=getattr(page, 'url', ''),
+                        detail=f'Message sent to {recipient} on linkedin and verified in thread.',
+                    )
+        except Exception:
+            continue
+
+    return _web_result(
+        ok=False,
+        status='send_unconfirmed',
+        platform='linkedin',
+        recipient=recipient,
+        observed_url=getattr(page, 'url', ''),
+        error='Message was typed into LinkedIn composer but dispatch could not be confirmed.',
+    )
+
+
+def _send_instagram_web_message(page, recipient: str, message: str) -> Dict[str, Any]:
+    if '/direct/' not in (getattr(page, 'url', '') or '').casefold():
+        try:
+            page.goto('https://www.instagram.com/direct/inbox/', timeout=20000, wait_until='domcontentloaded')
+            page.wait_for_timeout(1200)
+        except Exception:
+            pass
+
+    login_req, obs = _is_platform_login_required(page, 'instagram')
+    if login_req:
+        return _web_result(
+            ok=False,
+            status='login_required',
+            platform='instagram',
+            recipient=recipient,
+            observed_url=obs.get('url', getattr(page, 'url', '')),
+            error='instagram login required in AURA Chrome profile',
+        )
+
+    _dismiss_web_overlays(page, ('Not Now', 'Not now', 'Close'))
+
+    opened_chat = False
+    for row_sel in ('[role="listitem"]', '[role="button"]', 'a[href*="/direct/t/"]'):
+        try:
+            cand = page.locator(row_sel, has_text=recipient).first
+            if cand.count() and cand.is_visible():
+                _human_click(page, cand)
+                opened_chat = True
+                break
+        except Exception:
+            continue
+
+    if not opened_chat:
+        new_msg_btn = _first_visible_locator(
+            page,
+            [
+                '[aria-label="New message"]',
+                '[aria-label*="New message"]',
+                'button:has-text("Send message")',
+                'div[role="button"]:has-text("Send message")',
+            ],
+            timeout_s=6.0,
+            dismiss_overlays=True,
+        )
+        if new_msg_btn is not None:
+            _human_click(page, new_msg_btn)
+            page.wait_for_timeout(800)
+            query_box = _first_visible_locator(
+                page,
+                [
+                    '[role="dialog"] input[name="queryBox"]',
+                    '[role="dialog"] input[placeholder*="Search"]',
+                    'input[name="queryBox"]',
+                ],
+                timeout_s=6.0,
+            )
+            if query_box is not None:
+                _human_type(page, query_box, recipient, clear_existing=True, multiline_shift_enter=False)
+                page.wait_for_timeout(1400)
+                user_row = _first_visible_locator(
+                    page,
+                    [
+                        f'[role="dialog"] [role="button"]:has-text("{recipient}")',
+                        f'[role="dialog"] [role="checkbox"]:has-text("{recipient}")',
+                        f'[role="dialog"] label:has-text("{recipient}")',
+                    ],
+                    timeout_s=6.0,
+                )
+                if user_row is not None:
+                    _human_click(page, user_row)
+                    page.wait_for_timeout(500)
+                    chat_btn = _first_visible_locator(
+                        page,
+                        [
+                            '[role="dialog"] [role="button"]:has-text("Chat")',
+                            '[role="dialog"] button:has-text("Chat")',
+                            '[role="dialog"] [role="button"]:has-text("Next")',
+                        ],
+                        timeout_s=5.0,
+                    )
+                    if chat_btn is not None:
+                        _human_click(page, chat_btn)
+                        opened_chat = True
+
+    if not opened_chat:
+        login_req2, obs2 = _is_platform_login_required(page, 'instagram')
+        if login_req2:
+            return _web_result(
+                ok=False,
+                status='login_required',
+                platform='instagram',
+                recipient=recipient,
+                observed_url=obs2.get('url', getattr(page, 'url', '')),
+                error='instagram login required in AURA Chrome profile',
+            )
+        return _web_result(
+            ok=False,
+            status='recipient_not_found',
+            platform='instagram',
+            recipient=recipient,
+            observed_url=getattr(page, 'url', ''),
+            error=f'Recipient "{recipient}" not found in Instagram Direct.',
+        )
+
+    page.wait_for_timeout(1000)
+    composer = _first_visible_locator(
+        page,
+        [
+            'div[role="textbox"][aria-label="Message"]',
+            'div[role="textbox"][contenteditable="true"]',
+            'textarea[placeholder*="Message"]',
+        ],
+        timeout_s=8.0,
+    )
+    if composer is None:
+        return _web_result(
+            ok=False,
+            status='composer_not_found',
+            platform='instagram',
+            recipient=recipient,
+            observed_url=getattr(page, 'url', ''),
+            error='Instagram Direct message composer not found.',
+        )
+
+    _human_type(page, composer, message, clear_existing=True, multiline_shift_enter=True)
+    page.wait_for_timeout(350)
+
+    sent_norm = message.replace('\n', ' ').strip().casefold()
+    send_btn = _first_visible_locator(
+        page,
+        [
+            'div[role="button"]:has-text("Send")',
+            'button:has-text("Send")',
+        ],
+        timeout_s=2.0,
+    )
+    if send_btn is not None:
+        _human_click(page, send_btn)
+    else:
+        page.keyboard.press('Enter')
+
+    for _ in range(10):
+        page.wait_for_timeout(600)
+        try:
+            draft_now = ''
             try:
-                if search.count() and search.is_visible():
-                    search_found = True
-                    break
+                draft_now = composer.inner_text() or ''
             except Exception:
-                pass
-            for label in ('Not now', 'Continue', 'Close'):
-                try:
-                    button = page.get_by_role('button', name=label, exact=False)
-                    if button.count():
-                        button.first.click(timeout=1500)
-                        page.wait_for_timeout(300)
-                except Exception:
-                    continue
+                draft_now = composer.input_value() or ''
+            draft_norm = draft_now.replace('\n', ' ').strip().casefold()
+            if not draft_norm or (sent_norm and sent_norm not in draft_norm):
+                return _web_result(
+                    ok=True,
+                    status='sent',
+                    platform='instagram',
+                    recipient=recipient,
+                    observed_url=getattr(page, 'url', ''),
+                    detail=f'Message sent to {recipient} on instagram and verified.',
+                )
+            grid_items = page.locator('[role="grid"] [role="row"]')
+            if grid_items.count():
+                last_txt = (grid_items.last.inner_text() or '').replace('\n', ' ').strip().casefold()
+                if sent_norm and sent_norm in last_txt:
+                    return _web_result(
+                        ok=True,
+                        status='sent',
+                        platform='instagram',
+                        recipient=recipient,
+                        observed_url=getattr(page, 'url', ''),
+                        detail=f'Message sent to {recipient} on instagram and verified in thread.',
+                    )
+        except Exception:
+            continue
+
+    return _web_result(
+        ok=False,
+        status='send_unconfirmed',
+        platform='instagram',
+        recipient=recipient,
+        observed_url=getattr(page, 'url', ''),
+        error='Message was typed into Instagram composer but dispatch could not be confirmed.',
+    )
+
+
+def _send_web_message_impl(platform: str, recipient: str, message: str, **kwargs) -> Dict[str, Any]:
+    """Unified web social messaging implementation returning structured M2 contract dict."""
+    global _last_web_message_result
+    norm_platform = _normalize_social_platform(platform)
+    recipient_clean = (recipient or '').strip()
+    message_clean = (message or '').strip()
+
+    if not norm_platform or not recipient_clean or not message_clean:
+        res = _web_result(
+            ok=False,
+            status='invalid_input',
+            platform=norm_platform or (platform or '').strip(),
+            recipient=recipient_clean,
+            error='send_web_message requires app_name, contact and text',
+        )
+        _last_web_message_result = res
+        return res
+
+    url = _SOCIAL_PLATFORM_URLS.get(norm_platform) or _resolve_app_target(platform)
+    is_valid, validation_error = _validate_url(url)
+    if not is_valid:
+        res = _web_result(
+            ok=False,
+            status='invalid_url',
+            platform=norm_platform,
+            recipient=recipient_clean,
+            error=validation_error,
+        )
+        _last_web_message_result = res
+        return res
+
+    driver = None
+    try:
+        driver, _browser, _context, page = _cdp_page(url)
+        try:
+            page.bring_to_front()
+        except Exception:
+            pass
+        try:
+            page.wait_for_load_state('domcontentloaded', timeout=15000)
             page.wait_for_timeout(1000)
-        if not search_found:
-            _close_cdp(driver)
-            return False, ('Could not find the search box inside %s. '
-                           'The app may not be logged in. Open it and scan the QR/login code once, then retry.' % app_name)
-        try:
-            search.click(timeout=4000)
         except Exception:
             pass
-        try:
-            search.fill('')
-        except Exception:
-            pass
-        page.wait_for_timeout(500)
-        search.type(contact, delay=45)
-        page.wait_for_timeout(1500)
 
-        # 2. Click the chat for this exact contact (title attribute match).
-        chat = page.locator('[role="row"]:has([title="%s"]), [role="listitem"]:has([title="%s"])' % (contact, contact)).first
-        try:
-            chat.wait_for(state='visible', timeout=12000)
-            chat.click(timeout=5000)
-        except Exception:
-            # Fall back to a row whose accessible text starts with the contact.
-            try:
-                alt = page.locator('[role="row"]', has_text=contact).first
-                alt.wait_for(state='visible', timeout=5000)
-                alt.click(timeout=5000)
-            except Exception:
-                _close_cdp(driver)
-                return False, 'Contact "%s" not found in %s chat search results.' % (contact, app_name)
-        page.wait_for_timeout(1500)
-
-        # 3. Locate the app's COMPOSER (in-page) and type the message.
-        composer = page.locator('[role="textbox"][data-tab="10"], [aria-label="Type a message"], div[contenteditable="true"]').first
-        try:
-            composer.wait_for(state='visible', timeout=10000)
-            composer.click(timeout=4000)
-            page.wait_for_timeout(300)
-        except Exception:
-            _close_cdp(driver)
-            return False, 'Message composer not found in %s; the chat may not have opened.' % app_name
-        try:
-            composer.fill('')
-        except Exception:
-            pass
-        composer.type(text, delay=35)
-        page.wait_for_timeout(400)
-
-        # 4. Send and TRUTHFULLY verify. Two independent confirmations count as
-        # success: (a) the outgoing bubble appears with the sent text, or (b) the
-        # app itself clears the composer after Enter - WhatsApp only clears the
-        # composer when the message has been accepted into the conversation.
-        sent_text = text.replace('\n', ' ').strip().casefold()
-        for attempt in range(3):
-            try:
-                page.keyboard.press('Enter')
-            except Exception:
-                pass
-            for _ in range(15):
-                page.wait_for_timeout(800)
-                try:
-                    out_containers = page.locator('[data-testid="msg-container"]:has([data-testid="tail-out"])')
-                    if out_containers.count():
-                        last_body = out_containers.last.locator('[data-testid="selectable-text"], .copyable-text').last
-                        last_text = last_body.inner_text() if last_body.count() else ''
-                        if sent_text and sent_text in last_text.replace('\n', ' ').strip().casefold():
-                            _close_cdp(driver)
-                            return True, ('Message sent to %s on %s and verified in the conversation.' % (contact, app_name))
-                    # Draft cleared by the app after Enter = message accepted.
-                    draft_now = composer.inner_text() or ''
-                    if sent_text not in draft_now.replace('\n', ' ').strip().casefold():
-                        _close_cdp(driver)
-                        return True, ('Message sent to %s on %s and verified (composer accepted it).' % (contact, app_name))
-                except Exception:
-                    continue
-            # Enter may have missed; refocus and try again.
-            try:
-                composer.click(timeout=2000)
-                page.wait_for_timeout(200)
-            except Exception:
-                pass
-        _close_cdp(driver)
-        return False, ('Message was typed into the %s composer but could not be confirmed as sent. '
-                       'Nothing was claimed as delivered.' % app_name)
+        if norm_platform == 'whatsapp':
+            res = _send_whatsapp_web_message(page, recipient_clean, message_clean)
+        elif norm_platform == 'linkedin':
+            res = _send_linkedin_web_message(page, recipient_clean, message_clean)
+        elif norm_platform == 'instagram':
+            res = _send_instagram_web_message(page, recipient_clean, message_clean)
+        else:
+            login_req, obs = _is_platform_login_required(page, norm_platform)
+            if login_req:
+                res = _web_result(
+                    ok=False,
+                    status='login_required',
+                    platform=norm_platform,
+                    recipient=recipient_clean,
+                    observed_url=obs.get('url', getattr(page, 'url', '')),
+                    error=f'{norm_platform} login required in AURA Chrome profile',
+                )
+            else:
+                res = _web_result(
+                    ok=False,
+                    status='unsupported_platform',
+                    platform=norm_platform,
+                    recipient=recipient_clean,
+                    observed_url=obs.get('url', getattr(page, 'url', '')),
+                    error=f'No web DOM adapter implemented for platform "{norm_platform}".',
+                )
+        _last_web_message_result = res
+        return res
     except Exception as error:
-        _close_cdp(driver)
         logger.exception('send_web_message failed')
-        return False, 'send_web_message failed: %s' % type(error).__name__
+        res = _web_result(
+            ok=False,
+            status='error',
+            platform=norm_platform,
+            recipient=recipient_clean,
+            error=f'send_web_message failed: {type(error).__name__}',
+        )
+        _last_web_message_result = res
+        return res
+    finally:
+        _close_cdp(driver)
+
+
+def send_web_message(
+    parameters_or_platform: Optional[Union[Dict[str, Any], str]] = None,
+    recipient: Optional[str] = None,
+    message: Optional[str] = None,
+    **kwargs,
+) -> Union[Tuple[bool, str], Dict[str, Any]]:
+    """
+    Dual-signature social web messaging adapter (WhatsApp Web, LinkedIn Messaging, Instagram Direct).
+
+    - Legacy TOOL_REGISTRY / control_plane mode (dict first arg or `app_name` kwarg):
+      returns `Tuple[bool, str]`.
+    - M2 contract mode (`send_web_message(platform, recipient, message)`):
+      returns `{ok, status, platform, recipient, observed_url, error}`.
+    """
+    is_legacy = isinstance(parameters_or_platform, dict) or (
+        parameters_or_platform is None and 'app_name' in kwargs
+    )
+    if is_legacy:
+        params = parameters_or_platform if isinstance(parameters_or_platform, dict) else kwargs
+        app_name = (params.get('app_name') or '').strip()
+        contact = (params.get('contact') or '').strip()
+        text = (params.get('text') or '').strip()
+        if not app_name or not contact or not text:
+            return False, 'send_web_message requires app_name, contact and text'
+        res = _send_web_message_impl(app_name, contact, text)
+        if res['ok']:
+            return True, res.get('detail') or f"Message sent to {contact} on {res['platform']} and verified."
+        return False, res.get('error') or f"send_web_message failed ({res['status']})"
+
+    platform = parameters_or_platform if isinstance(parameters_or_platform, str) else kwargs.get('platform', '')
+    rec = recipient if recipient is not None else kwargs.get('recipient', '')
+    msg = message if message is not None else kwargs.get('message', '')
+    return _send_web_message_impl(platform, rec, msg, **kwargs)
 
 
 class BrowserAgent:
@@ -1203,6 +2330,9 @@ class BrowserAgent:
     Standard Object-Oriented Specialist Provider.
     Structurally satisfies IBrowserToolProvider Protocol (PEP 544).
     """
+    def get_browser_observation(self, max_chars: int = 800) -> Dict[str, Any]:
+        return get_browser_observation(max_chars=max_chars)
+
     def navigate_and_read(self, url: str) -> Dict[str, Any]:
         success, result = navigate_and_read({'url': url})
         return {'success': success, 'content': result}
@@ -1237,16 +2367,30 @@ class BrowserAgent:
         success, result = focus_browser_tab({'tab_query': tab_query, 'browser': browser})
         return {'success': success, 'result': result}
 
-    def send_web_message(self, app_name: str, contact: str, text: str, recipient_control_name: str = "") -> Dict[str, Any]:
-        success, result = send_web_message({'app_name': app_name, 'contact': contact, 'text': text,
-                                            'recipient_control_name': recipient_control_name})
+    def browser_scroll(self, url: Optional[str] = None, direction: str = 'down', pixels: int = 650) -> Dict[str, Any]:
+        success, result = browser_scroll({'url': url, 'direction': direction, 'pixels': pixels})
         return {'success': success, 'result': result}
+
+    def send_web_message(self, app_name: str, contact: str, text: str, recipient_control_name: str = "") -> Dict[str, Any]:
+        res = _send_web_message_impl(app_name, contact, text, recipient_control_name=recipient_control_name)
+        msg = res.get('detail') or (f"Message sent to {contact} on {res['platform']}." if res['ok'] else (res.get('error') or res['status']))
+        return {
+            'success': res['ok'],
+            'result': msg,
+            'ok': res['ok'],
+            'status': res['status'],
+            'platform': res['platform'],
+            'recipient': res['recipient'],
+            'observed_url': res['observed_url'],
+            'error': res['error'],
+        }
 
 
 TOOL_REGISTRY = {
     'navigate_and_read': navigate_and_read,
     'browser_click': click_element,
     'browser_fill': fill_element,
+    'browser_scroll': browser_scroll,
     'get_accessibility_snapshot': get_accessibility_snapshot,
     'web_search': web_search,
     'open_url': open_url,

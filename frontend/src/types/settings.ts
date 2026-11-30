@@ -25,6 +25,11 @@ export interface VoiceLanguageSettings {
   outputDeviceId: string;
   pushToTalkKey: string;
   speechRate: 'natural' | 'faster' | 'slower';
+  wakeWordEnabled?: boolean;
+  aecEnabled?: boolean;
+  bargeInEnabled?: boolean;
+  proactiveCompanionEnabled?: boolean;
+  proactiveScreenContextConsent?: boolean;
 }
 
 export interface PrivacySecuritySettings {

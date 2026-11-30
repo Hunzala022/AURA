@@ -2,6 +2,8 @@
 Optimized for high-performance non-blocking verification without unbounded recursive disk scans.
 """
 import hashlib
+import json
+import os
 from pathlib import Path
 
 MAX_DIR_DEEP_HASH_FILES = 100
@@ -129,10 +131,11 @@ def verify_action(tool, params, result, before=None):
         # non-None payload alone: a tuple like (False, "window not found") is a
         # FAILURE. Fail closed unless the observable success flag is truthy.
         if tool in ('send_message', 'send_web_message', 'read_latest_message', 'open_url', 'open_browser',
-                    'navigate_and_read', 'browser_click', 'browser_fill', 'focus_browser_tab',
+                    'navigate_and_read', 'browser_click', 'browser_fill', 'browser_scroll', 'focus_browser_tab',
                     'type_in_window', 'click_ui_element', 'click_at_coordinates', 'read_ui_tree',
                     'verify_window', 'web_search', 'get_accessibility_snapshot',
-                    'research_web', 'fetch_source', 'vision_locate_element'):
+                    'research_web', 'fetch_source', 'vision_locate_element',
+                    'add_reminder', 'list_reminders', 'cancel_reminder'):
             if isinstance(result, tuple) and len(result) >= 1:
                 return bool(result[0])
             if isinstance(result, dict):
@@ -144,3 +147,140 @@ def verify_action(tool, params, result, before=None):
         return result is not None
     except Exception:
         return False
+
+
+_BROWSER_OBS_TOOLS = frozenset({
+    'open_url', 'browser_click', 'browser_fill', 'browser_scroll',
+    'navigate_and_read', 'get_accessibility_snapshot', 'send_web_message',
+    'focus_browser_tab',
+})
+_UI_OBS_TOOLS = frozenset({
+    'click_ui_element', 'click_at_coordinates', 'type_in_window',
+    'open_application', 'read_ui_tree', 'verify_window', 'send_message',
+    'vision_locate_element',
+})
+_VISUAL_DIFF_TOOLS = frozenset({
+    'click_ui_element', 'click_at_coordinates', 'type_in_window',
+    'open_application', 'browser_click', 'browser_fill',
+})
+
+
+def _safe_sanitize(text, max_len=400):
+    raw = str(text or '')
+    try:
+        from core.sanitization import sanitize_content
+        raw = sanitize_content(raw)
+    except Exception:
+        pass
+    return raw[:max_len]
+
+
+def _passive_foreground_title():
+    if os.name != 'nt':
+        return ''
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return ''
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return ''
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        return _safe_sanitize(buf.value, 200)
+    except Exception:
+        return ''
+
+
+def capture_pre_action_observation(tool, params):
+    """Best-effort in-memory pre-action screenshot for SSIM diffing (no disk writes, no HITL)."""
+    if tool not in _VISUAL_DIFF_TOOLS:
+        return None
+    try:
+        from agents.vision_agent import _take_screenshot
+        shot = _take_screenshot()
+        if shot:
+            return {'pre_screenshot': shot}
+    except Exception:
+        pass
+    return None
+
+
+def capture_post_action_observation(tool, params, success, output, pre_state=None):
+    """Capture bounded, sanitized browser DOM, passive UIA, and in-memory SSIM observations."""
+    obs = {}
+    params = params if isinstance(params, dict) else {}
+
+    if tool in _BROWSER_OBS_TOOLS:
+        try:
+            from agents.browser_agent import get_browser_observation, get_accessibility_snapshot
+            b_obs = get_browser_observation(max_chars=500)
+            if isinstance(b_obs, dict) and (b_obs.get('url') or b_obs.get('title') or b_obs.get('visible_text_snippet')):
+                obs['url'] = _safe_sanitize(b_obs.get('url', ''), 300)
+                obs['title'] = _safe_sanitize(b_obs.get('title', ''), 200)
+                obs['login_required'] = bool(b_obs.get('login_required'))
+                obs['popup_detected'] = bool(b_obs.get('popup_detected'))
+                snippet = _safe_sanitize(b_obs.get('visible_text_snippet', ''), 400)
+                if snippet:
+                    obs['visible_text_snippet'] = snippet
+                if (not success or obs['popup_detected']) and tool in ('browser_click', 'browser_fill', 'open_url', 'send_web_message'):
+                    try:
+                        aria_ok, aria_text = get_accessibility_snapshot({})
+                        if aria_ok and aria_text:
+                            obs['aria_snippet'] = _safe_sanitize(aria_text, 400)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    if tool in _UI_OBS_TOOLS:
+        fg_title = _passive_foreground_title()
+        if fg_title:
+            obs['foreground_window'] = fg_title
+        win_title = str(params.get('window_title') or params.get('app_name') or '').strip()
+        if win_title:
+            try:
+                from agents.os_agent import _find_window, _iter_visible_controls
+                win = _find_window(win_title, timeout=0.4, activate=False)
+                if win is not None:
+                    try:
+                        obs['target_window'] = _safe_sanitize(getattr(win, 'Name', win_title), 200)
+                    except Exception:
+                        obs['target_window'] = _safe_sanitize(win_title, 200)
+                    controls = []
+                    for _idx, child, _rect in _iter_visible_controls(win, max_depth=3):
+                        try:
+                            cname = (getattr(child, 'Name', '') or '').strip()
+                        except Exception:
+                            cname = ''
+                        if cname:
+                            controls.append(_safe_sanitize(cname, 60))
+                        if len(controls) >= 8:
+                            break
+                    if controls:
+                        obs['visible_controls'] = controls
+            except Exception:
+                pass
+
+    if isinstance(pre_state, dict) and pre_state.get('pre_screenshot'):
+        try:
+            from agents.vision_agent import verify_visual_state
+            vis_ok, vis_raw = verify_visual_state({'pre_screenshot': pre_state['pre_screenshot']})
+            if vis_ok and vis_raw:
+                vdata = json.loads(vis_raw)
+                if isinstance(vdata, dict):
+                    obs['visual_diff'] = {
+                        'changed': bool(vdata.get('changed')),
+                        'change_type': str(vdata.get('change_type', 'UNKNOWN')),
+                        'similarity_score': vdata.get('similarity_score'),
+                        'changed_area_percentage': vdata.get('changed_area_percentage'),
+                    }
+        except Exception:
+            pass
+
+    if not success and output is not None:
+        obs['error'] = _safe_sanitize(output, 300)
+
+    return obs

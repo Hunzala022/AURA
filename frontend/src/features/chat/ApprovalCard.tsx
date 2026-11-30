@@ -143,7 +143,23 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
         </p>
       </div>
 
-      {/* 3. Target Path / Resource Token */}
+      {/* 3. Strict Recipient Confirmation Preview (SEND_MESSAGE) or Target Resource Token */}
+      {approvalRequest.actionType === 'SEND_MESSAGE' && (
+        <div className="p-3 rounded-xl bg-[#0B0D11] border border-[#D98938]/25 space-y-2 text-xs">
+          {approvalRequest.parameters?.map((p, i) => (
+            <div key={i} className="flex items-start justify-between gap-3">
+              <span className="text-[11px] font-mono text-slate-400 shrink-0">{p.label}:</span>
+              <span className={clsx(
+                'text-right break-words max-w-[75%]',
+                p.label.toLowerCase().includes('recipient') ? 'font-semibold text-slate-100' : 'text-slate-300'
+              )}>
+                {p.value}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {approvalRequest.target && (
         <div className="p-2.5 rounded-xl bg-[#0B0D11] border border-white/[0.06] flex items-center justify-between gap-2 group/target">
           <div className="flex items-center gap-2 min-w-0">

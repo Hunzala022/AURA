@@ -25,6 +25,8 @@ MODEL_NAME = os.environ.get("AURA_MODEL_NAME", "aura-qwen:q4")
 IS_OLLAMA = ":11434" in AURA_INFERENCE_URL
 
 DEFAULT_TIMEOUT = 180
+_PROPS_CACHE_TTL = 5.0
+_props_cache: tuple[float, dict[str, Any]] | None = None
 
 
 def _open(request: urllib.request.Request, timeout: float):
@@ -41,7 +43,7 @@ def _post_json(path: str, payload: dict, timeout: float = DEFAULT_TIMEOUT) -> di
         method="POST",
     )
     with _open(request, timeout) as response:
-        raw = response.read(1_048_576)
+        raw = response.read(1_048_577)
     if len(raw) > 1_048_576:
         raise ValueError("Oversized inference response")
     return json.loads(raw)
@@ -78,7 +80,7 @@ def _ollama_arguments(schema: dict | None, temperature: float, num_predict: int)
 
 
 def chat_json(
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     *,
     schema: dict | None = None,
     timeout: float = DEFAULT_TIMEOUT,
@@ -127,7 +129,12 @@ def strip_reasoning(content: str) -> str:
     return re.sub(r"<think(?:ing)?>.*?</think(?:ing)?>", "", content, flags=re.DOTALL).strip()
 
 
-def multimodal_messages(text: str, image_b64: str) -> list[dict]:
+def multimodal_messages(
+    text: str,
+    image_b64: str,
+    *,
+    mime_type: str = "image/png",
+) -> list[dict[str, Any]]:
     """Build a vision request compatible with either local backend.
 
     Ollama expects an ``images`` list on the message; llama-server expects
@@ -135,14 +142,52 @@ def multimodal_messages(text: str, image_b64: str) -> list[dict]:
     local mmproj file to actually accept images.
     """
     if IS_OLLAMA:
-        return [{"role": "user", "content": text, "images": [image_b64]}]
+        raw_b64 = image_b64.split(";base64,", 1)[1] if image_b64.startswith("data:") and ";base64," in image_b64 else image_b64
+        return [{"role": "user", "content": text, "images": [raw_b64]}]
+    image_url = image_b64 if image_b64.startswith("data:") else f"data:{mime_type};base64,{image_b64}"
     return [{
         "role": "user",
         "content": [
             {"type": "text", "text": text},
-            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + image_b64}},
+            {"type": "image_url", "image_url": {"url": image_url}},
         ],
     }]
+
+
+def get_server_props(timeout: float = 1.5, force_refresh: bool = False) -> dict[str, Any]:
+    """Query llama-server ``GET /props`` with a short TTL cache; never raises."""
+    global _props_cache
+    if IS_OLLAMA:
+        return {}
+    now = time.monotonic()
+    if not force_refresh and _props_cache is not None and now < _props_cache[0]:
+        return _props_cache[1]
+    try:
+        request = urllib.request.Request(AURA_INFERENCE_URL + "/props", method="GET")
+        with _open(request, timeout) as response:
+            if response.status != 200:
+                return {}
+            raw = response.read(1_048_577)
+        if len(raw) > 1_048_576:
+            return {}
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            _props_cache = (now + _PROPS_CACHE_TTL, data)
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def supports_vision(timeout: float = 1.5, force_refresh: bool = False) -> bool:
+    """Return True when the active local inference endpoint supports multimodal vision."""
+    if IS_OLLAMA:
+        return os.environ.get("AURA_VLM_GROUNDING", "0").strip().lower() in ("1", "true", "yes", "on")
+    props = get_server_props(timeout=timeout, force_refresh=force_refresh)
+    modalities = props.get("modalities")
+    if isinstance(modalities, dict):
+        return bool(modalities.get("vision"))
+    return False
 
 
 def available() -> bool:

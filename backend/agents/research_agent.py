@@ -857,7 +857,7 @@ def search_files_by_content(parameters: Dict[str, Any]) -> Tuple[bool, str]:
     """
     root_dir = parameters.get("directory", "")
     query = parameters.get("query", "")
-    extension = parameters.get("extension", ".txt")
+    extension = parameters.get("extension") or "*"
 
     if not query:
         return False, "Missing query parameter."
@@ -1114,6 +1114,35 @@ def research_web(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple
                 hrefs.append({'title': title, 'url': href, 'snippet': snippet})
                 if len(hrefs) >= max_sources:
                     break
+            # Guard against off-topic Bing promo/community sidebars on bot-challenged requests
+            q_terms = [t for t in re.findall(r'[a-z0-9]{3,}', query.casefold()) if t not in ('the', 'for', 'and', 'with', 'docs', 'documentation')]
+            if hrefs and q_terms:
+                if not any(any(t in (h['title'] + ' ' + h['url'] + ' ' + h['snippet']).casefold() for t in q_terms) for h in hrefs):
+                    hrefs = []
+        except Exception:
+            hrefs = []
+
+    # Engine 2.5: DuckDuckGo Lite (text-first HTML, rarely bot-challenged compared to /html/)
+    if not hrefs:
+        try:
+            from bs4 import BeautifulSoup
+            lite_resp = requests.post(
+                'https://lite.duckduckgo.com/lite/',
+                data={'q': q},
+                headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36',
+                         'Accept-Language': 'en-US,en'},
+                timeout=15,
+            )
+            if lite_resp.status_code == 200:
+                lsoup = BeautifulSoup(lite_resp.text, 'html.parser')
+                for link in lsoup.select('a.result-link'):
+                    href = link.get('href') or ''
+                    title = link.get_text(' ', strip=True)
+                    if not href or not title:
+                        continue
+                    hrefs.append({'title': title, 'url': href, 'snippet': ''})
+                    if len(hrefs) >= max_sources:
+                        break
         except Exception:
             hrefs = []
 
@@ -1134,6 +1163,7 @@ def research_web(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple
         except Exception:
             hrefs = []
 
+    q_lower = query.casefold()
     rows = []
     for row in hrefs:
         url = row['url']
@@ -1144,10 +1174,14 @@ def research_web(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple
         url = _decode_bing_redirect(url)
         if not url.startswith(('http://', 'https://')):
             continue
+        dom = _domain(url)
+        # Filter off-topic promo widgets (e.g. Bing sidebar TikTok promo links on non-TikTok queries)
+        if 'tiktok.com' in dom and 'tiktok' not in q_lower:
+            continue
         rows.append({
             'title': row['title'][:200],
             'url': url,
-            'domain': _domain(url),
+            'domain': dom,
             'icon': _source_icon(url),
             'snippet': row['snippet'][:300],
         })

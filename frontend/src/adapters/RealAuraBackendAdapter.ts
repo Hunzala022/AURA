@@ -154,7 +154,7 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
         lower.trim()
       );
     const actionVerb =
-      /\b(open|kholo?|kholna|launch|start|chalao|send|bhejo?|bhejna|message|delete|hatao|erase|write|likho?|type|create|banao|download|search|dhoondo|read|parho|click|close|rename|copy|move|scan|list|show|focus|summarize|extract)\b/i;
+      /\b(open|kholo?|kholna|launch|start|chalao|send|bhejo?|bhejna|message|delete|hatao|erase|write|likho?|type|create|banao|download|search|dhoondo|read|parho|click|close|rename|copy|move|scan|list|show|focus|summarize|extract|scroll|neeche|upar|switch|locate|screenshot|capture)\b/i;
     const isActionOrTask = actionVerb.test(lower) && (!startsWithQuestion || hasConcreteTarget);
 
     // Fast conversational route ONLY for pure dialogue/greetings/questions
@@ -389,10 +389,14 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
               { label: 'Path', value: String(item.parameters?.path || 'Target item'), isSensitive: true },
             ],
         irreversible: item.irreversible ?? true,
-        irreversibilityNotice: 'This action permanently removes the selected item.',
+        irreversibilityNotice:
+          item.irreversibilityNotice ||
+          (item.actionType === 'SEND_MESSAGE'
+            ? 'External messages cannot be automatically recalled once dispatched.'
+            : 'This action permanently removes or modifies the selected target.'),
         isBlockedByPolicy: item.isBlockedByPolicy ?? false,
-        createdAt: item.timestamp || new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 300000).toISOString(),
+        createdAt: item.timestamp || item.createdAt || new Date().toISOString(),
+        expiresAt: item.expiresAt || new Date(Date.now() + 300000).toISOString(),
       }));
     } catch {
       return [];
@@ -447,26 +451,56 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
 
   private toAuraEvent(e: any): AuraEvent {
     const kind: string = e.kind || 'task.state';
+    const taskId = e.task_id ?? e.taskId ?? 'default';
+    const roleFor = (agent?: string): SpecialistRole => {
+      switch (agent) {
+        case 'browser_agent': return 'browser';
+        case 'comm_agent': return 'communication';
+        case 'os_agent': return 'file_os';
+        case 'research_agent': return 'research';
+        default: return 'core';
+      }
+    };
     const base = {
-      id: 'ev_' + (e.sequence ?? Date.now()),
+      id: `ev_${taskId}_${e.sequence ?? Date.now()}`,
       timestamp: e.timestamp ?? new Date().toISOString(),
-      taskId: e.task_id ?? e.taskId ?? 'default',
+      taskId,
     } as any;
     switch (kind) {
       case 'tool.execution':
-        return { ...base, category: 'tool.execution' as any, toolName: e.tool || '', specialistRole: 'core' as any, actionSummary: `Execute ${e.tool || 'step'}` };
+        return {
+          ...base,
+          category: 'tool.execution' as any,
+          toolName: e.tool || '',
+          specialistRole: roleFor(e.agent) as any,
+          actionSummary: e.text ? e.text : `Executed ${e.tool || 'action'}`,
+        };
       case 'tool.verification':
-        return { ...base, category: 'tool.verification' as any, toolName: e.tool || '', isVerified: e.state === 'PASSED', verificationSummary: e.state || '' };
+        return {
+          ...base,
+          category: 'tool.verification' as any,
+          toolName: e.tool || '',
+          isVerified: e.state === 'PASSED' || e.state === 'COMPLETED',
+          verificationSummary: e.text || e.state || '',
+        };
       case 'approval.request':
-        return { ...base, category: 'approval.request' as any, request: { id: e.approval_id || '' } as any };
+        return { ...base, category: 'approval.request' as any, request: { id: e.approval_id || '', title: e.text || 'Approval requested' } as any };
       case 'approval.result':
         return { ...base, category: 'approval.result' as any, result: { decision: e.state || 'APPROVED' } as any };
       case 'agent.status':
-        return { ...base, category: 'agent.status' as any, specialistRole: 'core' as any, agentName: e.agent || '', status: e.state === 'RUNNING' ? 'busy' : 'idle', detail: e.text || '' };
+        return { ...base, category: 'agent.status' as any, specialistRole: roleFor(e.agent) as any, agentName: e.agent || 'agent', status: e.state === 'RUNNING' ? 'busy' : 'idle', detail: e.text || '' };
       case 'task.error':
         return { ...base, category: 'task.error' as any, code: e.state || 'ERROR', message: e.text || 'Task error', isFatal: false };
       default:
-        return { ...base, category: 'task.state' as any, state: e.state || 'RUNNING', progressPercent: 0, currentStepIndex: e.step || 1, totalSteps: 1, message: e.text || '' };
+        return {
+          ...base,
+          category: 'task.state' as any,
+          state: e.state || 'RUNNING',
+          progressPercent: 0,
+          currentStepIndex: e.step || 1,
+          totalSteps: 1,
+          message: e.text ? `${e.state ? `[${e.state}] ` : ''}${e.text}` : `Task state: ${e.state || 'RUNNING'}`,
+        };
     }
   }
 
@@ -542,20 +576,76 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
   async get_settings(): Promise<AuraSettings> {
     try {
       const res = await this.rpcCall<any>('get_settings', {});
-      return {
+      const langMap: Record<string, AuraSettings['voice']['languageMode']> = {
+        english: 'en',
+        roman_urdu: 'roman_urdu',
+        auto: 'auto',
+      };
+      const merged: any = {
         ...this.settingsCache,
         ...res,
+        voice: {
+          ...this.settingsCache.voice,
+          ...(typeof res?.speech_enabled === 'boolean' ? { speechOutputEnabled: res.speech_enabled } : {}),
+          ...(typeof res?.language === 'string' && langMap[res.language] ? { languageMode: langMap[res.language] } : {}),
+          ...(res?.voice === 'female' || res?.voice === 'male' ? { persona: res.voice } : {}),
+          ...(typeof res?.wake_word_enabled === 'boolean' ? { wakeWordEnabled: res.wake_word_enabled } : {}),
+          ...(typeof res?.aec_enabled === 'boolean' ? { aecEnabled: res.aec_enabled } : {}),
+          ...(typeof res?.barge_in_enabled === 'boolean' ? { bargeInEnabled: res.barge_in_enabled } : {}),
+          ...(typeof res?.proactive_companion_enabled === 'boolean' ? { proactiveCompanionEnabled: res.proactive_companion_enabled } : {}),
+          ...(typeof res?.proactive_screen_context_consent === 'boolean' ? { proactiveScreenContextConsent: res.proactive_screen_context_consent } : {}),
+        },
       };
+      this.settingsCache = merged;
+      return merged;
     } catch {
       return JSON.parse(JSON.stringify(this.settingsCache));
     }
   }
 
   async update_settings(partial: Partial<AuraSettings>): Promise<AuraSettings> {
-    try {
-      await this.rpcCall<any>('update_settings', { settings: partial });
-    } catch {}
-    this.settingsCache = { ...this.settingsCache, ...partial };
+    const backendPatch: Record<string, any> = {};
+    if (partial.voice) {
+      if (typeof partial.voice.speechOutputEnabled === 'boolean') {
+        backendPatch.speech_enabled = partial.voice.speechOutputEnabled;
+      }
+      if (partial.voice.languageMode) {
+        backendPatch.language = partial.voice.languageMode === 'en' ? 'english' : partial.voice.languageMode;
+      }
+      if (partial.voice.persona) {
+        backendPatch.voice = partial.voice.persona;
+      }
+      if (typeof partial.voice.wakeWordEnabled === 'boolean') {
+        backendPatch.wake_word_enabled = partial.voice.wakeWordEnabled;
+      }
+      if (typeof partial.voice.aecEnabled === 'boolean') {
+        backendPatch.aec_enabled = partial.voice.aecEnabled;
+      }
+      if (typeof partial.voice.bargeInEnabled === 'boolean') {
+        backendPatch.barge_in_enabled = partial.voice.bargeInEnabled;
+      }
+      if (typeof partial.voice.proactiveCompanionEnabled === 'boolean') {
+        backendPatch.proactive_companion_enabled = partial.voice.proactiveCompanionEnabled;
+      }
+      if (typeof partial.voice.proactiveScreenContextConsent === 'boolean') {
+        backendPatch.proactive_screen_context_consent = partial.voice.proactiveScreenContextConsent;
+      }
+    }
+    let updatedRes: any = null;
+    if (Object.keys(backendPatch).length > 0) {
+      try {
+        updatedRes = await this.rpcCall<any>('update_settings', { settings: backendPatch });
+      } catch {}
+    }
+    this.settingsCache = {
+      ...this.settingsCache,
+      ...partial,
+      ...(updatedRes && typeof updatedRes.speech_enabled === 'boolean' ? { speech_enabled: updatedRes.speech_enabled } : {}),
+      voice: {
+        ...this.settingsCache.voice,
+        ...(partial.voice || {}),
+      },
+    } as any;
     return JSON.parse(JSON.stringify(this.settingsCache));
   }
 

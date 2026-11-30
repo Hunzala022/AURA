@@ -13,6 +13,26 @@ class Tool:
     def execute(self, name, parameters):
         # Air-gapped: no external telemetry. Tool execution is audited by the
         # pipeline, not by a remote tracing SDK.
+        if self.agent == 'proactive_companion':
+            import json
+            from core.proactive_companion import ProactiveCompanion, get_active_companion, set_active_companion
+            comp = get_active_companion()
+            if comp is None:
+                comp = ProactiveCompanion()
+                set_active_companion(comp)
+            if name == 'add_reminder':
+                item = comp.add_reminder(
+                    parameters['message'],
+                    delay_seconds=parameters.get('delay_seconds', 60.0),
+                    due_at=parameters.get('due_at'),
+                )
+                return True, json.dumps(item, ensure_ascii=False)
+            if name == 'list_reminders':
+                return True, json.dumps(comp.list_reminders(), ensure_ascii=False)
+            if name == 'cancel_reminder':
+                ok = comp.cancel_reminder(parameters['reminder_id'])
+                return ok, ('Reminder cancelled.' if ok else f"Reminder '{parameters['reminder_id']}' not found.")
+            raise KeyError(f'Unknown proactive_companion tool: {name}')
         return import_module('agents.' + self.agent).TOOL_REGISTRY[name](parameters)
 TOOLS = {}
 def add(agent, name, required, **optional):
@@ -38,6 +58,7 @@ add('browser_agent', 'focus_browser_tab', 'tab_query', browser=(str, 'Chrome'))
 add('browser_agent','navigate_and_read','url')
 add('browser_agent','browser_click','url selector expected_selector')
 add('browser_agent','browser_fill','url selector',text=(str,...))
+add('browser_agent','browser_scroll','',url=(str | None,None),direction=(str,'down'),pixels=(int,650))
 add('browser_agent','send_web_message','app_name contact text',recipient_control_name=(str | None,None),search_bar_name=(str | None,None),message_box_name=(str | None,None))
 # Fix 6: register the browser agent's real search + accessibility tools so the
 # planner can select them (previously only reachable behind research_web fallback).
@@ -46,11 +67,14 @@ add('browser_agent','get_accessibility_snapshot','url',max_chars=(int,6000))
 add('comm_agent','send_message','app_name contact text recipient_control_name',search_bar_name=(Text,'Search'),message_box_name=(Text,'Type a message'))
 add('comm_agent','read_latest_message','app_name')
 add('research_agent','search_files_by_name','directory pattern')
-add('research_agent','search_files_by_content','directory query',extension=(str,'.txt'))
+add('research_agent','search_files_by_content','directory query',extension=(str,'*'))
 add('research_agent','research_web','query',site=(str,None),max_sources=(int,8))
 add('research_agent','fetch_source','url',max_chars=(int,4000))
 add('vision_agent','vision_locate_element','window_title element_description')
 add('vision_agent','capture_screenshot','output_path')
+add('proactive_companion','add_reminder','message',delay_seconds=(int|float,60),due_at=(float|str|None,None))
+add('proactive_companion','list_reminders','')
+add('proactive_companion','cancel_reminder','reminder_id')
 AGENT_REGISTRY = {}
 for name, tool in TOOLS.items():
     def dispatch(parameters, name=name, tool=tool):

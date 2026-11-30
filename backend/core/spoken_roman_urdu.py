@@ -64,7 +64,7 @@ ROMAN_TO_URDU_LEXICON: Dict[str, str] = {
 
     # Verbs
     'samajh': 'سمجھ', 'samajhta': 'سمجھتا', 'samajhti': 'سمجھتی', 'samajhte': 'سمجھتے',
-    'bol': 'بول', 'bolna': 'بولنا', 'bolta': 'بولta', 'bolti': 'بولتی', 'bolte': 'بولتے', 'bolo': 'بولو',
+    'bol': 'بول', 'bolna': 'بولنا', 'bolta': 'بولتا', 'bolti': 'بولتی', 'bolte': 'بولتے', 'bolo': 'بولو',
     'suno': 'سنو', 'sun': 'سن', 'sunao': 'سناؤ', 'sunte': 'سنتے', 'sunna': 'سننا',
     'sunata': 'سناتا', 'sunati': 'سناتی', 'sunate': 'سناتے',
     'batao': 'بتاؤ', 'bataiye': 'بتائیے', 'bata': 'بتا', 'batana': 'بتانا',
@@ -112,7 +112,25 @@ ROMAN_TO_URDU_LEXICON: Dict[str, str] = {
     'ginti': 'گنتی', 'awaaz': 'آواز', 'awaz': 'آواز', 'number': 'نمبر',
     'madad': 'مدد', 'sawal': 'سوال', 'kaam': 'کام', 'taiyaar': 'تیار', 'tayyar': 'تیار',
     'dimaag': 'دماغ', 'dimagh': 'دماغ', 'baat': 'بات', 'cheez': 'چیز', 'waqt': 'وقت',
-    'line': 'لائن', 'file': 'فائل', 'folder': 'فولڈر', 'desktop': 'ڈیسک ٹاپ', 'downloads': 'ڈاؤنلوڈز'
+    'line': 'لائن', 'file': 'فائل', 'folder': 'فولڈر', 'desktop': 'ڈیسک ٹاپ', 'downloads': 'ڈاؤنلوڈز',
+    # Common Tech & UI Phonetic Spellings
+    'meeting': 'میٹنگ', 'schedule': 'شیڈول', 'message': 'میسج', 'messages': 'میسجز',
+    'chrome': 'کروم', 'browser': 'براؤزر', 'whatsapp': 'واٹس ایپ', 'instagram': 'انسٹاگرام',
+    'linkedin': 'لنکڈ ان', 'screen': 'اسکرین', 'button': 'بٹن', 'click': 'کلک',
+    'approval': 'اپروول', 'approve': 'اپروو', 'window': 'ونڈو', 'windows': 'ونڈوز',
+    'settings': 'سیٹنگز', 'status': 'اسٹیٹس', 'check': 'چیک', 'open': 'اوپن',
+    'close': 'کلوز', 'search': 'سرچ', 'start': 'اسٹارٹ', 'stop': 'اسٹاپ',
+    'update': 'اپڈیٹ', 'email': 'ای میل', 'system': 'سسٹم', 'project': 'پروجیکٹ',
+    'task': 'ٹاسک', 'tasks': 'ٹاسکس', 'error': 'ایرر', 'details': 'ڈیٹیلز',
+    'notification': 'نوٹیفکیشن', 'reminder': 'ریمائنڈر', 'alarm': 'الارم',
+    'voice': 'وائس', 'mic': 'مائیک', 'microphone': 'مائیکروفون', 'speaker': 'اسپیکر',
+    'internet': 'انٹرنیٹ', 'wifi': 'وائی فائی', 'battery': 'بیٹری', 'volume': 'والیوم',
+    'video': 'ویڈیو', 'audio': 'آڈیو', 'document': 'ڈاکومنٹ', 'documents': 'ڈاکومنٹس',
+    'late': 'لیٹ', 'office': 'آفس', 'phone': 'فون', 'call': 'کال',
+    'zaruri': 'ضروری', 'zaroori': 'ضروری', 'ijazat': 'اجازت', 'mehfooz': 'محفوظ',
+    'alfaaz': 'الفاظ', 'faisla': 'فیصلہ', 'ghalat': 'غلط', 'kharab': 'خراب',
+    'mukammal': 'مکمل', 'filhal': 'فی الحال', 'masla': 'مسئلہ', 'zindagi': 'زندگی',
+    'khushgawar': 'خوشگوار', 'mausam': 'موسم', 'subah': 'صبح', 'shaam': 'شام', 'raat': 'رات'
 }
 
 ROMAN_INDICATORS = {

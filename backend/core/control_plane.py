@@ -7,9 +7,12 @@ import requests
 from core.schema import ToolCallSchema
 from core.prompt import BASE_SYSTEM_PROMPT
 from core.tools import AGENT_REGISTRY, TOOLS, validate_parameters
-from core.policy import evaluate_risk, authorize_high_risk_action
+from core.policy import evaluate_risk, authorize_high_risk_action, canonical_message_action_key
 from core.intent_contract import parse_intent, validate_plan_tools
-from core.verification import before_action, verify_action
+from core.verification import (
+    before_action, verify_action,
+    capture_pre_action_observation, capture_post_action_observation,
+)
 from core.sanitization import sanitize_content
 from core.reasoning import ReasoningJudge
 from core import inference
@@ -86,6 +89,7 @@ def _model_request(messages, purpose='plan', *, schema=None):
                 'model': MODEL_NAME,
                 'messages': messages,
                 'stream': True,
+                'stream_options': {'include_usage': True},
                 'temperature': PLAN_OPTIONS.get('temperature', 0),
                 'max_tokens': PLAN_OPTIONS.get('num_predict', 768),
                 'chat_template_kwargs': {'enable_thinking': False},
@@ -97,6 +101,8 @@ def _model_request(messages, purpose='plan', *, schema=None):
             response.raise_for_status()
 
             eval_count = 0
+            usage_prompt = None
+            usage_completion = None
             for line in response.iter_lines():
                 if time.perf_counter() - started > 180:
                     raise TimeoutError('Planning deadline exceeded')
@@ -109,13 +115,26 @@ def _model_request(messages, purpose='plan', *, schema=None):
                 if data_str == '[DONE]':
                     break
                 chunk = json.loads(data_str)
-                delta = chunk.get('choices', [{}])[0].get('delta', {})
+                usage_chunk = chunk.get('usage')
+                if isinstance(usage_chunk, dict):
+                    if usage_chunk.get('prompt_tokens') is not None:
+                        usage_prompt = usage_chunk.get('prompt_tokens')
+                    if usage_chunk.get('completion_tokens') is not None:
+                        usage_completion = usage_chunk.get('completion_tokens')
+                choices = chunk.get('choices') or []
+                delta = (choices[0].get('delta', {}) if choices else {})
                 tok = delta.get('content') or ''
                 if first is None and tok:
                     first = time.perf_counter() - started
                 content += tok
-                eval_count += 1
-            final = {'eval_count': eval_count, 'eval_duration': (time.perf_counter() - started) * 1e9, 'done_reason': 'stop'}
+                if tok:
+                    eval_count += 1
+            final = {
+                'eval_count': usage_completion if usage_completion is not None else eval_count,
+                'prompt_eval_count': usage_prompt,
+                'eval_duration': (time.perf_counter() - started) * 1e9,
+                'done_reason': 'stop',
+            }
         else:
             endpoint = f"{base_url}/api/chat"
             response = requests.post(
@@ -179,10 +198,13 @@ class TaskStateManager:
         return self.plan[self.current_step] if self.current_step<len(self.plan) else None
     def mark_step_complete(self,result):
         self.history.append({'step':self.current_step+1,'result':result});self.current_step+=1
-def generate_plan(prompt_text,memory_context=''):
+def generate_plan(prompt_text, memory_context='', *, execution_trace=None, iteration=1):
     """Model chooses decisions/tools/arguments; compile only derived metadata."""
     from core.planning_proposal import propose
-    return propose(prompt_text,memory_context)
+    try:
+        return propose(prompt_text, memory_context, execution_trace=execution_trace, iteration=iteration)
+    except TypeError:
+        return propose(prompt_text, memory_context)
 
 def _plan_digest(steps):
     """Stable digest of the validated plan that is actually dispatched."""
@@ -251,17 +273,88 @@ def _learn_from_step(tool, params, success=True):
         pass
 
 
-def execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, approval_provider=None, event_sink=None, task_id=None, checkpoint=None):
+_RECOVERABLE_REACT_TOOLS = frozenset({
+    'open_url', 'browser_click', 'browser_fill', 'browser_scroll',
+    'focus_browser_tab', 'get_accessibility_snapshot', 'navigate_and_read',
+    'click_ui_element', 'click_at_coordinates', 'type_in_window',
+    'open_application', 'read_ui_tree', 'vision_locate_element',
+})
+_NON_RECOVERABLE_ERROR_MARKERS = (
+    'ssrf', 'private ip', 'loopback', 'blocked by security policy',
+    'disallowed', 'denied', 'unauthorized', 'unknown tool',
+    'unsupported_attachment', 'invalid url', 'invalid_request',
+    'scheme must be', 'metadata endpoint',
+)
+_FOLLOWUP_ACTION_RE = re.compile(
+    r'\b(click|fill|type|enter|submit|send|reply|message|search|select|choose|press|tap|dismiss|close|accept|login|sign\s+in)\b',
+    re.IGNORECASE,
+)
+
+
+def _is_recoverable_failure(step, params, output, post_obs, intent, iter_num, prior_trace):
+    from core.execution_control import detect_step_stagnation
+    if intent is not None or iter_num >= 8:
+        return False
+    if isinstance(post_obs, dict) and post_obs.get('login_required'):
+        return False
+    if step.tool not in _RECOVERABLE_REACT_TOOLS:
+        return False
+    err_low = str(output or '').casefold()
+    if any(tok in err_low for tok in _NON_RECOVERABLE_ERROR_MARKERS):
+        return False
+    if detect_step_stagnation(prior_trace, step.tool, params, str(output or '')):
+        return False
+    return True
+
+
+def _prompt_requests_followup_action(user_prompt: str, current_tool: str) -> bool:
+    low = (user_prompt or '').casefold()
+    if not _FOLLOWUP_ACTION_RE.search(low):
+        return False
+    if current_tool == 'read_ui_tree' and re.search(r'\b(read|show|list)\b.*\b(ui\s+tree|controls)\b', low) and not re.search(r'\b(click|type|fill|press|send|submit)\b', low):
+        return False
+    if current_tool == 'get_accessibility_snapshot' and re.search(r'\b(accessibility|snapshot|aria)\b', low) and not re.search(r'\b(click|type|fill|press|send|submit)\b', low):
+        return False
+    return True
+
+
+def execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, approval_provider=None, event_sink=None, task_id=None, checkpoint=None, execution_trace=None, iteration=1, approved_tokens=None):
     from agents.browser_agent import browser_session
     with browser_session():
-        return _execute_pipeline(user_prompt,memory_factory=memory_factory,allowed_agents=allowed_agents,
-                                 approval_provider=approval_provider,event_sink=event_sink,task_id=task_id,checkpoint=checkpoint)
+        return _execute_pipeline(
+            user_prompt,
+            memory_factory=memory_factory,
+            allowed_agents=allowed_agents,
+            approval_provider=approval_provider,
+            event_sink=event_sink,
+            task_id=task_id,
+            checkpoint=checkpoint,
+            execution_trace=execution_trace,
+            iteration=iteration,
+            approved_tokens=approved_tokens,
+        )
 
-def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, approval_provider=None, event_sink=None, task_id=None, checkpoint=None):
+def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, approval_provider=None, event_sink=None, task_id=None, checkpoint=None, execution_trace=None, iteration=1, approved_tokens=None):
     """Trusted caller supplies permission scope/dependencies; they are never model fields."""
     start=time.perf_counter()
     user_prompt = sanitize_content(user_prompt or '')
-    result={'decision':None,'status':'ERROR','success':False,'steps':[],'error':None,'warnings':[],'planner':None}
+    try:
+        iter_num = max(1, int(iteration or 1))
+    except Exception:
+        iter_num = 1
+    prior_trace = list(execution_trace) if isinstance(execution_trace, list) else []
+    is_iterative_context = bool(prior_trace) or iter_num > 1
+    result={
+        'decision':None,
+        'status':'ERROR',
+        'success':False,
+        'step_mode':'ITERATIVE' if is_iterative_context else 'BATCH',
+        'is_complete':False,
+        'steps':[],
+        'error':None,
+        'warnings':[],
+        'planner':None,
+    }
     from uuid import uuid4
     from core.application_contracts import ApplicationEvent, EventKind
     from core.approval import ApprovalRequest, ApprovalDecision, request_approval
@@ -318,7 +411,7 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
     except Exception:
         result['warnings'].append('Preference store unavailable')
     try:
-        raw=generate_plan(user_prompt,context)
+        raw=generate_plan(user_prompt,context,execution_trace=prior_trace,iteration=iter_num)
         check('after_planning')
     except ExecutionCancelled:return finish('CANCELLED')
     except Exception:result['planner']={'outcome':'planner_error','stage':'inference'};return finish('PLAN_ERROR','Planner failed')
@@ -337,6 +430,38 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
     result['decision']=plan.decision
     result['planner']={'outcome':('clarify' if plan.decision=='CLARIFY' else plan.decision.lower()),'decision':plan.decision,'stage':'decision'}
 
+    intent=parse_intent(user_prompt)
+    result['intent']={'canonical':intent['canonical'],'clauses':intent['clauses']} if intent else None
+    if intent is not None:
+        result['step_mode']='BATCH'
+    if plan.decision=='NO_ACTION' and intent and any(not c['prohibited'] for c in intent['clauses']):
+        return finish('INVALID_PLAN','Requested operation cannot be completed by NO_ACTION')
+    if plan.decision=='NO_ACTION' and is_iterative_context:
+        has_verified_prior = any(isinstance(t,dict) and t.get('verified') for t in prior_trace)
+        if has_verified_prior:
+            result['step_mode']='ITERATIVE'
+            result['decision']='COMPLETE'
+            result['is_complete']=True
+            return finish('COMPLETED')
+        last_err = ''
+        for t in reversed(prior_trace):
+            if isinstance(t, dict):
+                cand_err = t.get('error') or t.get('observation')
+                if cand_err:
+                    last_err = str(cand_err).strip()
+                    break
+        result['step_mode']='ITERATIVE'
+        result['is_complete']=False
+        fail_msg = (
+            f"Task stopped with NO_ACTION after failed prior step: {last_err}"
+            if last_err else
+            "Task stopped with NO_ACTION after prior steps without any verified success"
+        )
+        return finish('FAILED', fail_msg)
+    if plan.decision!='EXECUTE':
+        result['is_complete']=True
+        return finish(plan.decision)
+
     # If any planned step is HIGH risk, allow the judge its bounded model opinion
     # for the extra assurance (still never authorizes — policy does that).
     try:
@@ -354,11 +479,6 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
                         'confidence':judgment.confidence,'reason':judgment.reason}
     if judgment.verdict == 'FAIL':
         return finish('INVALID_PLAN', f'Reasoning judge rejected plan: {judgment.reason}')
-    intent=parse_intent(user_prompt)
-    result['intent']={'canonical':intent['canonical'],'clauses':intent['clauses']} if intent else None
-    if plan.decision=='NO_ACTION' and intent and any(not c['prohibited'] for c in intent['clauses']):
-        return finish('INVALID_PLAN','Requested operation cannot be completed by NO_ACTION')
-    if plan.decision!='EXECUTE':return finish(plan.decision)
     # Deterministic operation fidelity: the model may choose tools, but it may not
     # substitute a different operation, serve a prohibited one, or satisfy only part
     # of a compound request. This can reject a plan; it can never authorize one.
@@ -422,12 +542,13 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
     outputs={}
     for step in plan.plan:
         params=step.parameters
-        record={'step':step.step,'tool':step.tool,'agent':step.agent,'risk':None,'executed':False,'verified':False,'status':'PENDING'}
+        record={'step':step.step,'tool':step.tool,'agent':step.agent,'parameters':dict(params) if isinstance(params,dict) else params,'risk':None,'executed':False,'verified':False,'status':'PENDING'}
         result['steps'].append(record)
         try:
             check('bound_compound_step' if reserved and step.step <= reserved[0] else 'between_steps',step.step)
             params={k:outputs[v['from_step']] if isinstance(v,dict) else v for k,v in params.items()}
             params=validate_parameters(step.tool,params)
+            record['parameters']=dict(params) if isinstance(params,dict) else params
             risk=evaluate_risk(step.tool,params);record['risk']=risk
             memory.log_audit_trail(step.tool,risk,params,'ATTEMPTED')
             if risk not in ('LOW','MEDIUM','HIGH'):
@@ -441,18 +562,123 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
                     if (request.task_id != task_id or time.monotonic() >= request.expires_at
                             or json.loads(request.action_json) != {'tool':step.tool,'parameters':params,'reasoning':step.reasoning}):
                         return finish('BLOCKED','Bound approval no longer valid')
+                elif step.tool in ('send_message', 'send_web_message') and isinstance(approved_tokens, dict):
+                    token_key = canonical_message_action_key(step.tool, params)
+                    tok = approved_tokens.get(token_key)
+                    if isinstance(tok, dict) and time.monotonic() < float(tok.get('expires_at', 0)):
+                        memory.log_audit_trail(step.tool, risk, params, 'APPROVED_BY_CONFIRMED_TOKEN')
+                    elif approval_for(step, params) is None:
+                        record['status'] = 'BLOCKED'; return finish('BLOCKED')
                 elif approval_for(step, params) is None:
                     record['status']='BLOCKED';return finish('BLOCKED')
             else:memory.log_audit_trail(step.tool,risk,params,'APPROVED_BY_POLICY')
             check('before_tool',step.step)
             before=before_action(step.tool,params)
+            pre_obs=capture_pre_action_observation(step.tool,params)
             emit(EventKind.AGENT_STATUS,'RUNNING',step=step.step,agent=step.agent)
             emit(EventKind.TOOL_EXECUTION,'STARTED',step=step.step,tool=step.tool,agent=step.agent)
             check('tool_dispatch',step.step)
             record['executed']=True
             success,output=AGENT_REGISTRY[step.agent][step.tool](params)
+            post_obs=capture_post_action_observation(step.tool,params,success,output,pre_state=pre_obs)
+            if step.agent == 'browser_agent' and step.tool in (
+                'open_url', 'browser_click', 'browser_fill', 'browser_scroll', 'navigate_and_read', 'send_web_message', 'focus_browser_tab', 'get_accessibility_snapshot'
+            ):
+                # Bounded 1-step ReAct recovery when a modal/cookie popup blocks interaction
+                if success is not True and post_obs.get('popup_detected') and step.tool in ('browser_click', 'browser_fill'):
+                    try:
+                        from agents.browser_agent import click_element
+                        dismiss_params = {
+                            'url': params.get('url', ''),
+                            'selector': 'button[aria-label*="Close" i], button[aria-label*="Dismiss" i], [role="dialog"] button:has-text("Close"), [role="dialog"] button:has-text("Accept"), button:has-text("Not now")',
+                            'expected_selector': 'body',
+                        }
+                        dismiss_ok, dismiss_msg = click_element(dismiss_params)
+                        react_obs = {
+                            'popup_dismissed': bool(dismiss_ok),
+                            'detail': str(dismiss_msg or ''),
+                            **(post_obs if isinstance(post_obs, dict) else {}),
+                        }
+                        react_rec = {
+                            'step': step.step, 'tool': 'react_popup_dismiss', 'agent': 'browser_agent',
+                            'parameters': dismiss_params,
+                            'risk': 'LOW', 'executed': True, 'verified': bool(dismiss_ok),
+                            'status': 'VERIFIED' if dismiss_ok else 'FAILED',
+                            'observation': react_obs,
+                        }
+                        if not dismiss_ok and dismiss_msg:
+                            react_rec['error'] = str(dismiss_msg)
+                        result['steps'].append(react_rec)
+                        if dismiss_ok:
+                            success, output = AGENT_REGISTRY[step.agent][step.tool](params)
+                            post_obs = capture_post_action_observation(step.tool, params, success, output, pre_state=pre_obs)
+                    except Exception:
+                        pass
+            if post_obs:
+                record['observation'] = post_obs
+            if post_obs.get('login_required'):
+                has_upcoming_interactive = any(
+                    rem.tool in ('send_web_message', 'send_message', 'browser_click', 'browser_fill')
+                    for rem in plan.plan[step.step:]
+                )
+                if (not success and step.tool in ('send_web_message', 'browser_click', 'browser_fill')) or (
+                    step.tool == 'open_url' and (has_upcoming_interactive or _prompt_requests_followup_action(user_prompt, step.tool))
+                ):
+                    login_msg = f"Login required on '{post_obs.get('title') or post_obs.get('url') or 'target page'}'. Please sign in inside AURA's Chrome window and retry."
+                    record.update(status='VERIFIED' if success else 'FAILED', verified=bool(success), result=login_msg, error=login_msg)
+                    memory.log_audit_trail(step.tool, risk, params, 'LOGIN_REQUIRED')
+                    result['decision'] = 'CLARIFY'
+                    result['is_complete'] = True
+                    return finish('CLARIFY', login_msg)
+            if success is not True and step.tool in ('click_ui_element', 'click_at_coordinates'):
+                # Automatic Vision Grounding Fallback when primary UIA click fails
+                win_title = str(params.get('window_title') or '').strip()
+                elem_desc = str(params.get('element_name') or params.get('expected_element') or '').strip()
+                if not elem_desc:
+                    import re as _re_vis
+                    m_el = _re_vis.search(r"(?:click|press|tap|dabao)\s+[\"']?([^\"']+?)[\"']?\s+(?:in|on|of|pe|par)\s+([A-Za-z0-9 ._-]+)", user_prompt or '', _re_vis.IGNORECASE)
+                    if m_el:
+                        elem_desc = m_el.group(1).strip()
+                        win_title = win_title or m_el.group(2).strip()
+                if win_title and elem_desc and 'vision_agent' in AGENT_REGISTRY and 'vision_locate_element' in AGENT_REGISTRY['vision_agent']:
+                    vis_params = {'window_title': win_title, 'element_description': elem_desc}
+                    vis_rec = {'step': step.step, 'tool': 'vision_locate_element', 'agent': 'vision_agent', 'parameters': dict(vis_params), 'risk': 'MEDIUM', 'executed': True, 'verified': False, 'status': 'PENDING'}
+                    result['steps'].append(vis_rec)
+                    memory.log_audit_trail('vision_locate_element', 'MEDIUM', vis_params, 'ATTEMPTED')
+                    vis_ok, vis_out = AGENT_REGISTRY['vision_agent']['vision_locate_element'](vis_params)
+                    if vis_ok:
+                        try:
+                            vdata = json.loads(vis_out)
+                        except Exception:
+                            vdata = {}
+                        sx = vdata.get('screen_x') if vdata.get('screen_x') is not None else vdata.get('x')
+                        sy = vdata.get('screen_y') if vdata.get('screen_y') is not None else vdata.get('y')
+                        if sx is not None and sy is not None:
+                            vis_rec.update(status='VERIFIED', verified=True, result=vis_out)
+                            memory.log_audit_trail('vision_locate_element', 'MEDIUM', vis_params, 'VERIFIED')
+                            success, output = AGENT_REGISTRY['os_agent']['click_at_coordinates']({'x': int(sx), 'y': int(sy)})
+                            post_obs = capture_post_action_observation(step.tool, params, success, output, pre_state=pre_obs)
+                            if post_obs:
+                                record['observation'] = post_obs
+                        else:
+                            vis_rec.update(status='FAILED', verified=False, result=vis_out)
+                            memory.log_audit_trail('vision_locate_element', 'MEDIUM', vis_params, 'EXECUTION_FAILED')
+                    else:
+                        vis_rec.update(status='FAILED', verified=False, result=vis_out)
+                        memory.log_audit_trail('vision_locate_element', 'MEDIUM', vis_params, 'EXECUTION_FAILED')
+                        output = f"{output} (Vision fallback also failed: {vis_out})"
             if success is not True:
-                record['status']='FAILED'
+                if _is_recoverable_failure(step, params, output, post_obs, intent, iter_num, prior_trace):
+                    err_clean = sanitize_content(str(output or 'Step failed'))[:300]
+                    record.update(status='FAILED', verified=False, result=err_clean, error=err_clean)
+                    if not record.get('observation'):
+                        record['observation'] = {'error': err_clean}
+                    memory.log_audit_trail(step.tool, risk, params, 'RETRY_ITERATIVE')
+                    result['step_mode'] = 'ITERATIVE'
+                    result['decision'] = 'EXECUTE'
+                    result['is_complete'] = False
+                    return finish('CONTINUE', None)
+                record.update(status='FAILED', verified=False, result=str(output), error=str(output))
                 memory.log_audit_trail(step.tool,risk,params,'EXECUTION_FAILED')
                 return finish('FAILED',str(output))
             if not verify_action(step.tool,params,output,before):
@@ -482,6 +708,20 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
                 emit(EventKind.VERIFICATION,'FAILED',step=step.step,tool=step.tool,
                      reason=judgment.reason)
                 return finish('VERIFICATION_FAILED', f'Reasoning judge rejected step: {judgment.reason}')
+
+            if (
+                step.step == len(plan.plan)
+                and intent is None
+                and iter_num < 8
+                and (
+                    (step.tool in ('get_accessibility_snapshot', 'read_ui_tree') and _prompt_requests_followup_action(user_prompt, step.tool))
+                    or (step.tool == 'open_url' and post_obs.get('popup_detected') and _prompt_requests_followup_action(user_prompt, step.tool))
+                )
+            ):
+                result['step_mode'] = 'ITERATIVE'
+                result['decision'] = 'EXECUTE'
+                result['is_complete'] = False
+                return finish('CONTINUE', None)
         except ExecutionCancelled:
             try:memory.log_audit_trail(step.tool,record['risk'] or 'UNKNOWN',params,'CANCELLED_AT_CHECKPOINT')
             except Exception:return finish('AUDIT_ERROR','Cancellation audit failed')
@@ -491,6 +731,12 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
             try:memory.log_audit_trail(step.tool,record['risk'] or 'UNKNOWN',params,'ERROR')
             except Exception:pass
             return finish('ERROR',type(error).__name__+': execution or audit failed; inspect completed steps')
+    if is_iterative_context or result.get('step_mode') == 'ITERATIVE':
+        result['step_mode'] = 'ITERATIVE'
+    else:
+        result['step_mode'] = 'BATCH'
+    result['decision'] = 'COMPLETE'
+    result['is_complete'] = True
     return finish('COMPLETED')
 
 

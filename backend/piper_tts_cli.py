@@ -28,7 +28,6 @@ def get_voice_models_dir() -> Path:
     candidates = [
         ROOT / "models" / "voice",
         ROOT.parent / "models" / "voice",
-        Path(r"D:\Project AURA\.aura-private\post-clean-check\models\voice"),
         Path(r"D:\AURA 1.0\models\voice"),
     ]
     for p in candidates:
@@ -92,7 +91,10 @@ def synthesize_speech(text: str, voice_type: str = "female", out_wav: str | None
         options.inter_op_num_threads = 1
         session = ort.InferenceSession(str(model_path), sess_options=options, providers=['CPUExecutionProvider'])
         config = PiperConfig.from_dict(json.loads(config_path.read_text(encoding='utf-8')))
-        voice = PiperVoice(session=session, config=config, use_tashkeel=False)
+        try:
+            voice = PiperVoice(session=session, config=config, use_tashkeel=False)
+        except TypeError:
+            voice = PiperVoice(session=session, config=config)
 
         chunks = list(voice.synthesize(phonetic_urdu))
         if not chunks:
@@ -121,7 +123,10 @@ def synthesize_speech(text: str, voice_type: str = "female", out_wav: str | None
             config_path = Path(str(model_path) + ".json")
             session = ort.InferenceSession(str(model_path), providers=['CPUExecutionProvider'])
             config = PiperConfig.from_dict(json.loads(config_path.read_text(encoding='utf-8')))
-            voice = PiperVoice(session=session, config=config, use_tashkeel=False)
+            try:
+                voice = PiperVoice(session=session, config=config, use_tashkeel=False)
+            except TypeError:
+                voice = PiperVoice(session=session, config=config)
             chunks = list(voice.synthesize(phonetic_urdu))
             sample_rate = chunks[0].sample_rate
             raw_pcm = b''.join(c.audio_int16_bytes for c in chunks)

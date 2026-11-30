@@ -54,7 +54,12 @@ class AuraBackendServer:
         self._event_listener = None
         self.last_seen_sequences = {}
         self._task_texts = {}
+        self._chat_histories = {}
         self._tts_engine = None
+        self._started_at = time.time()
+        self.proactive = None
+        self._companion_listener = None
+        self._event_loop = None
         # S4.5: pre-warmed static awake/listening cues so /api/cue answers in <5ms.
         self._cue_cache = {}
         self._cue_lock = threading.Lock()
@@ -117,16 +122,40 @@ class AuraBackendServer:
         h["auth_token_required"] = bool(os.environ.get("AURA_AUTH_TOKEN"))
         h["bridge_status"] = "online"
         h["port"] = PORT
-        # Fix 7e: real stack diagnostics (llama-server + Qwen3.5-4B, not Ollama/Q8_0 mock).
+        # Fix 7e: real stack diagnostics (llama-server + Qwen3.5-4B, dynamically reading /props).
         from core import inference
+        props = inference.get_server_props()
+        gen_settings = props.get("default_generation_settings") if isinstance(props.get("default_generation_settings"), dict) else {}
+        gen_params = gen_settings.get("params") if isinstance(gen_settings.get("params"), dict) else {}
+        modalities = props.get("modalities") if isinstance(props.get("modalities"), dict) else {}
+        n_ctx = gen_settings.get("n_ctx")
+        try:
+            context_tokens_max = int(n_ctx) if n_ctx else int(os.environ.get("AURA_CONTEXT_TOKENS", "8192"))
+        except Exception:
+            context_tokens_max = int(os.environ.get("AURA_CONTEXT_TOKENS", "8192"))
+        vision_supported = bool(modalities.get("vision"))
+        model_ftype = str(props.get("model_ftype") or "").strip()
+        spec_type = str(gen_params.get("speculative.types") or "").strip()
+        if props:
+            quant_parts = [model_ftype or "Q4_K_XL"]
+            if spec_type and spec_type.lower() != "none":
+                quant_parts.append(spec_type)
+            if vision_supported:
+                quant_parts.append("mmproj")
+            quant_label = " + ".join(quant_parts)
+        else:
+            quant_label = "Q4_K_XL"
+
         h.setdefault("diagnostics", {})
         h["diagnostics"].update({
             "modelName": "Qwen3.5-4B-UD-Q4_K_XL",
             "modelFile": "Qwen3.5-4B-UD-Q4_K_XL.gguf",
-            "quantization": "Q4_K_XL + DFlash Q8_0 draft",
+            "quantization": quant_label,
+            "speculativeType": spec_type or "none",
+            "visionSupported": vision_supported,
             "backendRuntime": "ollama" if inference.IS_OLLAMA else "llama-server",
             "inferenceUrl": inference.AURA_INFERENCE_URL,
-            "contextTokensMax": int(os.environ.get("AURA_CONTEXT_TOKENS", "12288")),
+            "contextTokensMax": context_tokens_max,
             "ttsEngine": "Kokoro-82M (Piper/SAPI fallback)",
             "sttEngine": "faster-whisper",
             "uptimeSeconds": int(time.time() - self._started_at) if getattr(self, "_started_at", None) else 0,
@@ -141,6 +170,35 @@ class AuraBackendServer:
                 h["diagnostics"]["timeToFirstTokenMs"] = round(float(ttft), 1)
         except Exception:
             pass
+        try:
+            from agents.vision_agent import get_vision_status
+            h["diagnostics"]["vlmGrounding"] = get_vision_status()
+        except Exception:
+            pass
+        try:
+            dt = self.app_service.deep_tier_status()
+            if isinstance(dt, dict):
+                free_gb = float(dt.get("free_ram_gb", -1))
+                min_gb = float(dt.get("min_ram_gb", 4.5))
+                dt.setdefault("ram_gated", 0 <= free_gb < min_gb)
+            h["deepTier"] = dt
+        except Exception:
+            pass
+        try:
+            s = self.app_service.get_settings() if self.app_service and self.app_service._lifecycle == "READY" else Settings()
+            h["diagnostics"]["aecEnabled"] = bool(s.aec_enabled)
+            h["diagnostics"]["bargeInEnabled"] = bool(s.barge_in_enabled)
+            h["diagnostics"]["wakeWordEnabled"] = bool(s.wake_word_enabled)
+            h["diagnostics"]["proactiveCompanionEnabled"] = bool(s.proactive_companion_enabled)
+        except Exception:
+            pass
+        if self.proactive is not None:
+            h["proactive"] = self.proactive.status()
+        elif self.app_service and self.app_service._lifecycle == "READY":
+            try:
+                h["proactive"] = self.app_service.proactive_status()
+            except Exception:
+                pass
         return web.json_response(h)
 
     async def handle_rpc(self, request):
@@ -210,96 +268,311 @@ class AuraBackendServer:
                 logger.debug("RPC failure: %s", e)
                 return web.json_response({"ok": False, "error": {"code": "voice_cancel_failed", "message": str(e)}}, status=500)
 
+        if method == "voice_status_full":
+            return web.json_response({"ok": True, "result": self.app_service.voice_status_full()})
+
+        if method == "wake_word_toggle":
+            enabled = bool(payload.get("enabled", False))
+            try:
+                res = self.app_service.wake_word_toggle(enabled)
+                self._schedule_ws_broadcast({
+                    "type": "WAKE_WORD_STATE",
+                    "category": "wake_word.state",
+                    "enabled": enabled,
+                    "status": res,
+                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                })
+                return web.json_response({"ok": True, "result": res})
+            except Exception as e:
+                return web.json_response({"ok": False, "error": {"code": "wake_word_error", "message": str(e)}}, status=400)
+
+        if method == "proactive_status":
+            try:
+                st = self.app_service.proactive_status()
+                return web.json_response({"ok": True, "result": st})
+            except Exception:
+                return web.json_response({"ok": True, "result": self.proactive.status() if self.proactive else {"enabled": False}})
+
+        if method == "proactive_configure":
+            try:
+                en = payload.get("enabled")
+                sc = payload.get("screen_context_consent")
+                st = self.app_service.proactive_configure(enabled=en, screen_context_consent=sc)
+                self._schedule_ws_broadcast({
+                    "type": "PROACTIVE_CONFIGURED",
+                    "category": "proactive.configured",
+                    "status": st,
+                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                })
+                return web.json_response({"ok": True, "result": st})
+            except Exception as e:
+                return web.json_response({"ok": False, "error": {"code": "proactive_config_error", "message": str(e)}}, status=400)
+
+        if method == "add_reminder":
+            try:
+                item = self.app_service.add_reminder(
+                    payload.get("message", ""),
+                    delay_seconds=float(payload.get("delay_seconds", 60)),
+                    due_at=payload.get("due_at"),
+                )
+                return web.json_response({"ok": True, "result": item})
+            except Exception as e:
+                return web.json_response({"ok": False, "error": {"code": "reminder_error", "message": str(e)}}, status=400)
+
+        if method == "list_reminders":
+            try:
+                return web.json_response({"ok": True, "result": self.app_service.list_reminders()})
+            except Exception:
+                return web.json_response({"ok": True, "result": self.proactive.list_reminders() if self.proactive else []})
+
+        if method == "cancel_reminder":
+            try:
+                rem_id = payload.get("id") or payload.get("reminder_id") or ""
+                res = self.app_service.cancel_reminder(id=rem_id)
+                return web.json_response({"ok": True, "result": res})
+            except Exception as e:
+                return web.json_response({"ok": False, "error": {"code": "reminder_error", "message": str(e)}}, status=400)
+
         # Standard ApplicationAPI Call
         try:
             result = self.api.call(method, payload)
+            if method == "update_settings" and result.get("ok") and self.proactive is not None:
+                try:
+                    s = self.app_service.get_settings()
+                    self.proactive.configure(
+                        enabled=bool(s.proactive_companion_enabled),
+                        screen_context_consent=bool(s.proactive_screen_context_consent),
+                    )
+                    v = self.app_service.voice()
+                    if hasattr(v, "set_wake_word_enabled"):
+                        v.set_wake_word_enabled(bool(s.wake_word_enabled and s.speech_enabled))
+                except Exception:
+                    pass
             return web.json_response(result)
         except Exception as e:
             logger.debug("RPC failure: %s", e)
             logger.exception(f"Error handling RPC method {method}")
             return web.json_response({"ok": False, "error": {"code": "internal_error", "message": str(e)}}, status=500)
 
+    def _serialize_pending_approval(self, task_id: str, task):
+        req = getattr(task, "pending", None)
+        if not (req and time.monotonic() < req.expires_at and task.response is None and not task.cancel and not task.pause):
+            return None
+        try:
+            action = json.loads(req.action_json)
+        except Exception:
+            action = {"tool": "execute_tool", "parameters": {}}
+        tool_name = str(action.get("tool", "execute_tool"))
+        raw_params = action.get("parameters", {}) if isinstance(action.get("parameters"), dict) else {}
+        is_send = tool_name in ("send_message", "send_web_message")
+        if is_send:
+            platform = str(raw_params.get("app_name") or raw_params.get("platform") or "Messaging App")
+            recipient = str(
+                raw_params.get("contact")
+                or raw_params.get("recipient")
+                or raw_params.get("recipient_control_name")
+                or "Unknown recipient"
+            )
+            msg_preview = str(raw_params.get("text") or raw_params.get("message") or "")
+            action_type = "SEND_MESSAGE"
+            title = f"Confirm message to {recipient} on {platform}"
+            target = f"{platform}:{recipient}"
+            description = f"Review exact recipient and message before AURA dispatches it on {platform}."
+            irreversible_notice = "External messages sent via WhatsApp, LinkedIn, or Instagram cannot be automatically undone."
+            param_list = [
+                {"label": "Platform", "value": platform, "isSensitive": False},
+                {"label": "Recipient", "value": recipient, "isSensitive": True},
+                {"label": "Message Preview", "value": msg_preview[:500], "isSensitive": True},
+            ]
+            details = {"platform": platform, "recipient": recipient, "message_preview": msg_preview[:500], "tool": tool_name}
+        else:
+            action_type = "DELETE_FILE" if "delete" in tool_name.lower() else ("CAPTURE_SCREENSHOT" if "screenshot" in tool_name.lower() else "MODIFY_SYSTEM_CONFIG")
+            title = f"Authorize {tool_name}"
+            target = str(raw_params.get("path") or raw_params.get("output_path") or "System Target")
+            description = f"The model requested execution of '{tool_name}' with direct system impact."
+            irreversible_notice = "This action modifies host files or system state and requires explicit confirmation."
+            param_list = [
+                {"label": k, "value": str(v), "isSensitive": "path" in k.lower() or "secret" in k.lower()}
+                for k, v in raw_params.items()
+            ]
+            details = {"tool": tool_name}
+        return {
+            "id": req.request_id,
+            "taskId": task_id,
+            "taskInstruction": task.text or "Execute high-risk action",
+            "actionType": action_type,
+            "toolName": tool_name,
+            "title": title,
+            "target": target,
+            "description": description,
+            "details": details,
+            "parameters": param_list,
+            "actionDigest": req.action_digest,
+            "irreversible": True,
+            "irreversibilityNotice": irreversible_notice,
+            "isBlockedByPolicy": False,
+            "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "expiresAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + (req.expires_at - time.monotonic()))),
+        }
+
     def _get_all_pending_approvals(self):
         approvals = []
         with self.app_service._cv:
             for task_id, task in self.app_service._tasks.items():
-                req = task.pending
-                if req and time.monotonic() < req.expires_at and task.response is None and not task.cancel and not task.pause:
-                    try:
-                        action = json.loads(req.action_json)
-                    except Exception:
-                        action = {"tool": "unknown", "parameters": {}}
-                    approvals.append({
-                        "id": req.request_id,
-                        "taskId": task_id,
-                        "taskInstruction": task.text or "Execute high-risk action",
-                        "actionType": "DELETE_FILE" if "delete" in action.get("tool", "").lower() else "MODIFY_SYSTEM_CONFIG",
-                        "toolName": action.get("tool", "execute_tool"),
-                        "title": f"Authorize {action.get('tool')}",
-                        "target": str(action.get("parameters", {}).get("path") or "System Target"),
-                        "description": f"The model requested execution of '{action.get('tool')}' with direct system impact.",
-                        "parameters": [
-                            {"label": k, "value": str(v), "isSensitive": "path" in k.lower() or "secret" in k.lower()}
-                            for k, v in action.get("parameters", {}).items()
-                        ],
-                        "actionDigest": req.action_digest,
-                        "irreversible": True,
-                        "isBlockedByPolicy": False,
-                        "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                        "expiresAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + (req.expires_at - time.monotonic()))),
-                    })
+                serialized = self._serialize_pending_approval(task_id, task)
+                if serialized is not None:
+                    approvals.append(serialized)
         return approvals
 
-    def _generate_conversational_reply(self, prompt: str, conversation_id: str = None, language: str = 'auto') -> str:
-        """Conversational reply over the canonical local inference path (no telemetry)."""
+    def _generate_conversational_reply(self, prompt: str, conversation_id: str = None, language: str = 'auto', history: list = None) -> str:
+        """Stateful, memory-aware conversational reply over the local llama-server path."""
         from core import inference
         from core.voice_language import LanguageResolver
         resolved = LanguageResolver().resolve(prompt or '', detected=None)
         chosen = resolved.language.value if language == 'auto' else language
         if chosen == 'english':
-            directive = "The user is speaking English. Reply ONLY in clear natural English, with no Roman Urdu words."
+            directive = "Respond ONLY in clear, natural English matching the user's question directly."
             fallback = "Yes, I can hear you clearly. What would you like me to do?"
         else:
-            directive = "The user is speaking Roman Urdu. Reply ONLY in authentic Roman Urdu using Latin English alphabet letters."
+            directive = "Respond ONLY in natural Roman Urdu using Latin English alphabet letters (e.g. 'Ji bilkul...')."
             fallback = "Ji bilkul, main aapko sun raha hoon. Bataiye, kya madad karoon?"
-        sys_prompt = (
-            "You are AURA (Air-gapped Unified Responsive Agent), a powerful local AI assistant and desktop coordinator. "
-            "Your brain, model weights, and reasoning run 100% locally and privately on the user's workstation with zero cloud leaks. "
-            "You have sub-agents and deterministic tools to control the OS, automate any browser and any app or website (for example WhatsApp, Facebook, YouTube, Gmail, GitHub, or any URL), manage files, and execute desktop actions. "
-            "Never say you cannot open the browser or an app due to being air-gapped; your brain is private, but your sub-agents can automate browser and OS tasks freely. "
-            "Respond naturally, warmly, and concisely in 1 to 2 spoken sentences without markdown asterisks or bullet points. "
-            + directive + " NEVER output Devanagari or Arabic script."
-        )
+
+        # Pull persistent encrypted memories + preferences relevant to the message
+        mem_snippets = []
         try:
-            content, _profile = inference.chat_json(
-                [{'role': 'system', 'content': sys_prompt},
-                 {'role': 'user', 'content': prompt or ''}],
-                timeout=10.0, temperature=0.25, num_predict=180)
-            clean = inference.strip_reasoning(content)
-            return clean or fallback
+            mem = self.app_service._memory()
+            hits = mem.retrieve_memory(prompt or '', n_results=3) or []
+            for h in hits:
+                s = str(h).strip()
+                if s:
+                    mem_snippets.append(s[:220])
+        except Exception:
+            pass
+        try:
+            from core.control_plane import preferences_store
+            pf = preferences_store().facts_for_prompt(prompt or '')
+            if pf:
+                mem_snippets.append(str(pf).strip()[:220])
+        except Exception:
+            pass
+
+        mem_block = ("\nRelevant remembered facts:\n- " + "\n- ".join(mem_snippets)) if mem_snippets else ""
+        sys_prompt = (
+            f"{directive} Never output Devanagari or Arabic script. "
+            "You are AURA, a helpful local desktop companion running on this Windows PC. "
+            "Answer the user's actual message directly, warmly, and accurately in 1 to 3 sentences (use history and remembered facts if asked). "
+            "Do NOT recite a generic self-introduction when the user asks a specific question, calculation, list, or recall."
+            + mem_block
+        )
+
+        # Merge recent turns from explicit UI history + server-side per-conversation buffer
+        conv_key = str(conversation_id or "default")
+        prior_turns = list(self._chat_histories.get(conv_key, []))
+        if isinstance(history, list) and history and not prior_turns:
+            for item in history[-6:]:
+                if not isinstance(item, dict):
+                    continue
+                role = "assistant" if item.get("sender") == "aura" else "user"
+                txt = str(item.get("text") or "").strip()
+                if txt:
+                    prior_turns.append({"role": role, "content": txt[:400]})
+
+        messages = [{"role": "system", "content": sys_prompt}] + prior_turns[-8:] + [{"role": "user", "content": prompt or ""}]
+        from core.planning_trace import record_call
+        started = time.perf_counter()
+        profile = {}
+        err_name = None
+        try:
+            content, profile = inference.chat_json(
+                messages,
+                timeout=15.0, temperature=0.2, num_predict=220)
+            clean = inference.strip_reasoning(content) or fallback
         except Exception as e:
+            err_name = type(e).__name__
             logger.warning("Conversational generation fallback: %s", e)
-            return fallback
+            clean = fallback
+        finally:
+            record_call({
+                "purpose": "chat",
+                "tier": "hot",
+                "model": profile.get("model", inference.MODEL_NAME) if isinstance(profile, dict) else inference.MODEL_NAME,
+                "elapsed_seconds": round(time.perf_counter() - started, 4),
+                "eval_count": profile.get("eval_count") if isinstance(profile, dict) else None,
+                "prompt_eval_count": profile.get("prompt_eval_count") if isinstance(profile, dict) else None,
+                "error": err_name,
+            })
+
+        # Save turn into per-conversation buffer
+        try:
+            buf = self._chat_histories.setdefault(conv_key, [])
+            buf.append({"role": "user", "content": (prompt or "")[:500]})
+            buf.append({"role": "assistant", "content": clean[:500]})
+            if len(buf) > 12:
+                del buf[:-12]
+        except Exception:
+            pass
+        return clean
 
     def _handle_chat(self, payload):
         prompt = payload.get("prompt") or payload.get("text") or ""
-        conversation_id = payload.get("conversation_id") or payload.get("session_id")
+        conversation_id = payload.get("conversation_id") or payload.get("session_id") or "default"
+        history = payload.get("history") if isinstance(payload.get("history"), list) else None
+        # Live interruption: new user input immediately stops active TTS playback
+        try:
+            self.app_service.stop_speech()
+        except Exception:
+            pass
+        # Persist explicit declarative 'remember / yaad rakhna' facts in encrypted memory (never questions)
+        _stripped = (prompt or '').strip()
+        _is_question = _stripped.endswith('?') or bool(re.match(
+            r'^(what|who|where|when|why|how|which|kya|kaun|kahan|kab|kaise|batao|bata|batana|tell me)\b',
+            _stripped, re.IGNORECASE,
+        )) or bool(re.search(r'\b(kya tha|kya hai|kya naam|remember my|do you remember)\b', _stripped, re.IGNORECASE))
+        if not _is_question and re.search(
+            r'\b(remember|yaad rakh|yaad rakho|yaad rakhna|my name is|mera naam)\b',
+            _stripped, re.IGNORECASE,
+        ):
+            try:
+                self.app_service.memory_add(_stripped, category='about_you', title=_stripped[:60])
+            except Exception:
+                pass
         from core.voice_language import LanguageResolver
+        from core.planning_trace import collect_planning_trace
         prompt_language = LanguageResolver().resolve(prompt or '', detected=None).language.value
-        reply = self._generate_conversational_reply(prompt, conversation_id=conversation_id, language=prompt_language)
+        with collect_planning_trace() as chat_calls:
+            reply = self._generate_conversational_reply(prompt, conversation_id=conversation_id, language=prompt_language, history=history)
         settings = self.app_service.get_settings()
         voice_session_id = None
         if settings.speech_enabled:
             try:
                 spoken_language = LanguageResolver().resolve(reply, detected=None).language.value
                 voice_session_id = self.app_service.voice().present_task_result(
-                    "chat-" + (str(conversation_id) if conversation_id else str(uuid4())),
+                    "chat-" + str(conversation_id),
                     reply,
                     language=spoken_language,
                 )
             except Exception as error:
                 logger.warning("Chat speech handoff unavailable: %s", error)
-        return {"ok": True, "result": {"response": reply, "voice_session_id": voice_session_id}}
+        chat_usage = {
+            "prompt_tokens": sum(int(c.get("prompt_eval_count") or 0) for c in chat_calls if isinstance(c, dict)),
+            "completion_tokens": sum(int(c.get("eval_count") or 0) for c in chat_calls if isinstance(c, dict)),
+            "total_tokens": sum(
+                int(c.get("prompt_eval_count") or 0) + int(c.get("eval_count") or 0)
+                for c in chat_calls if isinstance(c, dict)
+            ),
+            "llm_calls": len([c for c in chat_calls if isinstance(c, dict)]),
+            "latency_ms": round(sum(float(c.get("elapsed_seconds") or 0.0) * 1000.0 for c in chat_calls if isinstance(c, dict)), 1),
+        }
+        return {
+            "ok": True,
+            "result": {
+                "response": reply,
+                "voice_session_id": voice_session_id,
+                "calls": list(chat_calls),
+                "usage": chat_usage,
+                "conversation": {"id": str(conversation_id)},
+            },
+        }
 
     def _handle_history(self, payload):
         limit = payload.get("limit", 50)
@@ -395,8 +668,10 @@ class AuraBackendServer:
                 tts = LocalTTS()
                 self._tts_engine = tts
             persona = VoicePersona('male' if str(voice).lower() == 'male' else 'female')
-            # Kokoro covers English and Roman-Urdu, Piper covers native Urdu.
-            lang = LanguageMode.ROMAN_URDU if re.search(r'[\u0600-\u06ff]', text) else LanguageMode.ENGLISH
+            # Detect English vs Roman-Urdu/Urdu properly so Kokoro code-switches Roman Urdu!
+            from core.voice_language import LanguageResolver
+            resolved_lang = LanguageResolver().resolve(text, detected=None).language
+            lang = LanguageMode.ROMAN_URDU if (resolved_lang == LanguageMode.ROMAN_URDU or re.search(r'[\u0600-\u06ff]', text)) else LanguageMode.ENGLISH
             rate = None
             parts = []
             for chunk in tts.synthesize(text, lang, persona, 'tts_http'):
@@ -424,6 +699,10 @@ class AuraBackendServer:
         text = payload.get("text", "")
         req_id = payload.get("request_id") or secrets.token_hex(8)
         try:
+            self.app_service.stop_speech()
+        except Exception:
+            pass
+        try:
             req = TaskRequest(text=text, request_id=req_id)
             status = self.app_service.submit_task(req)
             self._task_texts[status.task_id] = text
@@ -446,6 +725,8 @@ class AuraBackendServer:
                     "state": "COMPLETED",
                     "success": True,
                     "error_code": None,
+                    "calls": [],
+                    "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "llm_calls": 0, "latency_ms": 0},
                     "outcome": {"summary": "Conversational dialogue complete.", "details": []}
                 }
             }
@@ -453,6 +734,14 @@ class AuraBackendServer:
         if not base.get("ok"):
             return base
         res = base.get("result", {})
+        if "steps" in res and "trace" not in res:
+            res["trace"] = list(res["steps"])
+        if res.get("state") == "WAITING_FOR_APPROVAL":
+            with self.app_service._cv:
+                task = self.app_service._tasks.get(task_id)
+                serialized = self._serialize_pending_approval(task_id, task) if task is not None else None
+            if serialized is not None:
+                res["pending_approval"] = serialized
 
         # Fast-Path Conversational check:
         if res.get("result_status") == "CONVERSATIONAL":
@@ -611,12 +900,40 @@ class AuraBackendServer:
                     event_dict["type"] = "SPEECH_STATE"
                 elif cat == "voice.transcript":
                     event_dict["type"] = "VOICE_TRANSCRIPT"
+                elif cat == "approval.request" or ev.state == "WAITING":
+                    with self.app_service._cv:
+                        task = self.app_service._tasks.get(ev.task_id)
+                        serialized = self._serialize_pending_approval(ev.task_id, task) if task is not None else None
+                    if serialized is not None:
+                        event_dict["actionType"] = serialized.get("actionType")
+                        event_dict["toolName"] = serialized.get("toolName")
+                        event_dict["title"] = serialized.get("title")
+                        event_dict["target"] = serialized.get("target")
+                        event_dict["description"] = serialized.get("description")
+                        event_dict["details"] = serialized.get("details")
+                        event_dict["parameters"] = serialized.get("parameters")
                 await self.broadcast_event(event_dict)
                 self._event_queue.task_done()
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 logger.debug(f"Event dispatcher tick error: {e}")
+
+    def _schedule_ws_broadcast(self, event_data: dict):
+        loop = getattr(self, "_event_loop", None)
+        if loop is None or loop.is_closed():
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            asyncio.create_task(self.broadcast_event(event_data))
+        else:
+            loop.call_soon_threadsafe(lambda payload=event_data: asyncio.create_task(self.broadcast_event(payload)))
+
+    def _enqueue_proactive_event(self, ev: dict):
+        self._schedule_ws_broadcast(ev)
 
     async def start(self):
         logger.info("[*] Initializing A.U.R.A. Application Service...")
@@ -650,6 +967,7 @@ class AuraBackendServer:
 
         self._event_queue = asyncio.Queue()
         loop = asyncio.get_running_loop()
+        self._event_loop = loop
 
         def _on_event(ev):
             loop.call_soon_threadsafe(self._event_queue.put_nowait, ev)
@@ -657,9 +975,18 @@ class AuraBackendServer:
         self._event_listener = _on_event
         self.app_service.add_event_listener(self._event_listener)
         self.event_poller_task = asyncio.create_task(self._event_dispatcher_loop())
+        try:
+            self.proactive = self.app_service.proactive()
+            self._companion_listener = self._enqueue_proactive_event
+            self.app_service.add_companion_listener(self._companion_listener)
+        except Exception as e:
+            logger.warning(f"ProactiveCompanion start skipped: {e}")
 
     async def stop(self):
         logger.info("[*] Shutting down A.U.R.A. Bridge Daemon...")
+        if self._companion_listener and self.app_service:
+            self.app_service.remove_companion_listener(self._companion_listener)
+            self._companion_listener = None
         if self._event_listener and self.app_service:
             self.app_service.remove_event_listener(self._event_listener)
             self._event_listener = None
@@ -669,6 +996,7 @@ class AuraBackendServer:
             await ws.close()
         if self.app_service:
             self.app_service.shutdown(10)
+        self._event_loop = None
         # P6: tear down the optional 9B deep tier if it was started.
         try:
             from core.deep_tier import stop_deep_server

@@ -21,9 +21,37 @@ UNIFIED_MODEL_NAME = inference.MODEL_NAME
 
 MODEL_NAME = os.getenv('AURA_VISION_MODEL', os.getenv('AURA_MODEL_NAME', UNIFIED_MODEL_NAME))
 
-# The default Qwen3.5-4B checkpoint is text-only. VLM grounding is therefore an
-# explicit opt-in that requires a matching local mmproj; it is OFF by default.
-VLM_GROUNDING_ENABLED = os.getenv('AURA_VLM_GROUNDING', '0') == '1'
+# VLM grounding supports dynamic auto-detection from llama-server /props
+# (`modalities.vision == true` when --mmproj is loaded) with AURA_VLM_GROUNDING
+# env override ('auto' | '1' | '0').
+def is_vlm_grounding_enabled() -> bool:
+    """Return True when local VLM grounding is active and backed by a vision-capable model."""
+    mode = os.getenv('AURA_VLM_GROUNDING', 'auto').strip().lower()
+    if mode in ('0', 'false', 'off', 'no'):
+        return False
+    if mode in ('1', 'true', 'on', 'yes'):
+        if inference.IS_OLLAMA:
+            return True
+        return inference.supports_vision()
+    return inference.supports_vision()
+
+
+try:
+    VLM_GROUNDING_ENABLED = is_vlm_grounding_enabled()
+except Exception:
+    VLM_GROUNDING_ENABLED = False
+
+
+def get_vision_status() -> dict:
+    """Return current multimodal VLM capability and CPU fallback tier status."""
+    props = inference.get_server_props()
+    modalities = props.get('modalities') if isinstance(props.get('modalities'), dict) else {}
+    return {
+        'vlm_enabled': is_vlm_grounding_enabled(),
+        'mode': os.getenv('AURA_VLM_GROUNDING', 'auto').strip().lower() or 'auto',
+        'modalities': modalities,
+        'cpu_tiers': ['uia', 'rapidocr', 'opencv_template'],
+    }
 
 _OCR_ENGINE = None
 _CANONICAL_TEMPLATES = None
@@ -444,22 +472,46 @@ def _take_screenshot(region=None, monitor_index=None):
 def test_model_vision(screenshot_b64, element_description):
     """Optional local VLM grounding. Returns coordinates only; never clicks.
 
-    Disabled by default because the configured Qwen3.5-4B checkpoint is text-only
-    and llama-server needs an explicit `--mmproj` vision file. Enable with
-    AURA_VLM_GROUNDING=1 only when that file is loaded.
+    Dynamically checks `is_vlm_grounding_enabled()` (which probes llama-server
+    `/props` `modalities.vision` unless explicitly disabled via AURA_VLM_GROUNDING=0).
+    Oversized screenshots (>1280px max edge) are downscaled before VLM encoding
+    while preserving original dimensions for 0..1000 coordinate un-normalization.
     """
-    if not VLM_GROUNDING_ENABLED:
+    global VLM_GROUNDING_ENABLED
+    vlm_active = is_vlm_grounding_enabled()
+    VLM_GROUNDING_ENABLED = vlm_active
+    if not vlm_active:
+        mode = os.getenv('AURA_VLM_GROUNDING', 'auto').strip().lower()
+        if mode in ('0', 'false', 'off', 'no'):
+            return False, 'Vision grounding unavailable (disabled by AURA_VLM_GROUNDING)'
+        props = inference.get_server_props()
+        modalities = props.get('modalities') if isinstance(props.get('modalities'), dict) else {}
+        if modalities and not modalities.get('vision'):
+            return False, 'Vision grounding unavailable (llama-server modalities.vision is false; --mmproj not loaded)'
         return False, 'Vision grounding unavailable (text-only local model)'
     try:
-        with Image.open(io.BytesIO(base64.b64decode(screenshot_b64, validate=True))) as picture:
+        raw_bytes = base64.b64decode(screenshot_b64, validate=True)
+        with Image.open(io.BytesIO(raw_bytes)) as picture:
             width, height = picture.size
+            vlm_b64 = screenshot_b64
+            mime_type = 'image/png'
+            max_dim = max(width, height)
+            if max_dim > 1280:
+                scale = 1280.0 / float(max_dim)
+                new_w = max(1, int(round(width * scale)))
+                new_h = max(1, int(round(height * scale)))
+                resample = getattr(getattr(Image, 'Resampling', Image), 'LANCZOS', Image.LANCZOS)
+                resized = picture.convert('RGB').resize((new_w, new_h), resample)
+                buf = io.BytesIO()
+                resized.save(buf, format='PNG', optimize=True)
+                vlm_b64 = base64.b64encode(buf.getvalue()).decode('ascii')
         prompt = (
             f'Locate the center of {element_description!r}. '
             'Return JSON with found boolean and integer x,y in normalized coordinates '
             'from 0 to 1000 relative to image width and height. If absent return {"found":false}.'
         )
         content, _profile = inference.chat_json(
-            inference.multimodal_messages(prompt, screenshot_b64),
+            inference.multimodal_messages(prompt, vlm_b64, mime_type=mime_type),
             schema=VisionResult.model_json_schema(),
             timeout=60, temperature=0.0, num_predict=256)
         parsed = VisionResult.model_validate_json(content)
@@ -488,7 +540,29 @@ def _is_foreground(handle):
 
 def _foreground_rectangle(window):
     window.SetActive()
-    if not _is_foreground(window.NativeWindowHandle):
+    hwnd = window.NativeWindowHandle
+    if not _is_foreground(hwnd):
+        try:
+            import ctypes
+            import time
+            user32 = ctypes.WinDLL('user32', use_last_error=True)
+            kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+            if user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            fg_hwnd = user32.GetForegroundWindow()
+            fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+            cur_tid = kernel32.GetCurrentThreadId()
+            attached = bool(fg_tid and fg_tid != cur_tid and user32.AttachThreadInput(fg_tid, cur_tid, True))
+            try:
+                user32.BringWindowToTop(hwnd)
+                user32.SetForegroundWindow(hwnd)
+            finally:
+                if attached:
+                    user32.AttachThreadInput(fg_tid, cur_tid, False)
+            time.sleep(0.08)
+        except Exception:
+            pass
+    if not _is_foreground(hwnd):
         return None
     rectangle = window.BoundingRectangle
     region = {'left': rectangle.left, 'top': rectangle.top, 'width': rectangle.right - rectangle.left, 'height': rectangle.bottom - rectangle.top}
@@ -665,38 +739,63 @@ def vision_locate_element(parameters):
     description = parameters.get('element_description', '')
     if not title or not description:
         return False, 'Missing window_title or element_description'
+    import contextlib
+    _com_cm = contextlib.nullcontext()
     try:
         import uiautomation as auto
-        window = auto.WindowControl(searchDepth=1, Name=title)
-        if not window.Exists(3, 1):
-            return False, 'Exact target window not found'
-        target = window.Control(searchDepth=10, Name=description)
-        try:
-            accessible = target.Exists(2, 1)
-        except Exception:
-            accessible = False
-        if accessible:
-            # P7: expose the control's physical rect + center so the caller can act
-            # directly (e.g. click_at_coordinates) — no screenshot, read-only.
-            payload = {'backend': 'accessibility', 'found': True, 'element': description, 'action_executed': False}
+        if os.name == 'nt' and hasattr(auto, 'UIAutomationInitializerInThread'):
+            _com_cm = auto.UIAutomationInitializerInThread()
+    except Exception:
+        pass
+    try:
+        with _com_cm:
+            import uiautomation as auto
+            window = auto.WindowControl(searchDepth=1, Name=title)
+            if not window.Exists(1.5, 0.5):
+                sub = auto.WindowControl(searchDepth=1, SubName=title)
+                if sub.Exists(1.0, 0.3):
+                    window = sub
+                else:
+                    found_win = None
+                    try:
+                        clean = str(title).strip().casefold()
+                        for child in auto.GetRootControl().GetChildren():
+                            cname = getattr(child, 'Name', '') or ''
+                            if cname and clean in cname.casefold():
+                                found_win = child
+                                break
+                    except Exception:
+                        found_win = None
+                    if found_win is None:
+                        return False, 'Exact target window not found'
+                    window = found_win
+            target = window.Control(searchDepth=10, Name=description)
             try:
-                rect = target.BoundingRectangle
-                if rect is not None and rect.right > rect.left and rect.bottom > rect.top:
-                    payload['rect'] = {'left': rect.left, 'top': rect.top,
-                                       'right': rect.right, 'bottom': rect.bottom}
-                    payload['screen_x'] = (rect.left + rect.right) // 2
-                    payload['screen_y'] = (rect.top + rect.bottom) // 2
+                accessible = target.Exists(2, 1)
             except Exception:
-                pass
-            return True, json.dumps(payload)
-        region = _foreground_rectangle(window)
-        if region is None:
-            return False, 'Target window could not be foregrounded'
-        screenshot = _take_screenshot(region)
-        if not screenshot:
-            return False, 'Screenshot unavailable'
-        if not _is_foreground(window.NativeWindowHandle):
-            return False, 'Target window changed during capture'
+                accessible = False
+            if accessible:
+                # P7: expose the control's physical rect + center so the caller can act
+                # directly (e.g. click_at_coordinates) — no screenshot, read-only.
+                payload = {'backend': 'accessibility', 'found': True, 'element': description, 'action_executed': False}
+                try:
+                    rect = target.BoundingRectangle
+                    if rect is not None and rect.right > rect.left and rect.bottom > rect.top:
+                        payload['rect'] = {'left': rect.left, 'top': rect.top,
+                                           'right': rect.right, 'bottom': rect.bottom}
+                        payload['screen_x'] = (rect.left + rect.right) // 2
+                        payload['screen_y'] = (rect.top + rect.bottom) // 2
+                except Exception:
+                    pass
+                return True, json.dumps(payload)
+            region = _foreground_rectangle(window)
+            if region is None:
+                return False, 'Target window could not be foregrounded'
+            screenshot = _take_screenshot(region)
+            if not screenshot:
+                return False, 'Screenshot unavailable'
+            if not _is_foreground(window.NativeWindowHandle):
+                return False, 'Target window changed during capture'
     except Exception:
         return False, 'Exact target window unavailable for safe capture'
 
@@ -772,25 +871,43 @@ def capture_screenshot(parameters):
 class VisionAgent:
     """Class wrapper implementing IVisionToolProvider protocol."""
 
+    def get_vision_status(self) -> dict:
+        """Return active VLM capability and CPU fallback tier status."""
+        return get_vision_status()
+
     def vision_locate_element(self, window_title: str, element_description: str) -> dict:
         """Locate element in window satisfying IVisionToolProvider protocol."""
+        vlm_active = is_vlm_grounding_enabled()
         success, output = vision_locate_element({
             'window_title': window_title,
             'element_description': element_description,
         })
         if success:
             try:
-                return json.loads(output)
+                data = json.loads(output)
+                if isinstance(data, dict):
+                    data.setdefault('ok', True)
+                    data.setdefault('found', True)
+                    data.setdefault('vlm_active', vlm_active)
+                    data.setdefault('error', None)
+                    return data
+                return {'ok': True, 'found': True, 'vlm_active': vlm_active, 'raw': output, 'error': None}
             except Exception:
-                return {'found': True, 'raw': output}
-        return {'found': False, 'error': output}
+                return {'ok': True, 'found': True, 'vlm_active': vlm_active, 'raw': output, 'error': None}
+        return {'ok': False, 'found': False, 'vlm_active': vlm_active, 'error': output}
 
     def capture_screenshot(self, output_path: str, **kwargs) -> dict:
         """Capture screenshot satisfying IVisionToolProvider protocol."""
         params = {'output_path': output_path}
         params.update(kwargs)
         success, output = capture_screenshot(params)
-        return {'success': success, 'message': output, 'output_path': output_path}
+        return {
+            'ok': success,
+            'success': success,
+            'message': output,
+            'output_path': output_path,
+            'error': None if success else output,
+        }
 
     def verify_visual_state(self, pre_screenshot: str, post_screenshot: str | None = None, **kwargs) -> dict:
         """Verify visual state transition between pre and post action states."""
@@ -801,10 +918,17 @@ class VisionAgent:
         success, output = verify_visual_state(params)
         if success:
             try:
-                return json.loads(output)
+                data = json.loads(output)
+                if isinstance(data, dict):
+                    verified = bool(data.get('action_verified', False))
+                    data.setdefault('ok', True)
+                    data['verified'] = verified
+                    data.setdefault('error', None)
+                    return data
+                return {'ok': True, 'verified': True, 'raw': output, 'error': None}
             except Exception:
-                return {'verified': True, 'raw': output}
-        return {'verified': False, 'error': output}
+                return {'ok': True, 'verified': True, 'raw': output, 'error': None}
+        return {'ok': False, 'verified': False, 'error': output}
 
 
 # Canonical tool registry strictly matching backend/core/tools.py registrations

@@ -64,7 +64,7 @@ export const ActivityPage: React.FC = () => {
       }
       return true;
     });
-  }, [rawEvents, activeFilter]);
+  }, [sortedEvents, activeFilter]);
 
   const getEventIcon = (category: string) => {
     switch (category) {
@@ -92,23 +92,26 @@ export const ActivityPage: React.FC = () => {
           ? `Authorization approved`
           : `Authorization declined`;
       case 'tool.execution':
-        if (evt.toolName.includes('download') || evt.toolName.includes('file')) {
-          return `Organized local files and folders in Downloads`;
+        if (evt.actionSummary && evt.actionSummary.trim()) {
+          return evt.actionSummary;
         }
-        if (evt.toolName.includes('browser')) {
-          return `Opened browser to verify web documentation`;
-        }
-        return `Executed action: ${evt.actionSummary}`;
+        return `Executed ${evt.toolName || 'tool'}`;
       case 'tool.verification':
-        return `Verified file removal and storage integrity on disk`;
+        return evt.verificationSummary?.trim()
+          ? `Verified ${evt.toolName || 'action'}: ${evt.verificationSummary}`
+          : `Verified ${evt.toolName || 'action'}`;
       case 'task.error':
         return `Action stopped: ${evt.message}`;
+      case 'task.state':
+        return evt.message?.trim()
+          ? evt.message
+          : `Task status: ${evt.state}`;
       case 'agent.status':
-        return `${evt.agentName} ready for workstation tasks`;
+        return `${evt.agentName || 'Agent'} ${evt.detail || 'updated status'}`;
       case 'speech.state':
         return `Audio input status changed to ${evt.speechState.toLowerCase()}`;
       default:
-        return 'System state checkpoint verified locally.';
+        return 'System event recorded locally.';
     }
   };
 

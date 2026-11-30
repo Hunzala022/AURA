@@ -6,6 +6,7 @@ protection; knowing a task ID alone must never become remote authorization.
 from dataclasses import asdict, is_dataclass
 from enum import Enum
 import json
+import math
 from core.application import ApplicationError, ErrorCode, settings_from_dict
 from core.application_contracts import TaskRequest
 try:
@@ -30,6 +31,7 @@ class ApplicationAPI:
             # Exact JSON types only: no callable, provider, permissions or object hooks.
             def plain(v):
                 if type(v) in (str,bool,int,type(None)):return True
+                if type(v) is float:return math.isfinite(v)
                 if type(v) is dict:return all(type(k) is str and plain(x) for k,x in v.items())
                 return False
             if type(method) is not str or type(payload) is not dict or not plain(payload):raise ValueError()
@@ -54,7 +56,15 @@ class ApplicationAPI:
                 'health':(set(),set()),'audio_devices':(set(),set()),'start_voice':(set(),set()),'prepare_voice':(set(),set()),
                 'release_voice':({'session_id'},set()),'cancel_voice':({'session_id'},set()),
                 'stop_speech':(set(),set()),'voice_status':({'session_id'},set()),
-                'voice_events':({'session_id'},{'after_sequence'})}
+                'voice_events':({'session_id'},{'after_sequence'}),
+                'voice_status_full':(set(),set()),
+                'wake_word_toggle':({'enabled'},set()),
+                'proactive_status':(set(),set()),
+                'proactive_configure':(set(),{'enabled','screen_context_consent'}),
+                'add_reminder':({'message'},{'delay_seconds','due_at'}),
+                'list_reminders':(set(),set()),
+                'cancel_reminder':({'id'},set()),
+            }
             if method not in schemas:raise ValueError()
             required,optional=schemas[method]
             if not required<=payload.keys() or payload.keys()-required-optional:raise ValueError()

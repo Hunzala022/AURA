@@ -182,6 +182,8 @@ class _Task:
     events: deque | None=None
     _holding_planning_lock: bool=False
     execution_trace: list = field(default_factory=list)
+    trace_calls: list = field(default_factory=list)
+    confirmed_approvals: dict = field(default_factory=dict)
     request: Any = None
 
     def __post_init__(self):
@@ -244,7 +246,9 @@ class ApplicationService:
         self._lease=None
         self._failure=None
         self._voice=None
+        self._proactive=None
         self._listeners=[]
+        self._companion_listeners=[]
 
     def add_event_listener(self, listener):
         with self._cv:
@@ -255,6 +259,25 @@ class ApplicationService:
         with self._cv:
             if listener in self._listeners:
                 self._listeners.remove(listener)
+
+    def add_companion_listener(self, listener):
+        with self._cv:
+            if listener not in self._companion_listeners:
+                self._companion_listeners.append(listener)
+
+    def remove_companion_listener(self, listener):
+        with self._cv:
+            if listener in self._companion_listeners:
+                self._companion_listeners.remove(listener)
+
+    def _on_proactive_notify(self, payload: dict):
+        with self._cv:
+            listeners = list(self._companion_listeners)
+        for listener in listeners:
+            try:
+                listener(payload)
+            except Exception:
+                pass
 
     def task_output(self, task_id):
         with self._cv:
@@ -267,10 +290,10 @@ class ApplicationService:
             return list(getattr(task, 'execution_trace', [])) if task else []
 
     def task_detail(self, task_id):
-        """Rich per-task snapshot for live progress streaming (frontend Task steps).
+        """Rich per-task snapshot for live progress streaming (frontend Task steps) & telemetry.
 
         Returns backend-shaped steps (step/tool/agent/status/output) drawn from the
-        real execution_trace so the UI shows actual pipeline steps, not placeholders.
+        real execution_trace plus LLM/tool call telemetry and usage metrics.
         """
         with self._cv:
             task = self._tasks.get(task_id)
@@ -278,21 +301,100 @@ class ApplicationService:
                 return {}
             status = task.status
             trace = list(getattr(task, 'execution_trace', None) or [])
+            trace_calls = list(getattr(task, 'trace_calls', None) or [])
             steps = []
+            tool_calls = []
             for i, obs in enumerate(trace, 1):
                 if not isinstance(obs, dict):
                     continue
                 tool = str(obs.get('tool') or '')
                 agent = str(obs.get('agent') or '')
                 verified = bool(obs.get('verified', True))
+                raw_st = str(obs.get('status') or '').upper()
+                step_num = int(obs.get('step') or i)
+                if raw_st in ('BLOCKED', 'DENIED'):
+                    ui_status = raw_st.lower()
+                else:
+                    ui_status = 'verified' if verified else 'failed'
                 steps.append({
-                    'step': int(obs.get('step') or i),
+                    'step': step_num,
                     'tool': tool,
                     'agent': agent,
-                    'status': 'verified' if verified else 'failed',
+                    'status': ui_status,
                     'output': obs.get('observation'),
                 })
+                if tool:
+                    tool_calls.append({
+                        'kind': 'tool',
+                        'step': step_num,
+                        'tool': tool,
+                        'agent': agent,
+                        'status': raw_st or ('VERIFIED' if verified else 'FAILED'),
+                        'verified': verified,
+                        'error': obs.get('error'),
+                    })
             steps.sort(key=lambda s: s['step'])  # steps may be recorded out of order
+
+            # Include pending approval tool call when WAITING_FOR_APPROVAL
+            if getattr(status, 'state', None) == TaskState.WAITING_FOR_APPROVAL.value and task.pending is not None:
+                try:
+                    pending_action = json.loads(task.pending.action_json)
+                except Exception:
+                    pending_action = {}
+                p_tool = str(pending_action.get('tool') or '')
+                if p_tool:
+                    try:
+                        from core.tools import TOOLS
+                        p_agent = TOOLS[p_tool].agent if p_tool in TOOLS else ''
+                    except Exception:
+                        p_agent = ''
+                    tool_calls.append({
+                        'kind': 'tool',
+                        'tool': p_tool,
+                        'agent': p_agent,
+                        'status': 'WAITING_FOR_APPROVAL',
+                        'verified': False,
+                        'parameters': pending_action.get('parameters') or {},
+                    })
+
+            llm_calls = []
+            prompt_tokens = 0
+            completion_tokens = 0
+            llm_count = 0
+            latency_ms = 0.0
+            routed_tier = 'hot'
+            for c in trace_calls:
+                if not isinstance(c, dict):
+                    continue
+                purpose = str(c.get('purpose') or 'plan')
+                pt = int(c.get('prompt_eval_count') or 0)
+                ct = int(c.get('eval_count') or 0)
+                elapsed_s = float(c.get('elapsed_seconds') or 0.0)
+                if purpose == 'route_tier':
+                    routed_tier = str(c.get('tier') or routed_tier)
+                    llm_calls.append({
+                        'kind': 'route',
+                        'purpose': purpose,
+                        'tier': routed_tier,
+                        'score': c.get('score'),
+                    })
+                else:
+                    llm_count += 1
+                    prompt_tokens += pt
+                    completion_tokens += ct
+                    latency_ms += elapsed_s * 1000.0
+                    llm_calls.append({
+                        'kind': 'llm',
+                        'purpose': purpose,
+                        'tier': str(c.get('tier') or 'hot'),
+                        'model': c.get('model'),
+                        'prompt_tokens': pt,
+                        'completion_tokens': ct,
+                        'elapsed_seconds': round(elapsed_s, 4),
+                        'ttft_seconds': c.get('ttft_seconds'),
+                        'error': c.get('error'),
+                    })
+
             instruction = ''
             try:
                 if task.request is not None and hasattr(task.request, 'text'):
@@ -301,6 +403,12 @@ class ApplicationService:
                     instruction = str(task.text)
             except Exception:
                 instruction = ''
+
+            try:
+                dt_stat = self.deep_tier_status()
+            except Exception:
+                dt_stat = {'enabled': False, 'available': False, 'reason': 'unavailable'}
+
             return {
                 'task_id': task_id,
                 'instruction': instruction or 'Executing instruction',
@@ -310,6 +418,19 @@ class ApplicationService:
                                  else (len(steps) if steps else 1)),
                 'steps': steps,
                 'success': bool(getattr(status, 'success', False)),
+                'calls': llm_calls + tool_calls,
+                'usage': {
+                    'prompt_tokens': prompt_tokens,
+                    'completion_tokens': completion_tokens,
+                    'total_tokens': prompt_tokens + completion_tokens,
+                    'llm_calls': llm_count,
+                    'latency_ms': round(latency_ms, 1),
+                },
+                'deep_tier': {
+                    'enabled': bool(dt_stat.get('enabled', False)),
+                    'routed_tier': routed_tier,
+                    'reason': dt_stat.get('reason', 'idle'),
+                },
             }
 
     def _generate_dialogue(self, prompt: str) -> str:
@@ -327,16 +448,31 @@ class ApplicationService:
         untrusted user text cannot forge role boundaries.
         """
         from core import inference
+        from core.planning_trace import record_call
+        started = time.perf_counter()
+        profile: dict[str, Any] = {}
+        err_name = None
         try:
-            content, _profile = inference.chat_json(
+            content, profile = inference.chat_json(
                 [{'role': 'system', 'content': 'You are AURA, a responsive local AI assistant. '
                                               'Respond naturally, warmly and concisely in 1 to 2 spoken sentences.'},
                  {'role': 'user', 'content': prompt}],
                 timeout=5.0, temperature=0.25, num_predict=40)
             clean = re.sub(r"<think(?:ing)?>.*?</think(?:ing)?>", "", content, flags=re.DOTALL).strip()
             return clean or "A.U.R.A. is online and ready."
-        except Exception:
+        except Exception as exc:
+            err_name = type(exc).__name__
             return "A.U.R.A. is online and ready."
+        finally:
+            record_call({
+                'purpose': 'chat',
+                'tier': 'hot',
+                'model': profile.get('model', inference.MODEL_NAME),
+                'elapsed_seconds': round(time.perf_counter() - started, 4),
+                'eval_count': profile.get('eval_count'),
+                'prompt_eval_count': profile.get('prompt_eval_count'),
+                'error': err_name,
+            })
 
     def _acquire_planning(self, task):
         if getattr(task, '_holding_planning_lock', False):
@@ -388,6 +524,19 @@ class ApplicationService:
 
         if getattr(task, 'execution_trace', None):
             res['execution_trace'] = list(task.execution_trace)
+
+        trace_calls = list(getattr(task, 'trace_calls', []) or [])
+        tool_calls = [
+            {
+                'kind': 'tool',
+                'tool': s.get('tool', ''),
+                'agent': s.get('agent', ''),
+                'status': s.get('status', ''),
+                'verified': bool(s.get('verified')),
+            }
+            for s in steps if isinstance(s, dict) and s.get('tool')
+        ]
+        res['calls'] = trace_calls + tool_calls
 
         last_out = None
         if steps:
@@ -525,6 +674,24 @@ class ApplicationService:
                 self._queue.clear()
                 self._failure=None
                 self._lifecycle='READY'
+                try:
+                    from core.proactive_companion import ProactiveCompanion, set_active_companion
+                    p_store = None
+                    p_key = None
+                    if not self._production and store_path is not None:
+                        p_store = Path(store_path).with_name('proactive_test.db')
+                        p_key = Path(store_path).with_name('proactive_test.key')
+                    self._proactive = ProactiveCompanion(
+                        enabled=bool(getattr(self._settings, 'proactive_companion_enabled', False)),
+                        screen_context_consent=bool(getattr(self._settings, 'proactive_screen_context_consent', False)),
+                        on_notify=self._on_proactive_notify,
+                        store_path=p_store,
+                        key_file=p_key,
+                    )
+                    set_active_companion(self._proactive)
+                    self._proactive.start()
+                except Exception:
+                    self._proactive = None
                 self._threads=[
                     threading.Thread(target=self._worker, name=f'aura-worker-{i}', daemon=False)
                     for i in range(self._max_workers)
@@ -700,13 +867,15 @@ class ApplicationService:
     def _memory_item(record: dict) -> dict:
         meta = record.get('metadata') or {}
         created = meta.get('createdAt') or meta.get('updatedAt') or ''
+        raw_cat = meta.get('category') or 'saved_knowledge'
+        cat = raw_cat if raw_cat in ('about_you', 'work_preferences', 'conversation_preferences', 'saved_knowledge') else 'saved_knowledge'
         return {
             'id': record.get('id', ''),
-            'category': meta.get('category', 'saved_knowledge'),
+            'category': cat,
             'title': meta.get('title', str(record.get('content', ''))[:60]),
             'content': str(record.get('content', '')),
             'createdAt': created,
-            'updatedAt': meta.get('updatedAt', created),
+            'updatedAt': meta.get('updatedAt') or created,
             'sourceTaskId': meta.get('sourceTaskId'),
             'isEditable': True,
             'retentionType': 'deterministic_fact',
@@ -717,7 +886,8 @@ class ApplicationService:
         items = mem.list_memories(1000)
         counts = {'about_you': 0, 'work_preferences': 0, 'conversation_preferences': 0, 'saved_knowledge': 0}
         for it in items:
-            cat = (it.get('metadata') or {}).get('category')
+            raw_cat = (it.get('metadata') or {}).get('category') or 'saved_knowledge'
+            cat = raw_cat if raw_cat in counts else 'saved_knowledge'
             counts[cat] = counts.get(cat, 0) + 1
         try:
             size = mem.store.path.stat().st_size
@@ -799,7 +969,80 @@ class ApplicationService:
     def deep_tier_status(self):
         """Read-only live status of the optional 9B deep-planning tier."""
         from core.deep_tier import status
-        return status()
+        st = status()
+        if isinstance(st, dict):
+            try:
+                free_gb = float(st.get('free_ram_gb', -1))
+                min_gb = float(st.get('min_ram_gb', 4.5))
+                st.setdefault('ram_gated', 0 <= free_gb < min_gb)
+            except Exception:
+                st.setdefault('ram_gated', False)
+        return st
+
+    def proactive(self):
+        with self._cv:
+            self._ready()
+            if self._proactive is None:
+                from core.proactive_companion import ProactiveCompanion, set_active_companion
+                self._proactive = ProactiveCompanion(
+                    enabled=bool(getattr(self._settings, 'proactive_companion_enabled', False)),
+                    screen_context_consent=bool(getattr(self._settings, 'proactive_screen_context_consent', False)),
+                    on_notify=self._on_proactive_notify,
+                )
+                set_active_companion(self._proactive)
+                self._proactive.start()
+            return self._proactive
+
+    def proactive_status(self):
+        return self.proactive().status()
+
+    def proactive_configure(self, enabled=None, screen_context_consent=None):
+        curr = self.get_settings()
+        new_en = bool(curr.proactive_companion_enabled) if enabled is None else bool(enabled)
+        new_sc = bool(curr.proactive_screen_context_consent) if screen_context_consent is None else bool(screen_context_consent)
+        self.update_settings(replace(
+            curr,
+            proactive_companion_enabled=new_en,
+            proactive_screen_context_consent=new_sc,
+        ))
+        return self.proactive().status()
+
+    def add_reminder(self, message, delay_seconds=60.0, due_at=None):
+        return self.proactive().add_reminder(message, delay_seconds=delay_seconds, due_at=due_at)
+
+    def list_reminders(self):
+        return self.proactive().list_reminders()
+
+    def cancel_reminder(self, id='', reminder_id=''):
+        rid = str(id or reminder_id or '')
+        return {'cancelled': bool(self.proactive().cancel_reminder(rid))}
+
+    def wake_word_toggle(self, enabled):
+        flag = bool(enabled)
+        curr = self.get_settings()
+        new_speech = True if flag else bool(curr.speech_enabled)
+        new_ptt = curr.push_to_talk if (flag or curr.continuous_voice or curr.barge_in_enabled) else True
+        self.update_settings(replace(
+            curr,
+            speech_enabled=new_speech,
+            wake_word_enabled=flag,
+            push_to_talk=new_ptt,
+        ))
+        try:
+            v = self.voice()
+            if hasattr(v, 'set_wake_word_enabled'):
+                v.set_wake_word_enabled(flag)
+            return v.get_status() if hasattr(v, 'get_status') else {'enabled': flag}
+        except Exception:
+            return {'enabled': flag, 'wake_word': {'enabled': flag}}
+
+    def voice_status_full(self):
+        try:
+            v = self.voice()
+            st = v.get_status() if hasattr(v, 'get_status') else {}
+        except Exception:
+            st = {}
+        return {**st, 'proactive': self.proactive_status()}
 
     def update_settings(self,settings):
         try:
@@ -814,6 +1057,14 @@ class ApplicationService:
             except Exception:raise ApplicationError(ErrorCode.STORAGE_FAILURE) from None
             self._settings=settings
         if self._voice:self._voice.settings_changed()
+        if self._proactive is not None:
+            try:
+                self._proactive.configure(
+                    enabled=bool(settings.proactive_companion_enabled),
+                    screen_context_consent=bool(settings.proactive_screen_context_consent),
+                )
+            except Exception:
+                pass
         return settings
 
     def events(self,task_id,after_sequence=0):
@@ -902,7 +1153,19 @@ class ApplicationService:
             elif response is None or response.decision!=ApprovalDecision.APPROVED:
                 task.approval_error=ErrorCode.APPROVAL_DENIAL
             if task.approval_error is not None:task.pause=False
-            if response and response.decision==ApprovalDecision.APPROVED:task.approval_deadline=request.expires_at
+            if response and response.decision==ApprovalDecision.APPROVED:
+                task.approval_deadline=request.expires_at
+                token_entry = {'request_id': request.request_id, 'expires_at': request.expires_at}
+                task.confirmed_approvals[request.action_digest] = token_entry
+                try:
+                    act = json.loads(request.action_json)
+                    t_name = str(act.get('tool') or '')
+                    t_params = act.get('parameters') if isinstance(act.get('parameters'), dict) else {}
+                    if t_name in ('send_message', 'send_web_message'):
+                        from core.policy import canonical_message_action_key
+                        task.confirmed_approvals[canonical_message_action_key(t_name, t_params)] = token_entry
+                except Exception:
+                    pass
             task.pending=None;task.response=None
             if not task.cancel:self._transition(task,TaskState.RUNNING,approval_id=None)
             return response or ApprovalResponse(request.request_id,request.action_digest,ApprovalDecision.UNAVAILABLE)
@@ -935,6 +1198,19 @@ class ApplicationService:
             self._save(task)
 
     def _worker(self):
+        import contextlib
+        _com_cm = contextlib.nullcontext()
+        if os.name == 'nt':
+            try:
+                import uiautomation as auto
+                if hasattr(auto, 'UIAutomationInitializerInThread'):
+                    _com_cm = auto.UIAutomationInitializerInThread()
+            except Exception:
+                _com_cm = contextlib.nullcontext()
+        with _com_cm:
+            self._worker_loop()
+
+    def _worker_loop(self):
         if self._pipeline_executor is not None:
             execute_pipeline = self._pipeline_executor
         else:
@@ -1023,8 +1299,13 @@ class ApplicationService:
                         call_kwargs['execution_trace'] = list(task.execution_trace)
                     if 'iteration' in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
                         call_kwargs['iteration'] = iteration
+                    if 'approved_tokens' in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+                        call_kwargs['approved_tokens'] = dict(getattr(task, 'confirmed_approvals', {}) or {})
 
-                    result = execute_pipeline(task.text, **call_kwargs)
+                    from core.planning_trace import collect_planning_trace
+                    with collect_planning_trace() as _trace_calls:
+                        result = execute_pipeline(task.text, **call_kwargs)
+                    task.trace_calls = list(getattr(task, 'trace_calls', []) or []) + list(_trace_calls)
                     status = result.get('status') if isinstance(result, dict) else 'COMPLETED'
                     decision = result.get('decision') if isinstance(result, dict) else 'COMPLETE'
                     step_mode = result.get('step_mode', 'BATCH') if isinstance(result, dict) else 'BATCH'
@@ -1043,6 +1324,66 @@ class ApplicationService:
                         state = TaskState.DENIED
                         code = task.approval_error
                         break
+
+                    # Record executed/attempted step trace BEFORE terminal breaks so failed
+                    # or blocked steps (including vision fallback traces) remain observable.
+                    if isinstance(result, dict):
+                        steps = result.get('steps', [])
+                        used_steps = {obs.get('step') for obs in task.execution_trace if isinstance(obs, dict)}
+                        if steps:
+                            for s in steps:
+                                res_val = s.get('result') if s.get('result') is not None else s.get('output')
+                                obs_val = s.get('observation')
+                                err_val = s.get('error')
+                                if obs_val is not None and res_val is not None and str(res_val) != '':
+                                    out = {'result': res_val, 'observation': obs_val}
+                                elif obs_val is not None:
+                                    out = obs_val
+                                elif res_val is not None:
+                                    out = res_val
+                                else:
+                                    out = err_val or ''
+                                raw_step = s.get('step')
+                                if raw_step is None or raw_step in used_steps:
+                                    step_num = len(loop_ctrl.execution_trace) + 1
+                                    while step_num in used_steps:
+                                        step_num += 1
+                                    if isinstance(s, dict):
+                                        s['step'] = step_num
+                                else:
+                                    step_num = raw_step
+                                used_steps.add(step_num)
+                                loop_ctrl.add_observation(
+                                    iteration=iteration,
+                                    step=step_num,
+                                    tool=s.get('tool', ''),
+                                    agent=s.get('agent', ''),
+                                    output=out,
+                                    verified=s.get('verified', True),
+                                    status=s.get('status', 'VERIFIED'),
+                                    error=err_val,
+                                    parameters=s.get('parameters'),
+                                )
+                        elif result.get('output') or result.get('result'):
+                            out = result.get('output') or result.get('result')
+                            step_num = len(loop_ctrl.execution_trace) + 1
+                            while step_num in used_steps:
+                                step_num += 1
+                            used_steps.add(step_num)
+                            loop_ctrl.add_observation(
+                                iteration=iteration,
+                                step=step_num,
+                                tool=result.get('tool', ''),
+                                agent=result.get('agent', ''),
+                                output=out,
+                                verified=result.get('verified', True),
+                                status=result.get('status', 'VERIFIED'),
+                                error=result.get('error'),
+                                parameters=result.get('parameters'),
+                            )
+                        task.execution_trace = list(loop_ctrl.execution_trace)
+                        if result.get('error') and not getattr(task, 'output_text', ''):
+                            task.output_text = str(result.get('error'))
 
                     if status == 'AUDIT_ERROR' or self._failure == ErrorCode.STORAGE_FAILURE.value:
                         code = ErrorCode.STORAGE_FAILURE
@@ -1070,33 +1411,16 @@ class ApplicationService:
                         state = TaskState.FAILED
                         break
 
-                    # Append sanitized observations to task execution trace
-                    if isinstance(result, dict):
-                        steps = result.get('steps', [])
-                        if steps:
-                            for s in steps:
-                                out = s.get('result') or s.get('output') or ''
-                                obs = loop_ctrl.add_observation(
-                                    iteration=iteration,
-                                    step=s.get('step', len(task.execution_trace) + 1),
-                                    tool=s.get('tool', ''),
-                                    agent=s.get('agent', ''),
-                                    output=out,
-                                    verified=s.get('verified', True),
-                                    status=s.get('status', 'VERIFIED'),
-                                )
-                        elif result.get('output') or result.get('result'):
-                            out = result.get('output') or result.get('result')
-                            obs = loop_ctrl.add_observation(
-                                iteration=iteration,
-                                step=len(task.execution_trace) + 1,
-                                tool=result.get('tool', ''),
-                                agent=result.get('agent', ''),
-                                output=out,
-                                verified=result.get('verified', True),
-                                status=result.get('status', 'VERIFIED'),
-                            )
-                        task.execution_trace = list(loop_ctrl.execution_trace)
+                    if status == 'NO_ACTION' and task.execution_trace and not any(
+                        isinstance(e, dict) and e.get('verified', True) for e in task.execution_trace
+                    ):
+                        has_browser = any(
+                            isinstance(e, dict) and e.get('agent') == 'browser_agent'
+                            for e in task.execution_trace
+                        )
+                        code = ErrorCode.BROWSER_FAILURE if has_browser else ErrorCode.TOOL_FAILURE
+                        state = TaskState.FAILED
+                        break
 
                     is_iterative = (step_mode == 'ITERATIVE' or status in ('CONTINUE', 'STEP_COMPLETED'))
                     is_complete = (decision == 'COMPLETE' or result.get('is_complete') is True or (status in ('COMPLETED', 'NO_ACTION') and not is_iterative))
@@ -1151,6 +1475,14 @@ class ApplicationService:
             self._lifecycle='STOPPING'
         audio_closed=True
         if self._voice:audio_closed=self._voice.close(timeout)
+        if self._proactive is not None:
+            try:
+                from core.proactive_companion import get_active_companion, set_active_companion
+                self._proactive.stop(timeout=min(2.0, float(timeout)))
+                if get_active_companion() is self._proactive:
+                    set_active_companion(None)
+            except Exception:
+                pass
         with self._cv:
             if self._lifecycle=='STOPPED':return True
             self._lifecycle='STOPPING'
