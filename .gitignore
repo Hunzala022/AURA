@@ -112,3 +112,6 @@ scratch/py_summary.txt
 frontend/test-results/
 frontend/playwright-report/
 .testmuai/
+
+# Transient test runs
+scratch/*junit.xml

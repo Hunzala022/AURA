@@ -12,6 +12,7 @@ import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import wraps
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 import atexit
@@ -20,12 +21,14 @@ import ipaddress
 import json
 import logging
 import os
+import queue as _queue
 import shutil
 import socket
 import subprocess
 import math
 import random
 import re
+import threading as _threading
 import time
 import webbrowser
 
@@ -43,6 +46,104 @@ _global_session: Optional[Dict[str, Any]] = None
 _persistent_runtime: Optional[Dict[str, Any]] = None
 _cursor_positions: Dict[int, Tuple[float, float]] = {}
 _last_web_message_result: Optional[Dict[str, Any]] = None
+
+# ---------------------------------------------------------------------------
+# Single-owner Patchright executor.
+#
+# Patchright/Playwright's sync_api driver is GREENLET-THREAD-BOUND: a driver
+# (and every context/page object created from it) may ONLY be touched by the
+# thread that called sync_playwright().start().  The daemon executes AURA tasks
+# on a pool of worker threads, so the shared persistent runtime created on one
+# worker was previously reused from another worker -> every CDP/browser op died
+# with `greenlet.error: Cannot switch to a different thread`.
+#
+# Fix: all public browser operations are serialized onto ONE dedicated
+# "browser owner" thread.  The Patchright driver is created, reused, and
+# destroyed exclusively on that thread; callers submit jobs and block on the
+# result.  Re-entrant calls from within the owner thread run inline, so nested
+# operations cannot deadlock against their own queue.
+# ---------------------------------------------------------------------------
+_BROWSER_OWNER_LOCK = _threading.Lock()
+_BROWSER_OWNER_THREAD: Optional[_threading.Thread] = None
+_BROWSER_OWNER_THREAD_ID: Optional[int] = None
+_BROWSER_JOB_QUEUE: "_queue.Queue" = _queue.Queue()
+_BROWSER_STOP = object()
+
+
+def _browser_owner_loop() -> None:
+    """Dedicated Patchright owner thread: runs every browser job inline."""
+    while True:
+        job = _BROWSER_JOB_QUEUE.get()
+        if job is None or job[0] is _BROWSER_STOP:
+            return
+        fn, session_value, done, box = job
+        token = None
+        if session_value is not None:
+            token = _session.set(session_value)
+        try:
+            try:
+                box['value'] = fn()
+            except BaseException as exc:  # noqa: BLE001 - surfaced to the caller below
+                box['error'] = exc
+        finally:
+            if token is not None:
+                _session.reset(token)
+            done.set()
+
+
+def _ensure_browser_owner_thread() -> bool:
+    """Start the single Patchright owner thread if it is not running."""
+    global _BROWSER_OWNER_THREAD, _BROWSER_OWNER_THREAD_ID
+    with _BROWSER_OWNER_LOCK:
+        if _BROWSER_OWNER_THREAD is not None and _BROWSER_OWNER_THREAD.is_alive():
+            return True
+        try:
+            _BROWSER_OWNER_THREAD = _threading.Thread(
+                target=_browser_owner_loop,
+                name='aura-browser-owner',
+                daemon=True,
+            )
+            _BROWSER_OWNER_THREAD.start()
+        except Exception as exc:  # e.g. interpreter finalizing
+            _BROWSER_OWNER_THREAD = None
+            _BROWSER_OWNER_THREAD_ID = None
+            raise RuntimeError(f'Could not start browser owner thread: {exc}') from exc
+        _BROWSER_OWNER_THREAD_ID = _BROWSER_OWNER_THREAD.ident
+    return True
+
+
+def _submit_browser_job(fn, *, timeout: Optional[float] = None):
+    """Run ``fn`` on the single Patchright owner thread and wait for its return value.
+
+    - Re-entrancy: when already on the owner thread, run inline (no deadlock).
+    - The caller's scoped ``_session`` ContextVar value is carried into the job so
+      task-scoped state behaves exactly as if the op ran on the caller thread.
+    - Exceptions raised inside the job are re-raised on the caller thread.
+    """
+    if _BROWSER_OWNER_THREAD_ID is not None and _threading.get_ident() == _BROWSER_OWNER_THREAD_ID:
+        return fn()
+    try:
+        _ensure_browser_owner_thread()
+    except RuntimeError:
+        # Interpreter shutting down / thread creation blocked: best-effort inline.
+        return fn()
+    session_value = _session.get()
+    done = _threading.Event()
+    box: Dict[str, Any] = {'error': None}
+    _BROWSER_JOB_QUEUE.put((fn, session_value, done, box))
+    if not done.wait(timeout):
+        raise RuntimeError('Browser operation abandoned: owner thread did not respond in time')
+    if box['error'] is not None:
+        raise box['error']
+    return box['value']
+
+
+def on_browser_owner_thread(func):
+    """Decorator: execute the wrapped browser tool function on the single owner thread."""
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        return _submit_browser_job(lambda: func(*args, **kwargs))
+    return wrapper
 
 
 def _get_sync_playwright():
@@ -148,8 +249,12 @@ def _is_cdp_port_open(host: str = '127.0.0.1', port: int = 9222, timeout: float 
         return False
 
 
-def _close_session_state(state: Dict[str, Any], *, close_persistent: bool = True) -> None:
-    """Safely closes browser/context and stops driver for a session state dict."""
+def _close_session_state_raw(state: Dict[str, Any], *, close_persistent: bool = True) -> None:
+    """Raw (thread-unsafe-by-itself) browser context/driver teardown.
+
+    Must only be called from the Patchright owner thread (or during process
+    exit when no further driver use is possible).
+    """
     global _persistent_runtime
     if not state:
         return
@@ -186,15 +291,25 @@ def _close_session_state(state: Dict[str, Any], *, close_persistent: bool = True
             state.clear()
 
 
+@on_browser_owner_thread
+def _close_session_state(state: Dict[str, Any], *, close_persistent: bool = True) -> None:
+    """Safely closes browser/context and stops driver for a session state dict.
+
+    Dispatches the raw teardown onto the single Patchright owner thread so the
+    thread-bound driver is always stopped by its own thread.
+    """
+    return _close_session_state_raw(state, close_persistent=close_persistent)
+
+
 @atexit.register
 def _cleanup_global_session() -> None:
     """Process exit hook to prevent orphaned Chromium zombie instances."""
     global _global_session, _persistent_runtime
     if _global_session:
-        _close_session_state(_global_session, close_persistent=True)
+        _close_session_state_raw(_global_session, close_persistent=True)
         _global_session = None
     if _persistent_runtime:
-        _close_session_state(_persistent_runtime, close_persistent=True)
+        _close_session_state_raw(_persistent_runtime, close_persistent=True)
         _persistent_runtime = None
 
 
@@ -214,6 +329,7 @@ def browser_session():
         _session.reset(token)
 
 
+@on_browser_owner_thread
 def close_active_session() -> None:
     """Explicitly closes any active persistent browser session."""
     global _global_session, _persistent_runtime
@@ -956,12 +1072,14 @@ def _run_browser_task(
         return False, f'Browser action failed: {type(error).__name__}'
 
 
+@on_browser_owner_thread
 def navigate_and_read(parameters: Dict[str, Any]) -> Tuple[bool, str]:
     """Navigates to URL and returns sanitized page content."""
     url = parameters.get('url', '')
     return _run_browser_task(url, 'read')
 
 
+@on_browser_owner_thread
 def click_element(parameters: Dict[str, Any]) -> Tuple[bool, str]:
     """Clicks target element (CSS or ARIA locator) and verifies postcondition transition."""
     url = parameters.get('url', '')
@@ -970,6 +1088,7 @@ def click_element(parameters: Dict[str, Any]) -> Tuple[bool, str]:
     return _run_browser_task(url, 'click', selector=selector, expected_selector=expected_selector)
 
 
+@on_browser_owner_thread
 def fill_element(parameters: Dict[str, Any]) -> Tuple[bool, str]:
     """Fills target input element (CSS or ARIA locator) with text and verifies the value."""
     url = parameters.get('url', '')
@@ -978,6 +1097,7 @@ def fill_element(parameters: Dict[str, Any]) -> Tuple[bool, str]:
     return _run_browser_task(url, 'fill', selector=selector, text=text)
 
 
+@on_browser_owner_thread
 def browser_scroll(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
     """Scrolls the active live Chrome tab (or target URL) up/down/top/bottom with inertial wheel pulses."""
     params = parameters if isinstance(parameters, dict) else kwargs
@@ -1034,6 +1154,7 @@ def browser_scroll(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tup
         return False, f'browser_scroll failed: {type(error).__name__}'
 
 
+@on_browser_owner_thread
 def get_accessibility_snapshot(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
     """
     Extracts a compact, clean, token-efficient ARIA Accessibility Tree snapshot.
@@ -1113,6 +1234,7 @@ def _resolve_active_page(page: Any = None):
     return None
 
 
+@on_browser_owner_thread
 def get_browser_observation(page: Any = None, *, max_chars: int = 800) -> Dict[str, Any]:
     """Return structured sanitized observation of the current browser page for ReAct/adapters."""
     empty = {
@@ -1199,6 +1321,7 @@ def get_browser_observation(page: Any = None, *, max_chars: int = 800) -> Dict[s
     }
 
 
+@on_browser_owner_thread
 def web_search(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
     """
     Executes a web search using Playwright Chromium.
@@ -1359,6 +1482,7 @@ def _resolve_app_target(raw: str) -> str:
     return 'https://html.duckduckgo.com/html/?q=' + urllib.parse.quote(text)
 
 
+@on_browser_owner_thread
 def open_url(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
     """
     Opens a URL, app name, or site name in the user's desktop browser.
@@ -1426,6 +1550,7 @@ def open_url(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[boo
         return False, f"Failed to open URL '{url}': {type(error).__name__}"
 
 
+@on_browser_owner_thread
 def open_browser(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
     """
     Launches a browser application generically (Chrome by default, or Edge/Firefox
@@ -1485,6 +1610,7 @@ def open_browser(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple
         return False, f"Could not open {app_name}: {type(e).__name__}"
 
 
+@on_browser_owner_thread
 def focus_browser_tab(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
     """
     Finds and switches to an already-open browser tab matching tab_query.
@@ -2245,6 +2371,7 @@ def _send_instagram_web_message(page, recipient: str, message: str) -> Dict[str,
     )
 
 
+@on_browser_owner_thread
 def _send_web_message_impl(platform: str, recipient: str, message: str, **kwargs) -> Dict[str, Any]:
     """Unified web social messaging implementation returning structured M2 contract dict."""
     global _last_web_message_result
@@ -2332,6 +2459,7 @@ def _send_web_message_impl(platform: str, recipient: str, message: str, **kwargs
         _close_cdp(driver)
 
 
+@on_browser_owner_thread
 def send_web_message(
     parameters_or_platform: Optional[Union[Dict[str, Any], str]] = None,
     recipient: Optional[str] = None,
