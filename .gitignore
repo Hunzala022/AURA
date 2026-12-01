@@ -116,3 +116,4 @@ frontend/playwright-report/
 
 # Transient test runs
 scratch/*junit.xml
+.aura-e2e/
