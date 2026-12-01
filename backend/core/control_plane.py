@@ -599,13 +599,9 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
                 # Bounded 1-step ReAct recovery when a modal/cookie popup blocks interaction
                 if success is not True and post_obs.get('popup_detected') and step.tool in ('browser_click', 'browser_fill'):
                     try:
-                        from agents.browser_agent import click_element
-                        dismiss_params = {
-                            'url': params.get('url', ''),
-                            'selector': 'button[aria-label*="Close" i], button[aria-label*="Dismiss" i], [role="dialog"] button:has-text("Close"), [role="dialog"] button:has-text("Accept"), button:has-text("Not now")',
-                            'expected_selector': 'body',
-                        }
-                        dismiss_ok, dismiss_msg = click_element(dismiss_params)
+                        from agents.browser_agent import dismiss_consent_overlay
+                        dismiss_params = {'url': params.get('url', '')}
+                        dismiss_ok, dismiss_msg = dismiss_consent_overlay(dismiss_params)
                         react_obs = {
                             'popup_dismissed': bool(dismiss_ok),
                             'detail': str(dismiss_msg or ''),

@@ -22,6 +22,7 @@ CANONICAL_TOOLS = {
     'click_at_coordinates',
     'navigate_and_read', 'browser_click', 'browser_fill', 'browser_scroll',
     'web_search', 'get_accessibility_snapshot',
+    'dismiss_consent_overlay',
     'open_browser', 'research_web', 'fetch_source',
     'send_message', 'read_latest_message', 'send_web_message',
     'search_files_by_name', 'search_files_by_content',

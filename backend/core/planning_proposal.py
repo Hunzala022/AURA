@@ -152,6 +152,55 @@ def _extract_send_fields(prompt: str):
     return None
 
 
+# Roman Urdu / mixed code-switch shapes the manual suite actually uses, e.g.
+#   "WhatsApp par Ali ko message bhejo: Assalam o alaikum, test check" (CM-01)
+#   "Instagram par test_account ko message bhejo: Hello"               (CM-04)
+#   "LinkedIn par Ali ko Hi bhejo"                                     (B-07)
+# "<App> par <Contact> ko (message)? bhejo: TEXT" and
+# "<App> par <Contact> ko <TEXT> bhejo" (verb-after-short-text, no colon).
+# A deliberately narrow parser: it only fires when app+contact+body are all
+# unambiguous. The self-chat form "apne aap ko (You) ..." is intentionally NOT
+# matched here (the LLM routes it and it passes); this router never shadows that.
+_ROMAN_SEND_TAIL_RE = re.compile(
+    r'^(?:message|msg)?\s*(?:bhej(?:o|na)?|send|likh(?:o)?)\s*:\s*(?P<text>.+)$',
+    re.IGNORECASE)
+_ROMAN_SEND_SHORT_RE = re.compile(r'^(?P<shorttext>.+?)\s+(?:bhej(?:o|na)?|send|likh(?:o)?)\s*$', re.IGNORECASE)
+
+
+def _extract_send_fields_roman(prompt: str):
+    """Return (contact, body) for a clear '<App> par <Contact> ko ... bhejo' request.
+
+    Strips the leading '<app> (par|pe|mein|...)' reference so the contact parser
+    never swallows the app name. The self-chat 'apne aap ko (You) ...' shape does
+    not match the tail regexes and falls through to the LLM (which routes it).
+    """
+    text = prompt.strip()
+    # Drop a leading "<app> <connector>" prefix, e.g. "WhatsApp par" / "LinkedIn pe".
+    prefix = re.match(r'^[A-Za-z][A-Za-z0-9 _.\-]*?\s+(?:par|pe|per|mein|main|ko)\s+', text, re.IGNORECASE)
+    rest = text[prefix.end():].strip() if prefix else text
+    m = re.match(r'^(?P<contact>[A-Za-z][A-Za-z0-9 _.\-()]{0,60}?)\s+ko\s+(?P<tail>.+)$', rest, re.IGNORECASE)
+    if not m:
+        return None
+    contact = m.group('contact').strip()
+    tail = m.group('tail').strip()
+    if not contact or not tail:
+        return None
+    # "message bhejo: TEXT" / "bhejo: TEXT" / "message: TEXT"
+    mt = _ROMAN_SEND_TAIL_RE.match(tail)
+    if mt and mt.group('text').strip():
+        return contact, mt.group('text').strip()
+    # "TEXT bhejo" (short body before the trailing verb, no colon)
+    ms = _ROMAN_SEND_SHORT_RE.match(tail)
+    if ms:
+        shorttext = ms.group('shorttext').strip()
+        # "message bhejo" with no colon => verb phrase only, body missing.
+        if shorttext.lower() in ('message', 'msg', 'text', 'likh'):
+            return None
+        if shorttext:
+            return contact, shorttext
+    return None
+
+
 def direct_web_message_plan(prompt: str):
     """Deterministic plan for sending a message inside a known web app (e.g. WhatsApp)."""
     alias, _browser, _explicit_url = _recognized_browser_target(prompt)
@@ -160,7 +209,7 @@ def direct_web_message_plan(prompt: str):
     text_lower = prompt.casefold()
     if not any(re.search(r'(?<![a-z])' + re.escape(v) + r'(?![a-z])', text_lower) for v in _SEND_VERBS):
         return None
-    fields = _extract_send_fields(prompt)
+    fields = _extract_send_fields(prompt) or _extract_send_fields_roman(prompt)
     if not fields:
         return None
     contact, body = fields

@@ -634,6 +634,70 @@ def _build_locator(page, selector: str):
     return page.locator(raw)
 
 
+def _strip_css_noise(raw: str) -> str:
+    """Turn a planner-invented CSS selector into the human-readable target label.
+
+    '#Angebote' -> 'Angebote', "a[href*='Angebote']" -> 'Angebote',
+    '.cookie-popup .button' -> '' (no human label). Best-effort text candidate.
+    """
+    if not raw or not isinstance(raw, str):
+        return ''
+    s = raw.strip()
+    # 1. Quoted attribute values carry the human-readable label most often:
+    #    a[href*='Angebote'], [data-testid="submit"], input[placeholder="Search"]
+    quoted = re.findall(r'''["']([^"'=<>\[\]]{2,60})["']''', s)
+    for q in quoted:
+        if re.search(r'[A-Za-z]\s+[A-Za-z]', q) or len(q.split()) <= 3:
+            return ' '.join(q.split()).strip()
+    # 2. Drop CSS structural punctuation and selector keywords, keep prose tokens.
+    s2 = re.sub(r'[\[\]=\'"#.$^>+~*()!]', ' ', s)
+    s2 = re.sub(
+        r'\b(a|button|btn|link|div|span|li|ul|ol|input|img|label|href|class|id|data|text|aria|role|name|value|type|title)\b',
+        ' ', s2, flags=re.IGNORECASE)
+    tokens = [w for w in s2.split() if re.search(r'[A-Za-z]', w)]
+    return ' '.join(tokens[:6]).strip()
+
+
+def _resolve_by_text_fallback(page, selector: str) -> Any:
+    """Fallback resolution of a zero-match CSS selector via visible text/role.
+
+    Builds progressively longer candidate labels (each quoted value, the cleaned
+    prose, the raw selector) and matches via get_by_text / get_by_role.
+    """
+    candidates = []
+    quoted = re.findall(r'''["']([^"'=<>\[\]]{2,60})["']''', selector or '')
+    candidates += [q.strip() for q in quoted if q.strip()]
+    clean = _strip_css_noise(selector)
+    if clean and clean not in candidates:
+        candidates.append(clean)
+    if selector and selector not in candidates:
+        candidates.append(selector)
+    for candidate in candidates:
+        if not candidate:
+            continue
+        tries = [
+            ('text', lambda: page.get_by_text(candidate, exact=False)),
+            ('link', lambda: page.get_by_role('link', name=candidate, exact=False)),
+            ('button', lambda: page.get_by_role('button', name=candidate, exact=False)),
+            ('heading', lambda: page.get_by_role('heading', name=candidate, exact=False)),
+        ]
+        for _mode, make in tries:
+            try:
+                loc = make()
+                if loc.count() == 0:
+                    continue
+                for i in range(loc.count()):
+                    try:
+                        if loc.nth(i).is_visible():
+                            return loc.nth(i)
+                    except Exception:
+                        continue
+                return loc.first
+            except Exception:
+                continue
+    return None
+
+
 def _resolve_target(page, selector: str):
     """
     Resolves selector into a single actionable element.
@@ -662,6 +726,8 @@ def _resolve_target(page, selector: str):
             pass
 
     if count == 0:
+        # Text-based fallback is handled by the caller (click action) so the
+        # ARIA search-input fallback for fill keeps its dedicated path.
         return None, f"Selector {selector!r} matched no element on the page"
 
     if count == 1:
@@ -972,7 +1038,8 @@ def _run_browser_task(
     action: str,
     selector: Optional[str] = None,
     text: Optional[str] = None,
-    expected_selector: Optional[str] = None
+    expected_selector: Optional[str] = None,
+    no_verify: bool = False,
 ) -> Tuple[bool, str]:
     """Core execution engine for browser actions."""
     url = _resolve_app_target(url)
@@ -999,6 +1066,15 @@ def _run_browser_task(
             # 2026 DuckDuckGo redesign). Fall back to the page's primary visible
             # search/text input via ARIA roles before declaring the fill failed.
             fallback = _resolve_search_input(page)
+            if fallback is not None:
+                target, error_msg = fallback, None
+        # Click fallback: the local planner (Qwen-4B) frequently invents CSS
+        # paths (#Angebote, .cookie-popup .button) that match nothing on the
+        # live page. When the click selector matched zero elements, retry
+        # resolution by visible text / accessible role so the click genuinely
+        # locates the named element (B-08 / B-06).
+        if (error_msg or target is None) and action == 'click':
+            fallback = _resolve_by_text_fallback(page, selector)
             if fallback is not None:
                 target, error_msg = fallback, None
         if error_msg or target is None:
@@ -1031,7 +1107,10 @@ def _run_browser_task(
             if not expected_selector:
                 return False, 'Expected postcondition selector required'
 
-            # Pre-click check: Expected transition must NOT already be visible
+            # Pre-click check: Expected transition must NOT already be visible.
+            # This is bypassed in no_verify mode (e.g. popup dismissal, where the
+            # correct observable is the negative transition: the banner disappears,
+            # which capture_post_action_observation verifies afterwards).
             pre_existing_visible = False
             try:
                 post_pre = _build_locator(page, expected_selector)
@@ -1040,7 +1119,7 @@ def _run_browser_task(
             except Exception:
                 pre_existing_visible = False
 
-            if pre_existing_visible:
+            if pre_existing_visible and not no_verify:
                 return False, 'Postcondition already true; cannot verify transition'
 
             # Scroll and click target
@@ -1081,11 +1160,17 @@ def navigate_and_read(parameters: Dict[str, Any]) -> Tuple[bool, str]:
 
 @on_browser_owner_thread
 def click_element(parameters: Dict[str, Any]) -> Tuple[bool, str]:
-    """Clicks target element (CSS or ARIA locator) and verifies postcondition transition."""
+    """Clicks target element (CSS or ARIA locator) and verifies postcondition transition.
+
+    no_verify=True skips the strict 'expected selector must NOT already be visible'
+    gate (used by popup dismissal recovery, where the observable is the negative
+    transition — the banner disappearing — verified via post-action observation).
+    """
     url = parameters.get('url', '')
     selector = parameters.get('selector')
     expected_selector = parameters.get('expected_selector')
-    return _run_browser_task(url, 'click', selector=selector, expected_selector=expected_selector)
+    no_verify = bool(parameters.get('no_verify', False))
+    return _run_browser_task(url, 'click', selector=selector, expected_selector=expected_selector, no_verify=no_verify)
 
 
 @on_browser_owner_thread
@@ -1276,7 +1361,35 @@ def get_browser_observation(page: Any = None, *, max_chars: int = 800) -> Dict[s
                     Array.from(document.querySelectorAll('canvas[aria-label*="Scan"], [data-ref] canvas')).some(isVisible) ||
                     /use whatsapp on your computer|link a device|steps to log in|log in with phone number/i.test(rawText)
                 );
-                const hasModal = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).some(isVisible);
+                // Standard ARIA modal/dialog surfaces.
+                let hasModal = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).some(isVisible);
+                // Consent/cookie overlays rarely use role="dialog"; many are
+                // class/id-based fixed overlay divs (OneTrust #onetrust-banner-sdk,
+                // default-consent, usercentrics, etc.). Detect a visible overlay
+                // whose id/class/aria mentions cookie|consent|gdpr|privacy banner
+                // semantics so popup recovery (react_popup_dismiss) can fire.
+                if (!hasModal) {
+                    const overlaySel = [
+                        '#onetrust-banner-sdk', '#onetrust-consent-sdk', '.ot-sdk-container', '.ot-sdk-show-settings',
+                        '.sp-cookie-consent', '#sp_message_container_', '.sp_choice_type_ACCEPT_ALL',
+                        '[id*="usercentrics"]', '[class*="usercentrics"]',
+                        '[id*="consent" i]', '[class*="consent-banner" i]', '[class*="cookie-banner" i]',
+                        '[id*="cookie-banner" i]', '[class*="gdpr" i]', '#cmpbox', '.cmpbox',
+                        '[data-nosnippet] [class*="consent" i], [data-nosnippet] [class*="cookie" i]',
+                    ].join(', ');
+                    hasModal = Array.from(document.querySelectorAll(overlaySel)).some((el) => {
+                        if (!isVisible(el)) return false;
+                        const st = window.getComputedStyle(el);
+                        const r = el.getBoundingClientRect();
+                        // An embedded inline banner (position:static) that is tiny
+                        // is not an Interaction blocker; only sizable fixed/overlay
+                        // elements or any element with an Accept/Reject CTA count.
+                        const positionBlocking = st.position === 'fixed' || st.position === 'sticky' || st.position === 'absolute';
+                        const sizeable = r.width > 180 && r.height > 28;
+                        const hasCta = /accept|agree|allow|reject|manage|zabard|ok|dismiss|close/i.test(el.textContent.slice(0, 600));
+                        return (positionBlocking || hasCta) && sizeable;
+                    });
+                }
                 return {
                     snippet,
                     hasPw,
@@ -1779,6 +1892,104 @@ _SOCIAL_PLATFORM_URLS = {
 }
 
 
+def _dismiss_consent_overlay_impl(page) -> Dict[str, Any]:
+    """Overlay-scoped consent/cookie banner dismissal (B-08).
+
+    Finds the ACTIVE visible overlay (role=dialog, [aria-modal], OneTrust
+    #onetrust-banner-sdk, class/id consent/cookie banners) and clicks only a
+    button/link INSIDE that overlay (Accept / Agree / Allow / Reject / Close /
+    Zustimmen / Ablehnen). It never text-matches across the whole page, so it
+    cannot mis-click a page link. Returns {ok, action_taken, verified_gone}.
+    """
+    overlay_selectors = [
+        '#onetrust-banner-sdk', '#onetrust-consent-sdk',
+        '[role="dialog"]', '[aria-modal="true"]',
+        '#sp_message_container_', '.sp-cookie-consent',
+        '[id*="consent-banner" i]', '[class*="consent-banner" i]',
+        '[id*="cookie-banner" i]', '[class*="cookie-banner" i]',
+        '#cmpbox', '.cmpbox', '[class*="notice" i][id*="cookie" i]',
+    ]
+    cta_ids = [
+        '#onetrust-accept-btn-handler', '#onetrust-reject-all-handler',
+        '#onetrust-pc-btn-handler', '[id*="accept" i] button',
+        '[class*="accept" i] button',
+    ]
+    cta_labels = ('accept all', 'accept cookies', 'accept', 'agree', 'allow all', 'allow',
+                  'ok', 'got it', 'yes, i agree', 'i agree', 'dismiss', 'close',
+                  'zustimmen', 'ablehnen', 'zulassen', 'alle akzeptieren', 'schließen',
+                  'consent', 'continue', 'confirm')
+    try:
+        page = _resolve_active_page(page)
+        if page is None:
+            return {'ok': False, 'action_taken': 'no_page', 'verified_gone': False}
+
+        overlay = None
+        for sel in overlay_selectors:
+            try:
+                loc = page.locator(sel).first
+                if loc.count() and loc.is_visible():
+                    overlay = loc
+                    break
+            except Exception:
+                continue
+        if overlay is None:
+            return {'ok': False, 'action_taken': 'no_overlay_detected', 'verified_gone': False}
+
+        # 1) Known CTA ids inside the overlay.
+        for sel in cta_ids:
+            try:
+                btn = overlay.locator(sel).first
+                if btn.count() and btn.is_visible():
+                    _human_click(page, btn)
+                    gotime = _overlay_gone(page, overlay_selectors)
+                    return {'ok': True, 'action_taken': f'clicked {sel}', 'verified_gone': gotime}
+            except Exception:
+                continue
+        # 2) Buttons/links inside the overlay whose text matches a consent verb.
+        for label in cta_labels:
+            try:
+                btn = overlay.get_by_text(label, exact=False).first if False else overlay.locator(
+                    f'button:has-text("{label}"), a:has-text("{label}")'
+                ).first
+                if btn.count() and btn.is_visible():
+                    _human_click(page, btn)
+                    gotime = _overlay_gone(page, overlay_selectors)
+                    return {'ok': True, 'action_taken': f'clicked "{label}" in overlay', 'verified_gone': gotime}
+            except Exception:
+                continue
+        return {'ok': False, 'action_taken': 'no_cta_in_overlay', 'verified_gone': False}
+    except Exception as error:
+        return {'ok': False, 'action_taken': f'error: {type(error).__name__}', 'verified_gone': False}
+
+
+def _overlay_gone(page, overlay_selectors) -> bool:
+    """Check whether no visible overlay remains (post-dismiss verification)."""
+    try:
+        for sel in overlay_selectors:
+            try:
+                loc = page.locator(sel).first
+                if loc.count() and loc.is_visible():
+                    return False
+            except Exception:
+                continue
+        return True
+    except Exception:
+        return False
+
+
+@on_browser_owner_thread
+def dismiss_consent_overlay(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
+    """Dismiss an active consent/cookie banner overlay; returns (ok, detail).
+
+    Resolves the live AURA Chrome page (never uses a URL string as a page).
+    """
+    # `url` is informational; the overlay lives on the currently active page.
+    res = _dismiss_consent_overlay_impl(None)
+    if res.get('ok'):
+        return True, f"Consent overlay dismissed ({res.get('action_taken')})"
+    return False, f"Overlay dismissal failed ({res.get('action_taken')})"
+
+
 def _normalize_social_platform(platform: str) -> str:
     raw = (platform or '').strip().casefold()
     raw = re.sub(r'\s+', ' ', raw)
@@ -1801,7 +2012,11 @@ def _normalize_social_platform(platform: str) -> str:
     return raw
 
 
-def _dismiss_web_overlays(page, labels: Tuple[str, ...] = ('Not now', 'Not Now', 'Continue', 'Close', 'Use here', 'Dismiss')) -> None:
+def _dismiss_web_overlays(page, labels: Tuple[str, ...] = (
+    'Not now', 'Not Now', 'Continue', 'Close', 'Use here', 'Dismiss',
+    'Accept all cookies', 'Accept all', 'Accept cookies', 'Accept',
+    'I agree', 'Agree', 'Allow all', 'Allow', 'Got it', 'OK', 'Decline',
+)) -> None:
     """Safely dismiss notification/consent prompts without disturbing compose dialogs."""
     for label in labels:
         try:
@@ -2567,4 +2782,5 @@ TOOL_REGISTRY = {
     'open_browser': open_browser,
     'focus_browser_tab': focus_browser_tab,
     'send_web_message': send_web_message,
+    'dismiss_consent_overlay': dismiss_consent_overlay,
 }
