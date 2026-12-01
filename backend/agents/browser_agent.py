@@ -630,7 +630,17 @@ def _build_locator(page, selector: str):
     except Exception:
         pass
 
-    # 6. Fallback to standard page.locator
+    # 6. Fallback: only bare strings that are safe CSS (no whitespace/punct that
+    #    Patchright would reject). Human-readable 'expected selectors' like
+    #    'Essen & Trinken' must go through get_by_text instead of page.locator,
+    #    otherwise Patchright throws 'Unexpected token "&" while parsing css'.
+    if re.search(r'[\s&,<>{}@]', raw):
+        try:
+            text_loc = page.get_by_text(raw, exact=False)
+            if text_loc.count() > 0:
+                return text_loc
+        except Exception:
+            pass
     return page.locator(raw)
 
 
@@ -1142,14 +1152,18 @@ def _run_browser_task(
 
             # Wait for expected postcondition element to become visible
             post = _build_locator(page, expected_selector)
+            post_count = 0
+            post_visible = False
             try:
                 if post:
                     post.first.wait_for(state='visible', timeout=7000)
+                    post_count = post.count()
+                    post_visible = post_count > 0 and post.first.is_visible()
             except Exception:
-                pass
+                post_count = 0
+                post_visible = False
 
-            post_count = post.count() if post else 0
-            if post and post_count > 0 and post.first.is_visible():
+            if post and post_visible:
                 return True, 'Expected UI transition observed'
 
             # Honest navigation fallback: the local planner invents CSS
