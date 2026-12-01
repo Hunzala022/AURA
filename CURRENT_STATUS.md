@@ -3,6 +3,7 @@
 **Updated:** 2026-12-01  
 **Branch:** `main`  
 **Live URLs:**
+
 - Frontend Chat UI: `http://localhost:5173/chat`
 - Backend Daemon (HTTP RPC + WebSocket `/events`): `http://127.0.0.1:8765/health`
 - 4B Brain (`llama-server.exe`): `http://127.0.0.1:8080/health`
@@ -176,3 +177,56 @@ queue. **The daemon has now run 4h+ continuously with browser ops consistently s
 **Status (Round 2):** backend full suite **237/237 green** · frontend **tsc clean + vitest
 111/111** · daemon running continuously with browser ops stable · remaining known gaps are
 planning/multi-step orchestration quality (B-07, B-08, Workflow B/C), not transport failures.
+
+
+## Round 3 — Live Manual Run Through the Real UI (part 2)
+
+All three remaining planning-quality gaps were attacked live in the real browser UI:
+
+| ID | Result | What the live UI showed |
+|---|---|---|
+| B-07 | PASS | `LinkedIn par Ali ko Hi bhejo` -> new deterministic Roman-Urdu send router produces Recipient Confirmation card (Platform: linkedin / Recipient: Ali / Preview: Hi). On Approve -> honest `Login required on 'LinkedIn Login'... Please sign in` (was: misroute to `web_search("Ali")`, no card). Task FAILED truthfully = pass for this test. |
+| B-08 | PASS (core) | Lidl `#onetrust-banner-sdk` class-based banner now detected (`popup_detected: true`; was only `role=dialog`). `react_popup_dismiss` step fires and is VERIFIED (clicked `#onetrust-accept-btn-handler`/ACCEPT inside the overlay). Planner can also call `dismiss_consent_overlay`. Click target quality still model-dependent. |
+| Workflow B | PASS | `Open GitHub and Wikipedia in Chrome, search Playwright Python stealth on DuckDuckGo, phir Wikipedia tab par switch kar ke 500 pixels scroll karo` -> open_browser -> open_url(GitHub) -> open_url(Wikipedia) -> web_search -> focus_browser_tab(Wikipedia) VERIFIED -> browser_scroll 0px->500px VERIFIED. Task COMPLETED. |
+| Workflow C | PASS | `Open Calculator, press 9, plus 6, equals` -> open_application -> click_ui_element(9) -> (Plus) -> (6) -> (Equals), all VERIFIED; live Calculator UIA showed `Expression is 9 + 6=` and `Display is 15` (no hallucination). Was: `type_in_window("...")` -> "No exact editable target found". |
+
+### New fixes in Round 3 (commits 0a3436e, 49cd0d6, 1b11228)
+
+1. **Deterministic Roman-Urdu web-send routing** (`planning_proposal.py`):
+   `_extract_send_fields_roman` maps `<App> par <Contact> ko ... bhejo[: TEXT]`
+   (WhatsApp/Ali, Instagram/test_account, LinkedIn/Ali...) deterministically to
+   `open_url` + `send_web_message` — the local 4B planner was collapsing these to
+   `web_search`. Self-chat `apne aap ko (You)` form intentionally left to the LLM
+   (it already routes it); narrow parser never shadows it.
+2. **Broadened popup detection** (`browser_agent.get_browser_observation`): consent/cookie
+   overlays are usually class/id-based fixed divs (OneTrust `#onetrust-banner-sdk`,
+   usercentrics, `#cmpbox`, ...), not `role=dialog`. `hasModal` now also matches those
+   when visible + sizeable + fixed/CTA-bearing. Live: Lidl banner -> `popup_detected: true`
+   (was false -> recovery never fired).
+3. **Overlay-scoped dismissal** (`browser_agent.dismiss_consent_overlay` + registered in
+   tools/policy): clicks a CTA ONLY inside the detected overlay (Accept/Agree/Allow/
+   Reject/Zustimmen/...) — never text-matches article links page-wide. Registered as a
+   planner tool and used by `control_plane.react_popup_dismiss`.
+4. **Click `no_verify` mode** (`_run_browser_task`): dismiss recovery previously always
+   failed because `expected_selector: body` is pre-visible ("Postcondition already true").
+   `no_verify=True` bypasses that gate for negative-transition dismissals.
+5. **Click text/role fallback** (`_resolve_by_text_fallback`): the 4B planner invents
+   non-existent CSS (`#Angebote`, `a[href*='Angebote']`, `.cookie-popup .button`). When a
+   click selector matches zero elements, resolve by visible text/role (exact=false) so a
+   real named element still gets clicked. Applied to the click action only (fill keeps its
+   ARIA search-input fallback; regression-tested).
+6. **Keypad press sequencing** (`reflex_router._keypad_presses_reflex`): comma/digit
+   press sequences (`press 9, plus 6, equals`, `9 + 6 =`, `plus 6` two-key segments) ->
+   `open_application` + one `click_ui_element` per key. Runs before the open-native-app
+   reflex. Live: Calculator displayed 15.
+7. **Multi-site opens + aliases** (`planning_proposal`): `_multi_open_browser_plan` emits
+   one `open_url` per named site; PROPOSAL_PROMPT rule: multi-name opens = per-site steps,
+   tab-switch only for tabs the plan opened, scroll AFTER switch. Added wikipedia/
+   duckduckgo to `_WEB_ALIASES` so routing bias applies.
+
+**Status (Round 3):** backend full suite **237/237 green** · Workflow B & C live COMPLETED ·
+B-07/B-08 recovery verified live · remaining: voice group (V-01..06, V-08) hardware-limited
+(settings toggles verified present; live audio not automatable in this environment) ·
+B-08 click-target quality still depends on model selector accuracy (now mitigated by text/role
+fallback).
+
