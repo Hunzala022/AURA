@@ -1128,6 +1128,16 @@ def _run_browser_task(
             except Exception:
                 pass
 
+            pre_click_url = ''
+            try:
+                pre_click_url = str(page.url or '')
+            except Exception:
+                pass
+            try:
+                target_href = target.get_attribute('href')
+            except Exception:
+                target_href = None
+
             _human_click(page, target)
 
             # Wait for expected postcondition element to become visible
@@ -1141,6 +1151,23 @@ def _run_browser_task(
             post_count = post.count() if post else 0
             if post and post_count > 0 and post.first.is_visible():
                 return True, 'Expected UI transition observed'
+
+            # Honest navigation fallback: the local planner invents CSS
+            # expected_selectors that often do not exist, so a click that REALLY
+            # navigated would be wrongly reported as failed. If the page URL
+            # changed after the click (real transition), treat it as verified —
+            # never a fabricated success, only an observed state change.
+            try:
+                post_click_url = str(page.url or '')
+                if pre_click_url and post_click_url and post_click_url != pre_click_url:
+                    # A link whose href is not a fragment; check the new URL
+                    # actually moved (same-page hash jumps are not navigation).
+                    same_page = pre_click_url.split('#', 1)[0] == post_click_url.split('#', 1)[0] and \
+                        post_click_url.startswith(pre_click_url.split('#', 1)[0])
+                    if not same_page:
+                        return True, 'Expected UI transition observed (navigation)'
+            except Exception:
+                pass
 
             return False, 'Expected UI transition not observed'
 
