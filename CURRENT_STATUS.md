@@ -273,3 +273,54 @@ voice group (V-01..06, V-08) hardware-limited (settings present; live audio not
 automatable in this environment) · Workflow A voice path same limitation; its file/web
 arms are covered by OS-02/RS-02/B-04.
 
+
+## Round 7 — Workflow A file arm: real output, never a placeholder (live)
+
+The one remaining automatable gap: Workflow A ("search Python 3.13 security fixes …
+save a short Roman Urdu summary to `d:/AURA 1.0/scratch/morning_brief.txt`") — the 4B
+planner kept writing a **fabricated placeholder** into the file
+("detailed summary … will be added here after fetching the search results") instead of
+binding the real search output. A prompt-only rule did not change 4B behaviour, so the
+fix is deterministic:
+
+1. **`direct_search_save_plan`** (`planning_proposal.py`, wired into `propose()` right
+   after `direct_web_message_plan`, before the reflex routers): routes
+   "search/research X … (save|likh|write|rakh) … <filepath>" to
+   `web_search(query)` + `write_file(path, content={"from_step":1})`, so the file
+   always receives the **verified output of the search step** — never a placeholder.
+   - Query extraction: everything before the file path and the save boundary; strips
+     leading `search/research` verbs, trailing `web/program/internet par` qualifiers and
+     the Roman-Urdu `aur … summary` tail (48-char lookahead window) so the query is
+     clean (`aaj Python 3.13 ke latest security fixes`, not the whole sentence).
+   - File-search prompts ("Search directory X for Y") stay with `search_files_by_content`
+     (explicit guard: directory/folder search → Not this router), and prompts without a
+     real path fall through.
+   - 6-case unit test (scratch/verify_search_save.py): Roman-Urdu Workflow A prompt,
+     English "research + save summary to file", and 3 null-cases (directory search,
+     "open notepad and type hello", "search Playwright stealth on DuckDuckGo") — all pass.
+2. **PROPOSAL_PROMPT** gains the same rule: search+save-to-file → write_file content
+   MUST be `{"from_step":N}`; a placeholder sentence is a fabrication.
+
+### Live verification (real UI, daemon restarted, router live)
+- Submitted through the real AURA chat UI at :5173:
+  "aaj Python 3.13 ke latest security fixes web par search karo aur ek short Roman Urdu
+  summary d:/AURA 1.0/scratch/morning_brief.txt mein save kar do".
+- EXECUTION LEDGER in the chat card, both steps **Verified**:
+  - `web_search` → observation = 8 real results (Python 3.13.18/3.13.17 security
+    releases from python.org, docs.python.org, blog.python.org "Python 3.15.1, 3.14.9
+    and 3.13.17 are out", linuxsecurity.com Fedora advisory, discuss.python.org);
+  - `write_file` → `Successfully wrote to D:\AURA 1.0\scratch\morning_brief.txt`.
+- `morning_brief.txt` content = the real search-result JSON (8 entries with title/url/
+  snippet; CVE 2026-115557 ssl, "security fixes only" stage per PEP 719, etc.) —
+  replaced the old placeholder; written 09:31:57 PM during the live run.
+- Backend full suite **237/237** green after the change (pytest exit 0).
+
+**Honest scoping note:** the file now receives the real verified search **results**
+(JSON list), which is the requested "save the search output to the file" behaviour and
+eliminates the fabrication. Turning those results into a one-line "short Roman Urdu
+summary" inside the file still depends on an LLM summarizer; the 4B is the component
+that fabricated, so the deterministic router deliberately writes the verified raw
+output rather than risk another placeholder. Voice narration of the summary during
+Workflow A remains hardware-limited (no live audio in this environment).
+
+

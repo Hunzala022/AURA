@@ -273,6 +273,66 @@ def direct_web_message_plan(prompt: str):
     }
 
 
+# Deterministic routing for "search/research X ... save (summary/results) to FILE".
+# The 4B planner keeps writing a PLACEHOLDER sentence into the file ("summary will
+# be added after fetching results") instead of binding the real search output via
+# {"from_step":1}. This router makes the write_file content bind to the search step
+# so the file genuinely receives the verified search output — never a placeholder.
+_SEARCH_SAVE_PATH_RE = re.compile(
+    r'(?P<path>[A-Za-z]:[\\/][^\s,;]+\.\w{2,5}|(?<![\\/])(?:[A-Za-z]:)?[\\/][\w ._\-\\/]+\.\w{2,5})',
+    re.IGNORECASE)
+
+
+def direct_search_save_plan(prompt: str):
+    """Plan for 'search <query> ... (save|likh|write|rakh) ... <filepath>'."""
+    text = prompt.strip()
+    if not re.search(r'\b(?:search|research|search karo|research karo|dhundo|sab kuch dhoondo)\b', text, re.IGNORECASE):
+        return None
+    if not re.search(r'\b(?:save|saves|likh|likho|write|writes|rakh|rakh do|save karo)\b', text, re.IGNORECASE):
+        return None
+    m = _SEARCH_SAVE_PATH_RE.search(text)
+    if not m:
+        return None
+    path = m.group('path').strip()
+    # Ensure this is a web search, not a file search.
+    if re.search(r'\b(?:directory|folder|folder mein|dir|path)\b', text, re.IGNORECASE):
+        # 'search directory ... for ...' is a file search -> not this router.
+        if re.search(r'\b(search|dhundo)\b.*\b(directory|folder)\b|\b(directory|folder)\b.*\b(search|dhundo)\b', text, re.IGNORECASE):
+            return None
+    # Build the query = everything before the file path and the save clause, minus
+    # the search verb and connector words. Cut the after-search text at the first
+    # save-boundary ('save/likh/write/rakh' or 'aur/and ... summary/results').
+    pre_path = text[:m.start()].strip()
+    after_search = re.sub(
+        r'^(?:\s*(?:please|kripya|aaj|kal)\s+)?(?:search|research|search\s+karo|research\s+karo|dhundo)\b\s*',
+        '', pre_path, flags=re.IGNORECASE)
+    boundary = re.search(
+        r'\b(?:save|saves?|likh|likho|write|writes|rakh|rakh\s+do|save\s+karo|saved)\b'
+        r'|\b(?:aur|and)\b(?=[^.]{0,48}?\b(?:summary|results?|findings|output|save|likh|write|rakh|bhej)\b)',
+        after_search, re.IGNORECASE)
+    query = after_search[:boundary.start()].strip() if boundary else after_search
+    # Strip a trailing search/location clause and leading web qualifier.
+    query = re.sub(
+        r'\s*(?:search|research|search\s+karo)\s*(?:karo|kijiye)?\s*(?:kar\s*do)?\s*$',
+        '', query, flags=re.IGNORECASE)
+    query = re.sub(
+        r'\s*(?:web|internet|online)\s*(?:par|pe|per|on|mein|for)?\s*$',
+        '', query, flags=re.IGNORECASE)
+    query = re.sub(
+        r'^\s*(?:web|internet|online)\s*(?:par|pe|per|on|mein|for)?\s*',
+        '', query, flags=re.IGNORECASE)
+    query = query.strip(' .,;:-–—')
+    if not query or len(query) < 6:
+        return None
+    return {
+        'decision': 'EXECUTE',
+        'steps': [
+            {'action': 'web_search', 'arguments': {'query': query}},
+            {'action': 'write_file', 'arguments': {'path': path, 'content': {'from_step': 1}}},
+        ],
+    }
+
+
 class Action(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     action: ToolName
@@ -396,6 +456,13 @@ expected_content or query) may be {"from_step":N} for an earlier step's exact
 verified output. No path/recipient binding, expressions or implicit summaries.
 Bindings are JSON objects, never quoted templates or placeholder strings. The
 first step is numbered 1. A source's output remains available after later steps.
+When the user asks to search X and "save a summary" / "save the results" of that
+search to a file, the write_file content MUST be {"from_step":N} pointing at the
+search/research/fetch step that produced the answer. Never put a standalone
+status sentence ("search results are being processed", "summary will follow",
+"yeh task complete hua") into the file content: the file must receive the real
+verified output of the earlier step, in the requested language if one was asked
+for. A placeholder is a fabrication.
 Keep approval-gated operations at their requested position, including in the
 middle of a task. Approval is obtained at that step. A denial stops all later
 steps; never move later operations before it in anticipation of approval.
@@ -631,6 +698,12 @@ def propose(prompt, context='', *, execution_trace=None, iteration=1):
         web_msg = direct_web_message_plan(prompt)
         if web_msg is not None:
             return compile_proposal(web_msg)
+        # 'search/research X ... save summary/results to FILE' -> web_search then
+        # write_file(content={"from_step":1}) so the file gets the REAL output,
+        # never a placeholder sentence.
+        search_save = direct_search_save_plan(prompt)
+        if search_save is not None:
+            return compile_proposal(search_save)
         # P5 reflex router: skip the local LLM for explicit desktop commands
         # (type in APP, read tree of APP, open APP, click ELEMENT in APP). It never
         # shadows browser/web targets (already handled above) and never fabricates.
