@@ -230,3 +230,10 @@ B-07/B-08 recovery verified live · remaining: voice group (V-01..06, V-08) hard
 B-08 click-target quality still depends on model selector accuracy (now mitigated by text/role
 fallback).
 
+8. **OB-03 reminder card fix** (`frontend`): backend `COMPANION_REMINDER` events arrive
+   over WS as `{category: companion.reminder, text}` (no `kind`), so they mapped to the
+   task.state default and the Attention Center kept a stale "Task Execution Error
+   [undefined]" card. Added `companion.reminder` to `EventCategory` + `AttentionType`,
+   mapped it in `RealAuraBackendAdapter.toAuraEvent`, and surface "A.U.R.A. Reminder"
+   cards in `useAttentionSync`. Live: 6s reminder -> Attention Center shows the real
+   reminder card. (commit 0b98dba)
