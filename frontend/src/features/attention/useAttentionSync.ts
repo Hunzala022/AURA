@@ -79,6 +79,20 @@ export function useAttentionSync() {
           isDismissible: true,
         });
         announceAssertive(`Task error: ${event.message || 'Execution failed'}`);
+      } else if (event.category === 'companion.reminder') {
+        // Proactive Companion reminder (OB-03): surface a real reminder card so
+        // the Attention Center never shows a stale task-error in its place.
+        const text = (event as { text?: string }).text || 'A.U.R.A. has a reminder for you.';
+        addAttentionItem({
+          type: 'COMPANION_REMINDER',
+          priority: 'info',
+          title: 'A.U.R.A. Reminder',
+          message: text,
+          actionLabel: 'Acknowledge',
+          targetRoute: 'home',
+          isDismissible: true,
+        });
+        announceAssertive(`Reminder: ${text}`);
       }
     });
 

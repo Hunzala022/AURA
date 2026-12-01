@@ -15,7 +15,8 @@ export type EventCategory =
   | 'tool.verification'
   | 'task.error'
   | 'agent.status'
-  | 'speech.state';
+  | 'speech.state'
+  | 'companion.reminder';
 
 export interface BaseEvent {
   id: string;
@@ -79,6 +80,13 @@ export interface SpeechStateEvent extends BaseEvent {
   transcription?: string;
 }
 
+export interface CompanionReminderEvent extends BaseEvent {
+  category: 'companion.reminder';
+  type: 'COMPANION_REMINDER';
+  text: string;
+  reminderId?: string;
+}
+
 export type AuraEvent =
   | TaskStateEvent
   | ApprovalRequestEvent
@@ -87,7 +95,8 @@ export type AuraEvent =
   | ToolVerificationEvent
   | TaskErrorEvent
   | AgentStatusEvent
-  | SpeechStateEvent;
+  | SpeechStateEvent
+  | CompanionReminderEvent;
 
 export interface EventFilter {
   category?: EventCategory | 'all';

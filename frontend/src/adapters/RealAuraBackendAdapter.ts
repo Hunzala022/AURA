@@ -502,6 +502,12 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
       case 'task.error':
         return { ...base, category: 'task.error' as any, code: e.state || 'ERROR', message: e.text || 'Task error', isFatal: false };
       default:
+        // Proactive Companion reminders arrive with no `kind`; surface them as
+        // companion.reminder so the Attention Center can show a real card
+        // instead of a stale task error (OB-03 UI fix).
+        if (e.category === 'companion.reminder' || e.type === 'COMPANION_REMINDER') {
+          return { ...base, category: 'companion.reminder' as any, type: 'COMPANION_REMINDER', text: e.text || '', reminderId: e.id };
+        }
         return {
           ...base,
           category: 'task.state' as any,

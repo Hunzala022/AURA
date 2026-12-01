@@ -11,6 +11,7 @@ export type AttentionType =
   | 'TASK_COMPLETED'
   | 'MIC_LISTENING'
   | 'SECURITY_WARNING'
+  | 'COMPANION_REMINDER'
   | 'COMPANION_DISCONNECTED';
 
 export interface AttentionItem {
