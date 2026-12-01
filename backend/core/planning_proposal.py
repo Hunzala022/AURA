@@ -34,6 +34,8 @@ _WEB_ALIASES = {
     'huggingface': 'https://huggingface.co',
     'stackoverflow': 'https://stackoverflow.com',
     'google': 'https://www.google.com',
+    'wikipedia': 'https://en.wikipedia.org',
+    'duckduckgo': 'https://duckduckgo.com',
 }
 _BROWSER_NAMES = ('chrome', 'edge', 'msedge', 'firefox')
 _OPEN_WORDS = ('open', 'launch', 'start', 'browse', 'kholo', 'khol', 'kholna', 'open karo', 'khol do')
@@ -69,6 +71,38 @@ def _is_simple_browser_command(prompt: str) -> bool:
     if any(re.search(r'\b' + re.escape(word) + r'\b', text) for word in _SCROLL_WORDS):
         return True
     return False
+
+
+def _multi_open_browser_plan(prompt: str):
+    """'Open A and B in browser' / 'open facebook and instagram aur github' -> one open_url per site.
+
+    Fire only when an open verb is present, at least two KNOWN web aliases appear,
+    and no other action verb complicates it. Open in the order the sites are named.
+    """
+    text = prompt.casefold()
+    if not any(re.search(r'\b' + re.escape(w) + r'\b', text) for w in _OPEN_WORDS):
+        return None
+    if any(re.search(r'\b' + re.escape(w) + r'\b', text) for w in _OTHER_ACTION_WORDS):
+        return None
+    # Collect known aliases in the order they appear in the sentence.
+    seen = []
+    for name in _WEB_ALIASES:
+        for m in re.finditer(r'\b' + re.escape(name) + r'\b', text):
+            pos = m.start()
+            if all(p != pos for p in [s[0] for s in seen]):
+                seen.append((pos, name))
+    seen.sort(key=lambda x: x[0])
+    aliases = [name for _p, name in seen]
+    aliases = list(dict.fromkeys(aliases))
+    if len(aliases) < 2:
+        return None
+    browser = next((name for name in _BROWSER_NAMES if re.search(r'\b' + re.escape(name) + r'\b', text)), None)
+    steps = []
+    if browser and browser != 'chrome':
+        steps.append({'action': 'open_browser', 'arguments': {'app_name': browser.title()}})
+    for alias in aliases:
+        steps.append({'action': 'open_url', 'arguments': {'url': _WEB_ALIASES[alias]}})
+    return {'decision': 'EXECUTE', 'steps': steps}
 
 
 def direct_browser_plan(prompt: str):
@@ -303,6 +337,16 @@ browser_click(url,selector,expected_selector) navigates, clicks AND verifies the
 expected selector becomes visible in ONE operation. No extra navigation or
 verification click is needed. Same-URL browser steps share task-local state.
 browser_scroll(url?,direction?,pixels?) scrolls a live open browser page down/up/top/bottom.
+
+When the user asks to open MULTIPLE named sites at once ("Open GitHub and Wikipedia
+in Chrome", "open facebook and instagram"), emit ONE open_url step PER site, in the
+same order they were named. Never merge sites into one open_url, never open just one.
+"Open X and Y" -> open_browser(Chrome) then open_url(X) then open_url(Y). A
+tab-switch step (focus_browser_tab) is only valid for a tab the plan itself already
+opened via an earlier open_url, or a tab already known to be open; if the target was
+named in the same request, add its open_url step BEFORE the tab switch.
+After "switch to <tab> ... and scroll N pixels", emit focus_browser_tab(<tab>) then
+browser_scroll(direction=down,pixels=N) — never scroll first, never drop the switch.
 
 Desktop operations: type_in_window(window_title,text) enters text, never browser_fill.
 An already named window needs no launch step unless launching is explicitly
@@ -574,6 +618,11 @@ def propose(prompt, context='', *, execution_trace=None, iteration=1):
     has_trace = bool(execution_trace) or iter_num > 1
 
     if not has_trace:
+        # Multi-site opens first: "Open GitHub and Wikipedia in Chrome" -> one
+        # open_url per site (the model collapses these into a single URL).
+        multi = _multi_open_browser_plan(prompt)
+        if multi is not None:
+            return compile_proposal(multi)
         direct = direct_browser_plan(prompt) if _is_simple_browser_command(prompt) else None
         if direct is not None:
             return compile_proposal(direct)
