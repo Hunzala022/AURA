@@ -115,6 +115,73 @@ def _click_reflex(prompt: str):
     return _proposal([{'action': 'click_at_coordinates', 'arguments': {'x': x, 'y': y}}])
 
 
+# Keypad-style 'press' sequences (Workflow C): "Open Calculator, press 9, plus 6,
+# equals". The model keeps collapsing these into a single type_in_window, which
+# fails ("No exact editable target found") because it is a UI button sequence,
+# not text. Deterministically emit one click_ui_element per key.
+_KEYPAD_APP_WORDS = ('calculator', 'calc')
+_KEYPAD_VERBS = ('press', 'tap', 'click', 'dabao', 'daba', 'press karo', 'click karo', 'tap karo')
+_KEYPAD_IDENTIFIER = {
+    '0': '0', '1': '1', '2': '2', '3': '3', '4': '4', '5': '5', '6': '6', '7': '7', '8': '8', '9': '9',
+    'plus': 'Plus', 'add': 'Add', '+': 'Add',
+    'minus': 'Minus', 'subtract': 'Minus', '-': 'Minus',
+    'times': 'Multiply by', 'multiply': 'Multiply by', '*': 'Multiply by', 'x': 'Multiply by',
+    'divide': 'Divide by', 'divid': 'Divide by', '/': 'Divide by',
+    'equals': 'Equals', 'equal': 'Equals', '=': 'Equals',
+    'enter': 'Equals', 'clear': 'Clear', 'c': 'Clear', 'ac': 'Clear',
+    'decimal': 'Decimal separator', 'point': 'Decimal separator', '.': 'Decimal separator',
+    'percent': 'Percent', '%': 'Percent', 'squareroot': 'Square root',
+}
+
+
+def _keypad_presses_reflex(prompt: str):
+    """Open APP then press a comma-separated keypad sequence as button clicks."""
+    text = prompt.strip()
+    # Prefix: 'Open Calculator<,>' then a press verb then a key sequence.
+    m = re.match(
+        r'(?i)^(?:please\s+)?open\s+(?P<app>[A-Za-z][A-Za-z0-9 ._\-]{1,40}?)\s*[,;]?\s+'
+        r'(?:and\s+)?(?:' + '|'.join(re.escape(v) for v in _KEYPAD_VERBS) + r')\b\s+'
+        r'(?P<keys>.+)$',
+        text)
+    if not m:
+        return None
+    app_raw = m.group('app').strip()
+    keys_raw = m.group('keys').strip()
+    # Only fire for a known keypad app (conservative; never for arbitrary apps).
+    if app_raw.casefold() not in _KEYPAD_APP_WORDS and 'calculator' not in app_raw.casefold():
+        return None
+    # Split keys: commas separate presses; a segment like 'plus 6' holds two
+    # presses (Add, then 6) so tokenize each segment into words/operators too.
+    # A single comma-less segment ('9 + 6 =') is also a valid sequence when it
+    # carries at least two mapped keys.
+    parts = [p.strip() for p in re.split(r'[,]', keys_raw) if p.strip()]
+    if not parts:
+        return None
+    keys = []
+    for part in parts:
+        tokens = re.findall(r'[a-z0-9]+|\+|[-*/=]', part.casefold())
+        if not tokens:
+            return None
+        for token in tokens:
+            # Ordinary connecting prose must not turn into keypad operations
+            # ('and'/'then' join presses but are not keys).
+            if token in ('and', 'then', 'press', 'ka', 'ko', 'by', 'the'):
+                continue
+            mapped = _KEYPAD_IDENTIFIER.get(token)
+            if mapped is None:
+                return None
+            keys.append(mapped)
+    if len(keys) < 2:
+        return None
+    steps = [{'action': 'open_application', 'arguments': {'app_name': 'Calculator'}}]
+    for key in keys:
+        steps.append({
+            'action': 'click_ui_element',
+            'arguments': {'window_title': 'Calculator', 'element_name': key, 'expected_element': key},
+        })
+    return _proposal(steps)
+
+
 _DESCRIPTION_STOPWORDS = {
     'the', 'a', 'an', 'button', 'menu', 'tab', 'icon', 'option', 'field',
     'box', 'item', 'me', 'and', 'of', 'in', 'on', 'its', 'his', 'her', 'them'
@@ -189,7 +256,7 @@ def reflex_plan(prompt: str):
     alias, browser, url = _recognized_browser_target(prompt)
     if alias or browser or url:
         return None
-    for handler in (_open_native_app_reflex, _tree_reflex, _type_reflex, _click_reflex):
+    for handler in (_keypad_presses_reflex, _open_native_app_reflex, _tree_reflex, _type_reflex, _click_reflex):
         plan = handler(prompt)
         if plan is not None:
             return plan
