@@ -237,3 +237,39 @@ fallback).
    mapped it in `RealAuraBackendAdapter.toAuraEvent`, and surface "A.U.R.A. Reminder"
    cards in `useAttentionSync`. Live: 6s reminder -> Attention Center shows the real
    reminder card. (commit 0b98dba)
+
+
+## Round 4-6 — B-08 full recovery loop, click selector hardening (lidl.at live)
+
+| Item | Result | Live evidence |
+|---|---|---|
+| B-08 popup detection (class-based) | PASS | Lidl Slovenija/Österreich `#onetrust-banner-sdk` (position:fixed) → `popup_detected: true` inside AURA's real Chrome. |
+| B-08 react_popup_dismiss | PASS | lidl.at: step3 `react_popup_dismiss` **VERIFIED** — `Consent overlay dismissed (clicked #onetrust-accept-btn-handler)` after the click was blocked by the banner. |
+| B-08 retry navigation | PASS | After dismiss the retry click reached the target page; next task on lidl.at "click the link Essen & Trinken in the navigation" → **COMPLETED**, `browser_click VERIFIED 'Expected UI transition observed (navigation)'` → URL `/c/essen-trinken/s10068374`. |
+| Workflow B (full) | PASS (re-verified) | open GitHub + open Wikipedia (2 open_url steps) → web_search → focus_browser_tab(Wikipedia) VERIFIED → browser_scroll 0px→500px VERIFIED. Task COMPLETED. |
+| Workflow C (full) | PASS (re-verified) | open_application Calculator → click_ui_element 9/Plus/6/Equals all VERIFIED; live Calculator UIA `Expression is 9 + 6=` / `Display is 15`. |
+| E2E full suite | 25/25 PASS | After every Round-4..6 backend change, `npx playwright test e2e/aura_manual_tests.spec.ts` = 25 passed (4.8–5.5m). |
+
+### New fixes in Round 4-6 (commits 732af23, e6b91cd)
+
+1. **Honest navigation-based click verification fallback** (`browser_agent._run_browser_task`):
+   the local planner invents CSS `expected_selectors` that often don't exist, so a
+   click that REALLY navigated (new URL) was wrongly marked "Expected UI transition
+   not observed" and the B-08 popup-retry loop stalled. Now, after the
+   expected_selector check, a genuine page URL change (excluding same-page hash
+   jumps) is accepted as an observed transition — never a fabricated success.
+2. **Never feed human-readable selectors to `page.locator`** (`browser_agent._build_locator`):
+   `expected_selector` values are often natural language ("Essen & Trinken"); those
+   reached `page.locator` and Patchright threw
+   `Unexpected token while parsing css selector` → "Browser action failed: Error"
+   → click loop. Bare strings with whitespace/&/punctuation now go through
+   `get_by_text(exact=false)`; the post-click `.count()/.is_visible()` verification
+   is fully wrapped so a bad expected_selector means only "not observed", never a
+   hard crash.
+
+**Status (Round 6):** backend **237/237** · frontend **tsc clean + vitest 111/111** ·
+E2E **25/25** · B-07/B-08/CM/RS/OS/VS/OB/SC all live-verified as PASS · remaining:
+voice group (V-01..06, V-08) hardware-limited (settings present; live audio not
+automatable in this environment) · Workflow A voice path same limitation; its file/web
+arms are covered by OS-02/RS-02/B-04.
+
