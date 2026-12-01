@@ -72,6 +72,7 @@ add('research_agent','research_web','query',site=(str,None),max_sources=(int,8))
 add('research_agent','fetch_source','url',max_chars=(int,4000))
 add('vision_agent','vision_locate_element','window_title element_description')
 add('vision_agent','capture_screenshot','output_path')
+add('os_agent','system_status','')
 add('proactive_companion','add_reminder','message',delay_seconds=(int|float,60),due_at=(float|str|None,None))
 add('proactive_companion','list_reminders','')
 add('proactive_companion','cancel_reminder','reminder_id')
@@ -91,7 +92,12 @@ def validate_parameters(name, values):
     return parsed
 def tool_catalog():
     rows=[]
+    NOTES = {
+        'search_files_by_name': ' // filename/glob match like report.pdf, *.py',
+        'search_files_by_content': ' // text INSIDE files, e.g. query="ProactiveCompanion"',
+        'system_status': ' // local model/hardware status (deep-tier RAM gate)',
+    }
     for name,tool in TOOLS.items():
         signature=', '.join(k+('' if v.is_required() else '?') for k,v in tool.parameters.model_fields.items())
-        rows.append(f'- {tool.agent}: {name}({signature})')
+        rows.append(f'- {tool.agent}: {name}({signature}){NOTES.get(name, "")}')
     return '\n'.join(rows)

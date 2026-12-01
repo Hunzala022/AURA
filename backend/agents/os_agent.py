@@ -1112,7 +1112,6 @@ def verify_window(parameters: Dict[str, Any]) -> Tuple[bool, str]:
     expected_text = parameters.get("expected_text", "")
     if not window_title:
         return False, "Missing window_title parameter"
-
     try:
         win = _find_window(window_title, timeout=3.0)
         if not win:
@@ -1146,6 +1145,44 @@ def verify_window(parameters: Dict[str, Any]) -> Tuple[bool, str]:
         return True, f"Verification PASSED: Window '{win_name}' exists and is ready."
     except Exception as e:
         return False, f"Verification FAILED: Window '{window_title}' error: {e}"
+
+
+def system_status(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[bool, str]:
+    """Report honest local hardware/backend status (deep tier RAM gate, inference stack).
+
+    Reads the daemon /health endpoint over loopback (trusted side-channel, not a
+    browser navigation - SSRF rules for the browser agent intentionally reject
+    loopback, so this tool is how the model can truthfully answer 'deep_tier_status
+    / hardware kya chal raha hai' without inventing specs).
+    """
+    import json
+    import urllib.request
+
+    content_lines: list = []
+    for port in (8765,):
+        url = f"http://127.0.0.1:{port}/health"
+        try:
+            req = urllib.request.Request(url, method='GET')
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=3) as resp:
+                data = json.loads(resp.read().decode('utf-8', 'replace'))
+        except Exception as exc:
+            content_lines.append(f"Health endpoint :{port} unreachable: {type(exc).__name__}")
+            continue
+        diag = data.get('diagnostics') or {}
+        deep = data.get('deepTier') or {}
+        lines = [
+            f"Backend state: {data.get('state')}",
+            f"Model: {diag.get('modelName')} / {diag.get('backendRuntime')} @ {diag.get('inferenceUrl')}",
+            f"Context tokens (max): {diag.get('contextTokensMax')} | Vision: {diag.get('visionSupported')}",
+            f"Free RAM (GB): {deep.get('free_ram_gb')} | Deep-tier min required (GB): {deep.get('min_ram_gb')}",
+            f"Deep tier 9B: {'ACTIVE' if deep.get('available') else 'idle'} (reason: {deep.get('reason')}, ram_gated: {deep.get('ram_gated')})",
+            f"Voice/AEC/Barge-in/wake-word: {diag.get('ttsEngine')} / {diag.get('aecEnabled')} / {diag.get('bargeInEnabled')} / {diag.get('wakeWordEnabled')}",
+        ]
+        content_lines.extend(lines)
+    if not content_lines:
+        return False, "No local backend status available."
+    return True, "\n".join(content_lines)
 
 
 # ---------------------------------------------------------------------------
@@ -1252,4 +1289,5 @@ TOOL_REGISTRY = {
     "click_ui_element": click_ui_element,
     "click_at_coordinates": click_at_coordinates,
     "verify_window": verify_window,
+    "system_status": system_status,
 }

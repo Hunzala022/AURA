@@ -128,3 +128,34 @@ Status: **ALL P0..P10 delivered** (live voice barge-in deferred by design until 
 - **Vitest e2e exclusion** in `frontend/vite.config.ts` (Playwright owns `e2e/**`).
 - Tests: aligned 3 stale browser-CDP tests + messaging risk expectation to current product policy; added fill-fallback, OCR single-letter, short-label, and unresolved-action regression tests.
 - QA: backend **237 passed**; `tsc` clean + vitest **111/111**; Playwright E2E **B-06 + VS-01 re-run: 2 passed** (live stack :5173/:8765/:8080 + real Chrome/Notepad).
+
+## P13 — Live manual-test round 2 (needle-mover fixes from real-UI runs) ✅ DONE (all live-verified)
+Ran every test in `AURA_MANUAL_TEST_CASES.md` through the real chat UI and debugged the failures
+into concrete fixes (full results matrix in `CURRENT_STATUS.md`):
+- **P13.1 — Patchright single-owner thread (THE needle-mover)**: all public `browser_agent` ops
+  now serialize onto ONE dedicated `aura-browser-owner` thread. Fixes the systemic
+  `greenlet.error: Cannot switch to a different thread` that broke B-04/B-06/CM-03/RS-03 and every
+  `get_accessibility_snapshot`. Daemon ran 4h+ stable with browser ops succeeding (previously
+  degraded ~30 min). Committed `90630ac`.
+- **P13.2 — Chat-vs-task routing**: added `research|check|karo|kro|verify|status|inspect|review|remember…`
+  to the frontend adapter `actionVerb` — RS-02 ("Research top 5 updates in Python 3.13…") now runs
+  `research_web` with clean official sources instead of "Yes, I can hear you clearly."
+- **P13.3 — FastPathClassifier**: same verbs added server-side; "deep_tier_status check karo
+  aur batayein hardware kya chal raha hai" is now an ACTION (was swallowed by the "kya chal raha
+  hai" how-are-you dialogue pattern → conversational hallucination). Greetings/questions still
+  stay dialogue (regression-checked).
+- **P13.4 — RS-01 content-search routing**: explicit content-vs-filename rule in both planner
+  prompts + `tool_catalog` notes. LIVE: "Search … for 'ProactiveCompanion'" → `search_files_by_content`
+  → 12 line-numbered matches (was `search_files_by_name` "No files found").
+- **P13.5 — `system_status` tool** (os_agent, registered in tools/policy/capabilities/intent):
+  answers "deep_tier_status / hardware kya chal raha hai" honestly from the daemon /health
+  side-channel (loopback browser SSRF stays blocked). LIVE: Qwen3.5-4B/llama-server, 8k ctx,
+  Vision True, Free RAM 4.39GB < 4.5GB min → 9B idle/ram_gated (was hallucinated "Intel+NVIDIA").
+- **P13.6 — "Task error: undefined"**: control_plane ERROR events carry real `text`; daemon WS
+  `task.error` carries `code`+`message`; attention UI falls back defensively. LIVE: SSRF-block
+  attention line now shows the real message.
+- **P13.7 — Activity timestamps**: `ApplicationEvent` now has a `timestamp` epoch; daemon WS events
+  + `recent_events` carry it; adapter normalizes epoch→ISO. Timeline no longer renders
+  every event at one clock time.
+- QA: backend **237 passed**; `tsc --noEmit` clean + vitest **111/111**; live UI re-runs for
+  B-04/B-06/CM-03/RS-01/RS-02/RS-03/OB-04 all PASS.

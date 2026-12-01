@@ -888,6 +888,7 @@ class AuraBackendServer:
             try:
                 ev = await self._event_queue.get()
                 cat = ev.kind.value if hasattr(ev.kind, "value") else str(ev.kind)
+                raw_ts = getattr(ev, "timestamp", None)
                 event_dict = {
                     "id": f"ev-{ev.task_id}-{ev.sequence}",
                     "category": cat,
@@ -897,12 +898,19 @@ class AuraBackendServer:
                     "tool": getattr(ev, "tool", None),
                     "agent": getattr(ev, "agent", None),
                     "approvalId": getattr(ev, "approval_id", None),
-                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    "timestamp": (raw_ts if isinstance(raw_ts, (int, float)) else None)
+                                 or time.time(),
                 }
                 if getattr(ev, "voice_session_id", None):
                     event_dict["sessionId"] = ev.voice_session_id
                 if getattr(ev, "text", None):
                     event_dict["text"] = ev.text
+                if cat == "task.error":
+                    # Surface the REAL failure message/code to the UI (fixes the
+                    # "Task Execution Error [undefined] / Task error: undefined" card).
+                    event_dict["code"] = ev.state or "EXECUTION_ERROR"
+                    event_dict["message"] = ev.text or "A.U.R.A. could not complete this request."
+                    event_dict["isFatal"] = False
                 if cat == "speech.state":
                     event_dict["type"] = "SPEECH_STATE"
                 elif cat == "voice.transcript":

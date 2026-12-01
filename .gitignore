@@ -107,6 +107,7 @@ scratch/audio_defaults.py
 scratch/final_sweep.py
 scratch/manual_*.txt
 scratch/py_summary.txt
+scratch/inject.txt
 
 # Playwright E2E test outputs & TestMu AI Rook state
 frontend/test-results/

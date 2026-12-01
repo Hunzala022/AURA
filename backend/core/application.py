@@ -130,11 +130,13 @@ class FastPathClassifier:
     """Deterministic two-tier dispatch router: Conversational Dialogue vs Tool Action."""
     ACTION_KEYWORDS = frozenset({
         'create', 'delete', 'remove', 'write', 'read', 'open', 'launch', 'close', 'kill',
-        'copy', 'move', 'rename', 'find', 'search', 'locate', 'download', 'install',
+        'copy', 'move', 'rename', 'find', 'search', 'research', 'locate', 'download', 'install',
         'execute', 'run', 'type', 'click', 'navigate', 'browse', 'send', 'message',
         'save', 'edit', 'modify', 'update', 'clean', 'screenshot', 'capture',
+        'check', 'verify', 'inspect', 'review', 'status', 'test', 'setup', 'configure',
+        'summarize', 'summarise',
         'kholo', 'khol', 'kholna', 'banao', 'banayein', 'likho', 'likhein', 'parho',
-        'bhejo', 'chalao', 'dhundo', 'hatao'
+        'bhejo', 'chalao', 'dhundo', 'hatao', 'karo', 'kro', 'kijiye', 'karke', 'karna'
     })
     PATH_OR_EXT_PATTERN = re.compile(
         r'([a-zA-Z]:[\\/]|/|[\\/]|https?://|www\.|\.(txt|csv|py|json|exe|pdf|docx?|xlsx?|png|jpg|mp3|wav|zip|tar|gz|sh|bat|ps1|com|org|net|io)\b)',

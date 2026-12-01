@@ -154,7 +154,7 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
         lower.trim()
       );
     const actionVerb =
-      /\b(open|kholo?|kholna|launch|start|chalao|send|bhejo?|bhejna|message|delete|hatao|erase|write|likho?|type|create|banao|download|search|dhoondo|read|parho|click|close|rename|copy|move|scan|list|show|focus|summarize|extract|scroll|neeche|upar|switch|locate|screenshot|capture)\b/i;
+      /\b(open|kholo?|kholna|launch|start|chalao|send|bhejo?|bhejna|message|delete|hatao|erase|write|likho?|type|create|banao|download|search|research|dhoondo|find|dhundo|read|parho|click|close|rename|copy|move|scan|list|show|focus|summarize|extract|scroll|neeche|upar|switch|locate|screenshot|capture|check|karo|kro|verify|inspect|review|status|update|install|update_target|remember|yaad rakho?|yaad rakhna)\b/i;
     const isActionOrTask = actionVerb.test(lower) && (!startsWithQuestion || hasConcreteTarget);
 
     // Fast conversational route ONLY for pure dialogue/greetings/questions
@@ -463,7 +463,17 @@ export class RealAuraBackendAdapter implements AuraBackendAdapter {
     };
     const base = {
       id: `ev_${taskId}_${e.sequence ?? Date.now()}`,
-      timestamp: e.timestamp ?? new Date().toISOString(),
+      timestamp: (() => {
+        const raw = e.timestamp;
+        if (raw == null) return new Date().toISOString();
+        // Backend ApplicationEvent.timestamp is epoch SECONDS; normalize to ISO.
+        if (typeof raw === 'number') {
+          const ms = raw > 1e12 ? raw : raw * 1000;
+          return new Date(ms).toISOString();
+        }
+        const parsed = new Date(raw);
+        return isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
+      })(),
       taskId,
     } as any;
     switch (kind) {

@@ -382,7 +382,8 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
             try:memory.log_session('control_plane',user_prompt,json.dumps(result))
             except Exception:
                 result.update(status='AUDIT_ERROR',success=False,error='Final session audit failed; side effects may already exist')
-        if result['error']:emit(EventKind.ERROR,result['status'])
+        if result['error']:
+            emit(EventKind.ERROR, result['status'], text=str(result['error'])[:500])
         emit(EventKind.TASK_STATE,result['status'])
         return result
     try:

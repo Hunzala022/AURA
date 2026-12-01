@@ -1,7 +1,8 @@
 """Version-1 local application DTOs; implemented by core.application.ApplicationService."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Protocol, TYPE_CHECKING
+import time
 if TYPE_CHECKING:
     from core.approval import ApprovalRequest, ApprovalResponse
 from uuid import uuid4
@@ -98,6 +99,13 @@ class ApplicationEvent:
     voice_session_id: str | None = None
     stream_id: str | None = None
     text: str | None = None
+    timestamp: float = field(default_factory=time.time)
+
+    def __post_init__(self):
+        # Frozen/dataclass-friendly timestamp: guarantee a numeric epoch even
+        # when callers construct events from keyword args on older call sites.
+        if not isinstance(self.timestamp, (int, float)):
+            object.__setattr__(self, 'timestamp', time.time())
 
 class DisplayOutputProvider(Protocol):
     """Trusted local observer. Events omit tool parameters and memory contents."""

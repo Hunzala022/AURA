@@ -27,7 +27,8 @@ CANONICAL_TOOLS = {
     'search_files_by_name', 'search_files_by_content',
     'vision_locate_element', 'capture_screenshot',
     'add_reminder', 'list_reminders', 'cancel_reminder',
-    'run_system_command', 'overwrite_file'
+    'run_system_command', 'overwrite_file',
+    'system_status'
 }
 for tool in CANONICAL_TOOLS:
     if tool not in TOOLS:
@@ -44,7 +45,7 @@ READ_ONLY_TOOLS = {
     'navigate_and_read', 'web_search', 'get_accessibility_snapshot',
     'research_web',
     'read_latest_message', 'vision_locate_element',
-    'list_reminders',
+    'list_reminders', 'system_status',
 }
 
 # State-mutating / external-action tools strictly require HITL authorization.

@@ -234,6 +234,10 @@ earlier output binding for unknown content.
 copy_file preserves source; move_file removes source. delete_file proposes deletion
 of the given path; approval occurs later. Folder creation uses create_folder.
 Filename search uses pattern. Content search uses query and optional extension.
+WHEN the user says "search <dir> for <quoted phrase/keyword>" (for/containing/where a
+text appears/jismein), that phrase is a CONTENT query -> ALWAYS choose
+search_files_by_content with query=<phrase>. Choose search_files_by_name ONLY when
+the target is explicitly a filename or glob (*.py, report.pdf, a file's name).
 
 Browser operations take a URL or a browser/app name; never a desktop window title.
 open_browser(app_name) launches Chrome, Edge or Firefox. open_url(url) opens any
@@ -266,6 +270,11 @@ that window in ONE operation. A supplied window title is enough to plan inspecti
 capture_screenshot(output_path) captures AND saves the screen in ONE operation,
 without a window title or an element description. vision_locate_element instead
 locates the exact described target in a window, without clicking or saving.
+system_status() reports honest local hardware/backend status (model, context size,
+free RAM, deep-tier 9B availability and its RAM gate) by reading the local daemon
+health endpoint. Use it for "deep_tier_status", "hardware kya chal raha hai", or
+any request to check local model/system status. Do NOT use navigate_and_read or
+open_url for 127.0.0.1/loopback (SSRF protection blocks those).
 
 Communication: read_latest_message(app_name) reads the specified window.
 For messaging in a WEB application (WhatsApp, Telegram, Messenger, and similar

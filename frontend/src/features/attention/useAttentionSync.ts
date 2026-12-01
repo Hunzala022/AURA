@@ -72,13 +72,13 @@ export function useAttentionSync() {
         addAttentionItem({
           type: 'TASK_FAILURE',
           priority: event.isFatal ? 'critical' : 'warning',
-          title: `Task Execution Error [${event.code}]`,
-          message: event.message,
+          title: `Task Execution Error [${event.code || 'EXECUTION_ERROR'}]`,
+          message: event.message || 'A.U.R.A. could not complete this request.',
           actionLabel: 'View Task',
           targetRoute: 'tasks',
           isDismissible: true,
         });
-        announceAssertive(`Task error: ${event.message}`);
+        announceAssertive(`Task error: ${event.message || 'Execution failed'}`);
       }
     });
 
