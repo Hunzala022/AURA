@@ -4,6 +4,7 @@ import hashlib
 import json
 import ntpath
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -190,6 +191,33 @@ def evaluate_risk(tool_name, parameters, workspace=None):
         return 'HIGH'
 
     return 'MEDIUM'
+
+def requires_message_approval(tool_name, parameters):
+    """Smart-messaging gate: does this outbound message NEED a confirmation card?
+
+    Benign plain-text messages to an ALREADY-confirmed recipient auto-send (the
+    caller still requires the persisted one-time confirmation). A file attachment
+    or credential/harmful content always requires confirmation.
+    """
+    params = parameters if isinstance(parameters, dict) else {}
+    if str(tool_name or '') not in ('send_message', 'send_web_message'):
+        return False
+    if any(params.get(k) for k in ('file_path', 'file_paths', 'attachment', 'attachment_path')):
+        return True
+    text = str(params.get('text') or params.get('message') or params.get('payload') or '')
+    if not text:
+        return True
+    low = text.casefold()
+    if re.search(r'\b(password|passwd|secret(?!ary)|token|api[_\s]?key|credential|credz|'
+                 r'id_rsa|private[_\s]?key|seed[_ ]?phrase)\b', low):
+        return True
+    if re.search(r'\b[A-Za-z]:[\\/]|/etc/|/home/|/root/|\\\\|powershell|cmd\.exe|rundll32|'
+                 r'net\s+(user|localgroup)', text, re.IGNORECASE):
+        return True
+    if re.search(r'\b(delete|wipe|format|drop[ _]?table|shutdown\b|rm[ \t]*-rf|brick|keylogger)\b', low):
+        return True
+    return False
+
 
 def canonical_message_action_key(tool_name, parameters):
     """Deterministic SHA-256 key over normalized outbound message (tool, platform, recipient, text).

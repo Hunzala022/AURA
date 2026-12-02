@@ -410,6 +410,34 @@ Answers the user's questions with evidence + product changes (pushed `main =
 frontend **tsc clean + vitest 111/111** · approval dedup live-verified · typing cadence
 humanized · spoken replies humanized · voice-note STT harness committed.
 
+## Round 9 — Smart messaging (context-based approval), live to Hunzala Jazz
+
+Implements the user's request: normal WhatsApp/external messages should NOT need
+approval — AURA just announces and sends; only file/harmful content stays gated.
+
+- **`core/policy.requires_message_approval(tool, params)`** (pure): returns True only
+  when the message is a file/attachment or carries credential/harmful/system-path
+  content; benign plain text returns False.
+- **`control_plane` smart path**: a `send_message`/`send_web_message` step that is
+  benign AND whose (platform, recipient) already has a one-time confirmation on record
+  skips the card (log `APPROVED_BY_CONFIRMED_RECIPIENT`); otherwise the normal card +
+  dedup applies. After any approved dispatch, `_record_comm_confirmation` persists the
+  recipient in the encrypted preference store (`comm_confirm` namespace).
+- **One-time confirmation only:** the FIRST message to any recipient still shows the
+  Strict Recipient Confirmation card (keeps CM-01/02 and the safety suite green); the
+  confirmation is remembered so later benign messages to that person auto-send.
+
+**Live-verified to the user's safe contact (Hunzala Jazz) through the real daemon + UI:**
+- ask 1 "WhatsApp par Hunzala Jazz ko message bhejo: AURA smart test …" → **1 card**;
+  Approve → task `COMPLETED`, "Aapka message kamyabi se bhej diya gaya hai." (real
+  WhatsApp send), confirmation recorded.
+- ask 2 (different benign text, same recipient) → **NO card** (`pending_approvals` 0),
+  auto-sent, `COMPLETED`. Exactly the requested announce-and-send behaviour.
+- File/credential messages remain gated (unit tests in `tests/test_policy.py`, 6 tests).
+
+**Status (Round 9):** backend suite **243/243** (adds 6 policy tests) · smart messaging
+live-verified · approval dedup live-verified · typing + speech humanized · all pushed.
+
 **Still open / next:** (a) smart messaging policy — the user wants normal WhatsApp-style
 messages to NOT require approval (only file/dangerous content gates; AURA just
 announces "ok, mai isko is platform par ye message kar raha hoon"). This is a policy

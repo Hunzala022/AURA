@@ -18,6 +18,45 @@ from core.execution_control import sanitize_step_parameters, trace_completed_cle
 from core.reasoning import ReasoningJudge
 from core import inference
 
+
+def _comm_auto_allow(tool, params):
+    """Smart messaging: skip the card for a benign message to a confirmed recipient.
+
+    Confirmation is remembered once after any prior approved dispatch to the exact
+    (platform, recipient). File/attachment or credential/harmful content never
+    auto-allows regardless of history.
+    """
+    if tool not in ('send_message', 'send_web_message'):
+        return False
+    try:
+        from core.policy import requires_message_approval
+        if requires_message_approval(tool, params):
+            return False
+        from core.preferences import shared_store
+        store = shared_store()
+        platform = str(params.get('app_name') or params.get('platform') or '').strip().casefold()
+        recipient = str(params.get('contact') or params.get('recipient') or '').strip().casefold()
+        if not platform or not recipient:
+            return False
+        return store.get('comm_confirm', f'{platform}::{recipient}') is not None
+    except Exception:
+        return False
+
+
+def _record_comm_confirmation(tool, params):
+    """Persist the one-time recipient confirmation after an approved dispatch."""
+    if tool not in ('send_message', 'send_web_message'):
+        return
+    try:
+        from core.preferences import shared_store
+        store = shared_store()
+        platform = str(params.get('app_name') or params.get('platform') or '').strip().casefold()
+        recipient = str(params.get('contact') or params.get('recipient') or '').strip().casefold()
+        if platform and recipient:
+            store.set('comm_confirm', f'{platform}::{recipient}', 'confirmed')
+    except Exception:
+        pass
+
 # Single canonical endpoint: llama-server on 8080 by default. Ollama (:11434)
 # is only used when the operator explicitly sets AURA_INFERENCE_URL.
 AURA_INFERENCE_URL = inference.AURA_INFERENCE_URL
@@ -569,7 +608,12 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
                 memory.log_audit_trail(step.tool,risk,params,'BLOCKED_BY_POLICY')
                 return finish('BLOCKED','Deterministic policy disallowed action')
             if risk=='HIGH':
-                if reserved and step.step == reserved[0]:
+                if step.tool in ('send_message', 'send_web_message') and _comm_auto_allow(step.tool, params):
+                    # Smart messaging: this recipient already has a one-time confirmed
+                    # approval on record and the message is benign (no file/harmful
+                    # content) -> announce-and-send without a fresh card.
+                    memory.log_audit_trail(step.tool, 'MEDIUM', params, 'APPROVED_BY_CONFIRMED_RECIPIENT')
+                elif reserved and step.step == reserved[0]:
                     request = reserved[1]
                     if (request.task_id != task_id or time.monotonic() >= request.expires_at
                             or json.loads(request.action_json) != {'tool':step.tool,'parameters':params,'reasoning':step.reasoning}):
@@ -581,8 +625,12 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
                         memory.log_audit_trail(step.tool, risk, params, 'APPROVED_BY_CONFIRMED_TOKEN')
                     elif approval_for(step, params) is None:
                         record['status'] = 'BLOCKED'; return finish('BLOCKED')
+                    else:
+                        _record_comm_confirmation(step.tool, params)
                 elif approval_for(step, params) is None:
                     record['status']='BLOCKED';return finish('BLOCKED')
+                else:
+                    _record_comm_confirmation(step.tool, params)
             else:memory.log_audit_trail(step.tool,risk,params,'APPROVED_BY_POLICY')
             check('before_tool',step.step)
             before=before_action(step.tool,params)
