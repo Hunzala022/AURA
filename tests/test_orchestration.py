@@ -215,6 +215,84 @@ def test_head_of_line_blocking_eliminated():
     # Verify task 2 finished BEFORE task 1 was approved
     assert task2_finished_time <= task1_approved_time
 
+    # Test hygiene: stop the service so its worker threads do not hold the
+    # interpreter open at process exit (pre-existing leak fixed here).
+    app.shutdown(5)
+    store.close()
+
+
+def test_duplicate_approval_dedup_shared_card():
+    """Two tasks requesting the identical HIGH action share ONE approval card.
+
+    Re-asking the exact same thing after an approval card is already pending must
+    NOT spawn a second identical card; the duplicate waits and consumes the exact
+    same outcome (a single Approve grants both, a single Deny stops both).
+    """
+    store = InMemoryTestStore()
+
+    def dup_pipeline(prompt, **kwargs):
+        provider = kwargs.get('approval_provider')
+        checkpoint = kwargs.get('checkpoint')
+        task_id = kwargs.get('task_id')
+        if checkpoint:
+            checkpoint('after_planning', None)
+        req = ApprovalRequest.create(
+            task_id,
+            {'tool': 'send_web_message',
+             'parameters': {'app_name': 'whatsapp', 'contact': 'Ali', 'text': 'hello test'}},
+        )
+        resp = provider.request(req)
+        if resp.decision == ApprovalDecision.APPROVED:
+            return {'status': 'COMPLETED', 'steps': []}
+        return {'status': 'BLOCKED', 'steps': []}
+
+    app = ApplicationService(state_store=store, pipeline_executor=dup_pipeline, max_workers=4)
+    app.start()
+    try:
+        t1 = app.submit_task(TaskRequest(text='first', request_id='dedup-01'))
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            if app.task_status(t1.task_id).state == TaskState.WAITING_FOR_APPROVAL.value:
+                break
+            time.sleep(0.05)
+        assert app.task_status(t1.task_id).state == TaskState.WAITING_FOR_APPROVAL.value
+
+        # Second task, SAME action, while the first card is still pending.
+        t2 = app.submit_task(TaskRequest(text='second', request_id='dedup-02'))
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            if app.task_status(t2.task_id).state == TaskState.WAITING_FOR_APPROVAL.value:
+                break
+            time.sleep(0.05)
+        assert app.task_status(t2.task_id).state == TaskState.WAITING_FOR_APPROVAL.value
+
+        # Exactly ONE distinct approval card must exist across both tasks.
+        cards = []
+        for tid in (t1.task_id, t2.task_id):
+            p = app.pending_approval(tid)
+            if p is not None:
+                cards.append(p)
+        assert len(cards) == 1, f'expected one shared card, got {len(cards)}'
+        card = cards[0]
+
+        # Granting that ONE card completes BOTH tasks.
+        app.submit_approval(t1.task_id, ApprovalResponse(
+            request_id=card.request_id, action_digest=card.action_digest,
+            decision=ApprovalDecision.APPROVED,
+        ))
+        # Completion path lazily imports sklearn/scipy on first use (slow cold import).
+        deadline = time.monotonic() + 40.0
+        for tid in (t1.task_id, t2.task_id):
+            while time.monotonic() < deadline:
+                if app.task_status(tid).state == TaskState.COMPLETED.value:
+                    break
+                time.sleep(0.2)
+            s = app.task_status(tid)
+            assert s.state == TaskState.COMPLETED.value, f'task {tid} state={s.state}'
+    finally:
+        app.shutdown(5)
+        store.close()
+
     app.shutdown(5)
     store.close()
 

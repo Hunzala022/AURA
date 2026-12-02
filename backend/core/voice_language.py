@@ -1002,6 +1002,37 @@ def execution_text(raw):
     return raw
 
 
+def spoken_expansion(summary: str | None, language: LanguageMode) -> str:
+    """Wrap a verified summary in a natural conversational narration for SPEECH only.
+
+    The chat text stays terse; when AURA speaks it says a bit more, the way a human
+    talks more than they write: an opener, the real result, and a closing offer.
+    ONLY framing is added - the factual summary is copied verbatim, never invented.
+    """
+    language = LanguageMode(language)
+    summary = (summary or '').strip()
+    if not summary:
+        return summary
+    if language == LanguageMode.ENGLISH:
+        # Neutral openers/outros chosen by random; summary copied verbatim.
+        opener = ('Okay, here is what I found.', 'Alright, it is done.',
+                  'Sure, here is the update.')
+        closer = ('Let me know if you need anything else.',
+                  'Anything else you would like me to do?',
+                  'Hope that helps.')
+        import random
+        return (f"{random.choice(opener)} {summary} {random.choice(closer)}"
+                if len(summary) < 220 else f"{summary} Anything else you need?")
+    # Roman Urdu (default)
+    import random
+    opener = ('Theek hai, ye raha jawab.', 'Bilkul, kaam ho gaya.',
+              'Ji, ye result aaya hai.', 'Haan ji, ho gaya.')
+    closer = ('Aur koi kaam ho to bata dena.', 'Aur kuch chahiye to zaroor bolein.',
+              'Koi aur kami ho to batayein.', 'Baki sab theek lag raha hai.')
+    return (f"{random.choice(opener)} {summary} {random.choice(closer)}"
+            if len(summary) < 220 else f"{summary} Aur koi kaam ho to bata dena.")
+
+
 def roman_transcript(text):
     """Display-only transliteration; preserve every Latin/literal byte.
 

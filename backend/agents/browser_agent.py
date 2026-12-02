@@ -937,6 +937,12 @@ def _human_click(page, target) -> None:
     page.mouse.up()
 
 
+def _split_typing_chunks(text: str):
+    """Yield typed tokens preserving spaces/newlines so cadence pauses can land on boundaries."""
+    import re as _re
+    return _re.findall(r'\S+\s*|\n', text)
+
+
 def _human_type(
     page,
     target,
@@ -968,8 +974,9 @@ def _human_type(
         return
 
     has_non_bmp = any(ord(c) > 0xFFFF for c in text)
-    if len(text) > 240 or has_non_bmp:
-        # Type a short leading BMP prefix humanly when safe, then insert remainder quickly
+    if has_non_bmp:
+        # Non-BMP (emoji etc.) text cannot be staged char-by-char reliably;
+        # keep a human prefix then insert the remainder (rare case).
         prefix_len = 0
         for ch in text[:12]:
             if ord(ch) > 0xFFFF or ch == '\n':
@@ -985,22 +992,31 @@ def _human_type(
             page.keyboard.insert_text(text)
         return
 
-    lines = text.split('\n')
-    for line_idx, line in enumerate(lines):
-        for ch in line:
-            page.keyboard.type(ch, delay=0)
-            delay = random.uniform(0.042, 0.115)
-            if ch in ' .,!?;:':
-                delay += random.uniform(0.08, 0.22)
-            if random.random() < 0.03:
-                delay += random.uniform(0.16, 0.38)
-            time.sleep(delay)
-        if line_idx < len(lines) - 1:
-            if multiline_shift_enter:
-                page.keyboard.press('Shift+Enter')
-            else:
-                page.keyboard.press('Enter')
+    # Human cadence for ANY length: type word-group chunks with jittered
+    # per-character delays and a natural pause between chunks. Long text used to
+    # be inserted in one paste at "speed of light", which is both non-human and
+    # a bot-detection red flag.
+    chunk_buf = 0
+    newline_key = 'Shift+Enter' if multiline_shift_enter else 'Enter'
+    for word in _split_typing_chunks(text):
+        if word == '\n':
+            page.keyboard.press(newline_key)
             time.sleep(random.uniform(0.10, 0.22))
+            chunk_buf = 0
+            continue
+        for ch in word:
+            page.keyboard.type(ch, delay=0)
+            delay = random.uniform(0.024, 0.078)
+            if ch in ' .,!?;:':
+                delay += random.uniform(0.06, 0.16)
+            if random.random() < 0.03:
+                delay += random.uniform(0.12, 0.30)
+            time.sleep(delay)
+            chunk_buf += 1
+        if chunk_buf >= 48:
+            # natural pause at a word boundary after a sizable burst
+            time.sleep(random.uniform(0.10, 0.26))
+            chunk_buf = 0
 
 
 def _inertial_scroll(page, direction: str, pixels: int) -> None:

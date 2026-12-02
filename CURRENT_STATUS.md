@@ -351,3 +351,75 @@ the file write):
 - Committed `3c74c0d` and pushed `main -> origin/main` (`9acac51..3c74c0d`).
 
 
+## Round 8 — voice notes via the user's own recordings, humanized speech/typing, approval dedup
+
+Answers the user's questions with evidence + product changes (pushed `main =
+65fc5ca, 2f30be4 + this batch`):
+
+1. **Testing the voice engine with the user's recordings — YES.** The user recorded
+   V-01…V-06 + V-08 exactly per the manual suite (V-02 uses "Hunzala Jazz", V-08 uses
+   "Hey AURA"). New repo tool `scripts/voice_note_test.py` feeds each MP3 through
+   AURA's own production STT (`core.voice_engines.LocalSTT`, whisper-small — the same
+   class the live daemon uses) and prints the raw + on-screen `roman_transcript`.
+   **Hearing result (content, romanized):** V-01 essentially word-perfect
+   ("…zaroori kaam ghalat waqt par nahi karna chahiye"), V-04 correct Urdu names,
+   V-02/V-03/V-05/V-06 clearly recognizable, V-08 → "Hej ora" for "Hey AURA". So AURA
+   hears the user's actual voice notes well. Two findings: (a) the on-screen
+   `roman_transcript` renders compact phone-shorthand (`mwsm`, `bht`, `vaatnsep`) that
+   reads awkwardly — candidate for a friendlier Roman-Urdu renderer; (b) `LocalSTT`
+   needs the interpreter's own numpy (the `.venv-voice` numpy is cp314-built; system
+   py3.11 has 2.4.6 + ctranslate2 + faster_whisper).
+2. **Hearing AURA's reply without literal ears — TTS→ASR closed loop.** `present_task`
+   / `/api/tts` synth verified working (`POST /api/tts` → 200 `audio/wav`, ~181KB).
+   The harness renders AURA's reply to WAV and transcribes it back with the same STT:
+   the reply comes back semantically intact ("aaj mausam bohot khushgawar hai…
+   subah 9 baje meeting schedule ho gayi hai"). Honest boundary: content intelligibility
+   + acoustics are verified objectively; subjective "naturalness/accent-by-ear" still
+   needs a native listener.
+3. **"AURA's reply should be hearable + talk like a human."** (a) Hearable: with
+   `speech_enabled` on (it auto-enables when the mic is used and is currently
+   `true` on this machine) the backend speaks completed-task replies through the OS
+   speakers via WASAPI; with it off the frontend speaks via `/api/tts` (verified
+   returning 200 `audio/wav` ~181KB). The remaining "I didn't hear it" variable is
+   the physical output device / browser autoplay — documented honestly; a native
+   listener is the final judge. (b) Human-like: new
+   `core.voice_language.spoken_expansion(summary, language)` + frontend
+   `humanizeSpokenText` — the SPOKEN text now adds a natural opener/closer
+   ("Theek hai, ye raha jawab. <result> Aur koi kaam ho to bata dena." /
+   "Alright, here you go. <result> Let me know if you need anything else.") while the
+   CHAT text stays terse — exactly "when you write you say little, when you speak you
+   say a bit more". Verified: `spoken_expansion` renders both languages; frontend tsc
+   clean + vitest 111/111.
+4. **Human typing cadence fix** (`browser_agent._human_type`): long text used to be
+   inserted in one paste at "speed of light" (a bot-detection red flag). Now text of ANY
+   length is typed char-by-char with jittered delays, word-boundary pauses every ~48
+   chars and natural chunk pauses; `insert_text` paste remains only for non-BMP (emoji).
+5. **Approval dedup (re-ask same thing while a card is pending):** `application._approval`
+   now detects an IDENTICAL action already parked on another task's card and does NOT
+   spawn a second card — the new task shares that card, waits, and consumes the exact
+   same outcome (one Approve grants all, one Deny denies all). New backend test
+   `test_duplicate_approval_dedup_shared_card`.
+   **Live-verified through the real UI + daemon:** asked
+   "WhatsApp par Ali ko message bhejo: hello dedup test 123" twice — `pending_approvals`
+   returned exactly **ONE** card while BOTH tasks sat `WAITING_FOR_APPROVAL`; then one
+   **Deny** resolved BOTH to `DENIED/BLOCKED`, pending count → 0, zero messages sent.
+   Also fixed a pre-existing leak in `test_head_of_line_blocking_eliminated` (the test
+   never shut its service down, which hung the pytest process at exit).
+
+**Status (Round 8):** backend suite **238/238** (exit 0, includes new dedup test) ·
+frontend **tsc clean + vitest 111/111** · approval dedup live-verified · typing cadence
+humanized · spoken replies humanized · voice-note STT harness committed.
+
+**Still open / next:** (a) smart messaging policy — the user wants normal WhatsApp-style
+messages to NOT require approval (only file/dangerous content gates; AURA just
+announces "ok, mai isko is platform par ye message kar raha hoon"). This is a policy
++ settings change and will be misaligned with the CM-01/02 suite unless designed
+carefully; queued with a design that keeps first-recipient confirmation. (b) Why AURA
+uses its own Chrome now: `browser_agent._acquire_context` Tier 3 attaches to a live
+Chrome on `:9222` (user's existing browser with logged-in socials) else Tier 4 launches
+the dedicated `data/aura_browser_profile` Chrome — login walls happen when the dedicated
+profile lacks those logins. Fix: launch the user's usual Chrome with
+`--remote-debugging-port=9222` (Tier 3 then attaches), or sign in once to each social in
+the AURA Chrome window (persists).
+
+

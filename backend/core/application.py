@@ -252,6 +252,8 @@ class ApplicationService:
         self._proactive=None
         self._listeners=[]
         self._companion_listeners=[]
+        self._approval_fanout={}      # action_digest -> list of tasks sharing an existing card
+        self._approval_outcomes={}    # action_digest -> (ApprovalDecision, expires_at) resolved by primary
 
     def add_event_listener(self, listener):
         with self._cv:
@@ -1142,6 +1144,37 @@ class ApplicationService:
             if task.cancel or self._lifecycle!='READY':
                 return ApprovalResponse(request.request_id,request.action_digest,ApprovalDecision.UNAVAILABLE)
             request=replace(request,expires_at=min(request.expires_at,time.monotonic()+self._settings.approval_timeout_seconds))
+            digest=request.action_digest
+            # Dedup pass: if an IDENTICAL action is already parked on another task's
+            # approval card, do NOT spawn a duplicate card. This task shares that
+            # card and consumes its outcome (single "yes" grants every waiter).
+            primary=None
+            for t in self._tasks.values():
+                t_pending=getattr(t,'pending',None)
+                if t is not task and t_pending is not None and t_pending.action_digest==digest and getattr(t,'status',None) and t.status.state==TaskState.WAITING_FOR_APPROVAL:
+                    primary=(t,t_pending)
+                    break
+            if primary is not None and task not in self._approval_fanout.get(digest, []):
+                waiters=self._approval_fanout.setdefault(digest, [])
+                waiters.append(task)             # no task.pending -> no second card
+                self._transition(task,TaskState.WAITING_FOR_APPROVAL)
+                while (digest in self._approval_fanout and task in self._approval_fanout[digest]
+                       and not task.cancel and self._lifecycle=='READY'):
+                    if task.pause and task.status.state!=TaskState.PAUSED:self._transition(task,TaskState.PAUSED)
+                    if not task.pause and task.status.state==TaskState.PAUSED:self._transition(task,TaskState.WAITING_FOR_APPROVAL)
+                    self._cv.wait(0.5)
+                decision=ApprovalDecision.UNAVAILABLE
+                outcome=self._approval_outcomes.get(digest)
+                if outcome is not None:
+                    decision, _exp=outcome
+                if (task.cancel or self._lifecycle!='READY' or decision!=ApprovalDecision.APPROVED):
+                    if task.cancel or self._lifecycle!='READY':
+                        decision=ApprovalDecision.UNAVAILABLE
+                    elif decision!=ApprovalDecision.APPROVED:
+                        task.approval_error=ErrorCode.APPROVAL_DENIAL
+                if self._lifecycle=='READY' and not task.cancel:
+                    self._transition(task,TaskState.RUNNING,approval_id=None)
+                return ApprovalResponse(request.request_id,request.action_digest,decision)
             task.pending=request;task.response=None
             self._transition(task,TaskState.WAITING_FOR_APPROVAL,approval_id=request.request_id)
             while task.response is None and not task.cancel and self._lifecycle=='READY':
@@ -1156,6 +1189,31 @@ class ApplicationService:
             elif response is None or response.decision!=ApprovalDecision.APPROVED:
                 task.approval_error=ErrorCode.APPROVAL_DENIAL
             if task.approval_error is not None:task.pause=False
+            # Fan-out: resolve every task sharing this card with the same outcome.
+            resolved_decision=(response.decision if response and response.decision==ApprovalDecision.APPROVED
+                               else ApprovalDecision.DENIED if task.approval_error is not None else ApprovalDecision.UNAVAILABLE)
+            self._approval_outcomes[digest]=(resolved_decision, request.expires_at)
+            if resolved_decision==ApprovalDecision.APPROVED:
+                token_entry={'request_id': request.request_id,'expires_at': request.expires_at}
+                try:
+                    act=json.loads(request.action_json)
+                    t_name=str(act.get('tool') or '')
+                    t_params=act.get('parameters') if isinstance(act.get('parameters'),dict) else {}
+                except Exception:
+                    act,t_name,t_params={},'',''
+                for waiter in self._approval_fanout.get(digest, []):
+                    if getattr(waiter,'cancel',False) or self._lifecycle!='READY':
+                        continue
+                    waiter.confirmed_approvals[digest]=dict(token_entry)
+                    if t_name in ('send_message','send_web_message') and isinstance(t_params,dict):
+                        try:
+                            from core.policy import canonical_message_action_key
+                            waiter.confirmed_approvals[canonical_message_action_key(t_name,t_params)]=dict(token_entry)
+                        except Exception:
+                            pass
+            if digest in self._approval_fanout:
+                del self._approval_fanout[digest]
+            self._cv.notify_all()
             if response and response.decision==ApprovalDecision.APPROVED:
                 task.approval_deadline=request.expires_at
                 token_entry = {'request_id': request.request_id, 'expires_at': request.expires_at}

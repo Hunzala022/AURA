@@ -219,6 +219,22 @@ export interface SpeechOptions {
   isBackendSpeechEnabled?: boolean;
 }
 
+/**
+ * Deterministic spoken narration: frame a verified result with natural extra
+ * words (humans say a bit more than they write). Only framing is added; the
+ * factual summary is copied verbatim. Long/empty text is returned unchanged.
+ */
+function humanizeSpokenText(text: string): string {
+  const t = text.trim();
+  if (!t || t.length > 220) return t;
+  const urdu =
+    /[\u0600-\u06ff]/.test(t) ||
+    /(^|\s)(hai|ho|hain|karo|kaam|bata|theek|ji|karein|raha|gaya)(\s|$|\.|,)/i.test(t);
+  return urdu
+    ? `Theek hai, ye raha jawab. ${t} Aur koi kaam ho to bata dena.`
+    : `Alright, here you go. ${t} Let me know if you need anything else.`;
+}
+
 function triggerBrowserSpeechSynthesis(cleanText: string): void {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     notifySpeechState(false);
@@ -314,6 +330,10 @@ export async function speakAuraResponse(
     return;
   }
 
+  // Humans speak a bit more than they write: frame the verified result with a
+  // natural opener/closer (deterministic; never fabricates the outcome).
+  const spokenText = humanizeSpokenText(cleanText);
+
   notifySpeechState(true);
 
   const callBackendTts = async (): Promise<Response | null> => {
@@ -321,7 +341,7 @@ export async function speakAuraResponse(
       return await fetch('http://127.0.0.1:8765/api/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: cleanText, voice }),
+        body: JSON.stringify({ text: spokenText, voice }),
       });
     } catch {
       return null;
@@ -373,7 +393,7 @@ export async function speakAuraResponse(
     // Explicit check: Only if backend specifically returns 503 (Service Unavailable)
     // AND emergency browser fallback is explicitly requested, do we allow browser fallback.
     if ((!res || res.status === 503) && options.allowEmergencyBrowserFallback) {
-      triggerBrowserSpeechSynthesis(cleanText);
+      triggerBrowserSpeechSynthesis(spokenText);
       return;
     }
 
@@ -385,7 +405,7 @@ export async function speakAuraResponse(
     // If backend daemon is entirely unreachable or request timed out:
     // Only invoke emergency browser fallback if explicitly opted-in
     if (options.allowEmergencyBrowserFallback) {
-      triggerBrowserSpeechSynthesis(cleanText);
+      triggerBrowserSpeechSynthesis(spokenText);
       return;
     }
     notifySpeechState(false);

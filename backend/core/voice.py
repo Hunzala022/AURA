@@ -667,8 +667,11 @@ class VoiceService:
                     cleaned = window[:last_delim + 1].strip()
                 else:
                     cleaned = window.rsplit(' ', 1)[0].strip()
-            # Keep clean Roman Urdu in response.speech so LocalTTS runs dual-language IPA
-            resp = ResponseText(cleaned, cleaned, lang_mode)
+            # Keep clean Roman Urdu in response.speech so LocalTTS runs dual-language IPA.
+            # The spoken text carries the natural human narration (a bit more than the
+            # terse chat line); the visible chat text stays concise.
+            from core.voice_language import spoken_expansion
+            resp = ResponseText(cleaned, spoken_expansion(cleaned, lang_mode), lang_mode)
         else:
             raw_output = None
             if hasattr(self.backend, 'task_output'):
