@@ -1033,6 +1033,73 @@ def spoken_expansion(summary: str | None, language: LanguageMode) -> str:
             if len(summary) < 220 else f"{summary} Aur koi kaam ho to bata dena.")
 
 
+# Whisper's Romanized/Hindi auto-outputs are noisy: clean common variants for
+# chat display only. Kept deliberately small and conservative - unknown words
+# pass through untouched. This is display normalization, never execution input.
+ROMAN_VARIANT_MAP = {
+    'mwsm': 'mausam', 'moosim': 'mausam', 'mousam': 'mausam',
+    'bht': 'bohot', 'bohot': 'bohot', 'bohat': 'bohot', 'bahut': 'bohot',
+    'nhi': 'nahi', 'nai': 'nahi', 'nahi': 'nahi',
+    'kr': 'kar', 'krdo': 'kar do', 'krlo': 'kar lo',
+    'hw': 'ho', 'hy': 'hai', 'h': 'hai', 'hye': 'hai', 'he': 'hai', 'hay': 'hai',
+    'ky': 'kya', 'k': 'kya',
+    'wtsapp': 'whatsapp', 'watsap': 'whatsapp', 'wahtsapp': 'whatsapp',
+    'linkdn': 'linkedin', 'linkdin': 'linkedin',
+    'scr': 'screen', 'scrn': 'screen',
+    'fl': 'file', 'fldr': 'folder',
+    'msg': 'message', 'msgs': 'messages',
+    'appr': 'approve', 'apprv': 'approve',
+    'chk': 'check', 'chck': 'check',
+    'snd': 'send', 'smt': 'submit',
+    'opn': 'open', 'clse': 'close',
+    'tmrw': 'kal', '2moro': 'kal',
+    'plz': 'please', 'pls': 'please',
+    'ok': 'theek hai',
+}
+
+
+def normalize_roman_variants(text: str) -> str:
+    """Display-only: clean Whisper Roman-Urdu variant shorthands.
+
+    Preserves LITERALS (paths, URLs, quoted spans, file names) byte-for-byte;
+    unknown Latin words pass through untouched.
+    """
+    if not text:
+        return text
+    tokens = re.split(r'(\s+|[\u0600-\u06ff\u0900-\u097f]+)', text)
+    out: list[str] = []
+    for token in tokens:
+        tl = token.strip()
+        if not tl:
+            out.append(token)
+            continue
+        # Script spans already romanized by roman_transcript before this call.
+        if re.match(r'^[A-Za-z][A-Za-z.@+\-]*$', tl):
+            low = tl.casefold()
+            canon = ROMAN_VARIANT_MAP.get(low)
+            if canon is not None:
+                # Preserve original casing of the first letter for readability.
+                if tl[0].isupper() and canon:
+                    canon = canon[0].upper() + canon[1:]
+                out.append(canon)
+                continue
+        out.append(token)
+    return ''.join(out)
+
+
+def display_transcript(text, language=None):
+    """Display-only normalizer for the live chat transcript echo.
+
+    Converts any Devanagari (U+0900-U+097F) or Perso-Arabic (U+0621-U+06FF)
+    span to readable Pakistani Roman Urdu, then cleans Whisper's Roman variant
+    shorthands. Latin literals (paths, URLs, filenames, app names) are never
+    changed. Execution/semantic input must keep using the raw transcript.
+    """
+    roman = roman_transcript(text or '')
+    roman = normalize_roman_variants(roman)
+    return roman
+
+
 def roman_transcript(text):
     """Display-only transliteration; preserve every Latin/literal byte.
 
@@ -1044,7 +1111,16 @@ def roman_transcript(text):
     words = {'یہ': 'yeh', 'ایک': 'aik', 'ہے': 'hai', 'ہیں': 'hain', 'میں': 'mein', 'میری': 'meri', 'میرا': 'mera',
              'فائل': 'file', 'فولڈر': 'folder', 'کھولو': 'kholo', 'بناؤ': 'banao', 'بنائیں': 'banayein', 'پڑھو': 'parho',
              'کو': 'ko', 'کا': 'ka', 'کی': 'ki', 'کے': 'ke', 'اور': 'aur', 'मुझे': 'mujhe', 'مجھے': 'mujhe', 'بتاؤ': 'batao',
-             'کر': 'kar', 'دو': 'do', 'آپ': 'aap', 'نہیں': 'nahi', 'کرو': 'karo', 'کیا': 'kya', 'براہ': 'barah', 'کرم': 'karam', 'حذف': 'hazf'}
+             'کر': 'kar', 'دو': 'do', 'آپ': 'aap', 'نہیں': 'nahi', 'کرو': 'karo', 'کیا': 'kya', 'براہ': 'barah', 'کرم': 'karam', 'حذف': 'hazf',
+             'کیسا': 'kaisa', 'کیسی': 'kaisi', 'کیسے': 'kaise', 'کیوں': 'kyun', 'کیونکہ': 'kyunki',
+             'نام': 'naam', 'موسم': 'mausam', 'بہت': 'bohot', 'بہوں': 'bohot', 'بہوت': 'bohot', 'مکمل': 'mukammal',
+             'کام': 'kaam', 'خوشگوار': 'khushgawar', 'ساتھ': 'saath', 'سے': 'se', 'میرے': 'mere', 'میرا نام': 'mera naam',
+             'حنظلہ': 'hunzala', 'گھر': 'ghar', 'موجود': 'mojood', 'دوبارہ': 'dobara', 'راستہ': 'raasta', 'وہ': 'woh',
+             'یہ': 'yeh', 'ہم': 'hum', 'تم': 'tum', 'جاؤ': 'jao', 'جانا': 'jana', 'دیکھ': 'dekh', 'دیکھو': 'dekho',
+             'سکھ': 'seekh', 'رکھ': 'rakh', 'بھیج': 'bhej', 'بھیجو': 'bhejo', 'کھول': 'khol', 'بند': 'band',
+             'بھیجا': 'bheja', 'ملی': 'mili', 'ملا': 'mila', 'ہو': 'ho', 'ہوں': 'hoon', 'تھا': 'tha', 'تھی': 'thi',
+             'ابھی': 'abhi', 'اس': 'is', 'اسکا': 'uska', 'اسکی': 'uski', 'آج': 'aaj', 'کل': 'kal', 'صبح': 'subah',
+             'شام': 'shaam', 'رات': 'raat', 'پیار': 'pyar', 'دوست': 'dost', 'ٹھیک': 'theek', 'شکریہ': 'shukriya'}
     urdu_chars = dict(zip('اآبپتٹثجچحخدڈذرڑزژسشصضطظعغفقکگلمنںوہھءیئے',
                           ['a', 'aa', 'b', 'p', 't', 't', 's', 'j', 'ch', 'h', 'kh', 'd', 'd', 'z', 'r', 'r', 'z', 'zh', 's', 'sh', 's', 'z', 't', 'z', 'a', 'gh', 'f', 'q', 'k', 'g', 'l', 'm', 'n', 'n', 'w', 'h', 'h', '', 'y', 'y', 'e']))
     # Devanagari (Hindi) fallback mapping for the same spoken words/phonemes so a
@@ -1062,13 +1138,13 @@ def roman_transcript(text):
     }
     deva_chars = dict(zip(
         'अआइईउऊएऐओऔकखगघचछजझटठडढणतथदधनपफबभमयरलवशषसहड़'
-        'ाीुूेैोौ्ँंःञङझ़ॉॅ',
+        'ािीुूेैोौ्ँंःञङझ़ॉॅ',
         ['a', 'aa', 'i', 'ee', 'u', 'oo', 'e', 'ai', 'o', 'au', 'k', 'kh', 'g', 'gh', 'ch', 'chh',
          'j', 'jh', 't', 'th', 'd', 'dh', 'n', 't', 'th', 'd', 'dh', 'n', 'p', 'f', 'b', 'bh',
          'm', 'y', 'r', 'l', 'v', 'sh', 's', 's', 'h', 'r',
-         'aa', 'ee', 'oo', 'e', 'ai', 'o', 'au', '', 'n', 'n', 'n', 'ny', 'ng', 'h', 'o',
+         'aa', 'i', 'ee', 'u', 'oo', 'e', 'ai', 'o', 'au', '', 'n', 'n', 'n', 'ny', 'ng', 'h', 'o',
          '']))
-    deva_vowels = {'ा': 'aa', 'ी': 'ee', 'ु': 'u', 'ू': 'oo', 'े': 'e', 'ै': 'ai', 'ो': 'o', 'ौ': 'au'}
+    deva_vowels = {'ा': 'aa', 'ि': 'i', 'ी': 'ee', 'ु': 'u', 'ू': 'oo', 'े': 'e', 'ै': 'ai', 'ो': 'o', 'ौ': 'au'}
 
     def convert_script(match):
         word = match.group()

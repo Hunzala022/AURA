@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "AURA Chrome Bridge",
+  "version": "1.0.0",
+  "description": "AURA local assistant bridge. Operates the user's already-open logged-in Chrome with explicit, auditable actions only. No reasoning in the extension; no cookie/password export APIs.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzMHHpRT+57E4UoJfCqAkeyd/m3J946SzSSwVs+YLRPiZqWlZQaCWiJpe+HvohwwqYd3pEnJKDDC+DfBiaSy6bxO2xX39zzcMqVYgXUE77zeFbTGjEmgN3cXbbb7CTxFg54y+qhC4hlRDfg2xEaS1D6KadMXKysLN+FXlPlLo7t+s2vdACG3FxedpPNsd1S9bmyqpFez/ujeICi9hGCAnCrFlIjUcdSD3xA51WhlRf87/73HewxBcPeH8NKX4q5OGaV75oWe9uGIQpveVoEOPzsMtIdaTBvD+NJb2yJg2EHT9bPfpZL44QRKF/y4bE+VNK3OLR0aXxIVUOHtKJPrsaQIDAQAB",
+  "permissions": ["tabs", "scripting", "nativeMessaging"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": {
+    "service_worker": "service_worker.js"
+  },
+  "action": {
+    "default_title": "AURA Chrome Bridge",
+    "default_icon": {}
+  }
+}

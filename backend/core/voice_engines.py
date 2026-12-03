@@ -14,11 +14,15 @@ from core.application_contracts import LanguageMode, VoicePersona
 from core.provider_contracts import AudioChunk, AudioFormat
 
 ROOT = Path(__file__).resolve().parents[2]
+# Phase 1C: native Pakistani Urdu Piper voices are the primary path for Roman
+# Urdu (no more Kokoro-Hindi hf_beta/hm_omega workaround): one consistent Urdu
+# voice for the whole utterance avoids the jarring mid-sentence timbre switch.
+# Kokoro (af_bella/am_michael) stays strictly for pure English mode.
 VOICE_MAP = {
     ('english', 'female'): ('kokoro', 'af_bella'),
     ('english', 'male'): ('kokoro', 'am_michael'),
-    ('roman_urdu', 'female'): ('kokoro', 'hf_beta'),
-    ('roman_urdu', 'male'): ('kokoro', 'hm_omega'),
+    ('roman_urdu', 'female'): ('piper-female', 'ur_PK-aegis_female-medium'),
+    ('roman_urdu', 'male'): ('piper-male', 'ur_PK-fasih-medium'),
     ('piper_ur', 'female'): ('piper-female', 'ur_PK-aegis_female-medium'),
     ('piper_ur', 'male'): ('piper-male', 'ur_PK-fasih-medium'),
 }

@@ -13,7 +13,7 @@ import time
 from uuid import uuid4
 
 from core.application_contracts import ApplicationEvent, EventKind, TaskRequest, LanguageMode
-from core.voice_language import LanguageResolver, ResponseText, execution_text, roman_transcript, status_response, summary_response
+from core.voice_language import LanguageResolver, ResponseText, execution_text, roman_transcript, display_transcript, status_response, summary_response
 from core.voice_presentation import ConservativeDisplay, SCRIPT
 from core.voice_ack import AcknowledgementCache, acknowledgement
 from core.voice_literals import local_filename_review
@@ -479,6 +479,11 @@ class VoiceService:
             if s.cancel.is_set() or not self.backend.get_settings().speech_enabled:
                 return
             s.raw = transcript.raw
+            # Display-only normalizer: never Devanagari/Arabic script in chat echo.
+            # Raw stays in s.raw for metrics/diagnostics; execution uses raw too.
+            display = display_transcript(transcript.raw, settings.language)
+            s.metrics['transcript_raw'] = transcript.raw
+            s.metrics['transcript_display'] = display
             with self.lock:
                 s.sequence += 1
                 transcript_ev = ApplicationEvent(
@@ -488,7 +493,7 @@ class VoiceService:
                     'TRANSCRIBED',
                     voice_session_id=s.id,
                     stream_id=s.stream_id,
-                    text=transcript.raw,
+                    text=display,
                 )
                 s.events.append(transcript_ev)
                 if hasattr(self.backend, '_listeners'):
@@ -521,7 +526,7 @@ class VoiceService:
                 self._emit(s, 'IDLE')
                 self._schedule_relisten(s)
                 return
-            s.visible = self.renderer.fallback('pending').display_text if SCRIPT.search(transcript.raw) else transcript.raw
+            s.visible = self.renderer.fallback('pending').display_text if SCRIPT.search(display) else display
             s.metrics['normalization_start'] = time.perf_counter()
             text = execution_text(transcript.raw)
             s.metrics['normalization_end'] = time.perf_counter()
@@ -565,7 +570,10 @@ class VoiceService:
         s.semantic = execution_text(text)
         s.language = decision.language.value
         s.decision_reason = decision.reason
-        s.visible = self.renderer.fallback('pending').display_text if SCRIPT.search(text) else text
+        # Display handoff: normalize scripts (Devanagari/Perso-Arabic) to Roman
+        # Urdu for the chat echo; execution text above is untouched.
+        display = display_transcript(text, mode)
+        s.visible = self.renderer.fallback('pending').display_text if SCRIPT.search(display) else display
         status = self.backend.submit_task(TaskRequest(s.semantic, 'voice-' + s.id))
         s.task_id = status.task_id
         s.metrics['task_submitted'] = time.perf_counter()

@@ -1,4 +1,5 @@
 import pytest
+import re
 import sys
 from pathlib import Path
 
@@ -223,14 +224,74 @@ def test_voice_service_present_task_result_handoff():
     assert "Doosra step mukammal ho gaya hai aur tamam zaroori files save ho chuki hain." in res_text
 
 
-def test_voice_engines_kokoro_voice_map():
-    """Verify Kokoro-82M is primary voice engine for Roman Urdu and English."""
+def test_voice_engines_voice_map():
+    """Phase 1C: native Piper ur_PK is primary for Roman Urdu; Kokoro stays for pure English."""
     from core.voice_engines import VOICE_MAP
 
-    assert VOICE_MAP[('roman_urdu', 'male')] == ('kokoro', 'hm_omega')
-    assert VOICE_MAP[('roman_urdu', 'female')] == ('kokoro', 'hf_beta')
+    assert VOICE_MAP[('roman_urdu', 'male')] == ('piper-male', 'ur_PK-fasih-medium')
+    assert VOICE_MAP[('roman_urdu', 'female')] == ('piper-female', 'ur_PK-aegis_female-medium')
     assert VOICE_MAP[('english', 'male')][0] == 'kokoro'
     assert VOICE_MAP[('english', 'female')][0] == 'kokoro'
+    # No Hindi Kokoro workaround remains wired for Roman Urdu
+    assert VOICE_MAP[('roman_urdu', 'female')][1] not in ('hf_beta', 'hm_omega')
+
+
+def test_display_transcript_normalizes_scripts_and_variants():
+    """Phase 1A: chat echo never shows Devanagari/Arabic script; Whisper roman variants cleaned."""
+    from core.voice_language import roman_transcript, display_transcript, normalize_roman_variants
+
+    # Devanagari (whisper hi auto-detect) -> readable Roman Urdu
+    deva = "मुझे मौसम बताओ"
+    roman = display_transcript(deva, None)
+    assert "म" not in roman
+    assert "मौसम" not in roman
+    assert re.search(r'[mM]ujhe', roman)
+    assert re.search(r'bata', roman, re.I)
+
+    # Urdu script -> Roman
+    urdu = "میرا نام حنظلہ ہے، آج کا موسم کیسا ہے؟"
+    roman_ur = display_transcript(urdu, None)
+    assert "می" not in roman_ur
+    assert re.search(r'mera', roman_ur, re.I)
+    assert "kaisa" in roman_ur.casefold() or "kaise" in roman_ur.casefold()
+
+    # Whisper roman variant shorthands normalized
+    assert normalize_roman_variants("mwsm bohot khoobsurat hai") == "mausam bohot khoobsurat hai"
+    assert normalize_roman_variants("bht acha") == "bohot acha"
+    assert "whatsapp" in normalize_roman_variants("wtsapp par bhej do").casefold()
+
+    # Latin literals (files, URLs, app names) preserved byte-for-byte
+    mixed = "LinkedIn par profile check karo aur d:/AURA 1.0/scratch/a.txt parho"
+    out = display_transcript(mixed, None)
+    assert "LinkedIn" in out
+    assert "d:/AURA 1.0/scratch/a.txt" in out
+
+    # Preserves raw semantics guarantee: roman_transcript keeps Latin unchanged
+    assert roman_transcript("WhatsApp par Hunzala Jazz ko message bhej do") == \
+        "WhatsApp par Hunzala Jazz ko message bhej do"
+
+
+def test_roman_to_urdu_script_homographs_and_tech():
+    """Phase 1C: homograph 'main' before English tech noun is not 'میں'; tech words phonetized."""
+    from core.spoken_roman_urdu import roman_to_urdu_script
+
+    # English "main file" -> مین فائل, not میں
+    main_file = roman_to_urdu_script("main file open karo")
+    assert "مین" in main_file
+    assert "فائل" in main_file
+    assert "میں" not in main_file
+
+    # Speech "main jaa raha hun" -> میں
+    pronoun = roman_to_urdu_script("main jaa raha hun")
+    assert "میں" in pronoun
+
+    # Mixed tech + Urdu all in one Urdu script (single Piper voice)
+    mixed = roman_to_urdu_script("WhatsApp par message bhej do aur Chrome khulo")
+    assert "واٹس ایپ" in mixed
+    assert "میسج" in mixed
+    assert "کروم" in mixed
+    assert "بھیج" in mixed.replace("بھیج دو", "بھیج")
+    assert re.fullmatch('[\u0600-\u06ff\\s\u060c\u06d4]+', mixed) is not None
 
 
 def test_adaptive_vad_silence_timeout():

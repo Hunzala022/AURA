@@ -1,0 +1,9 @@
+{
+  "name": "com.aura.chrome_bridge",
+  "description": "AURA Chrome Bridge native messaging host (loopback-only, token-gated)",
+  "path": "D:\\AURA 1.0\\extensions\\aura-chrome-bridge\\host\\run_aura_host.bat",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://dfjmggagaphfohhclcdlenlcjfgnobla/"
+  ]
+}
