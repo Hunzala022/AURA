@@ -1037,24 +1037,40 @@ def spoken_expansion(summary: str | None, language: LanguageMode) -> str:
 # chat display only. Kept deliberately small and conservative - unknown words
 # pass through untouched. This is display normalization, never execution input.
 ROMAN_VARIANT_MAP = {
-    'mwsm': 'mausam', 'moosim': 'mausam', 'mousam': 'mausam',
+    'mwsm': 'mausam', 'moosim': 'mausam', 'mousam': 'mausam', 'mosm': 'mausam',
     'bht': 'bohot', 'bohot': 'bohot', 'bohat': 'bohot', 'bahut': 'bohot',
     'nhi': 'nahi', 'nai': 'nahi', 'nahi': 'nahi',
-    'kr': 'kar', 'krdo': 'kar do', 'krlo': 'kar lo',
+    'kr': 'kar', 'krdo': 'kar do', 'krlo': 'kar lo', 'krna': 'karna',
     'hw': 'ho', 'hy': 'hai', 'h': 'hai', 'hye': 'hai', 'he': 'hai', 'hay': 'hai',
     'ky': 'kya', 'k': 'kya',
     'wtsapp': 'whatsapp', 'watsap': 'whatsapp', 'wahtsapp': 'whatsapp',
+    'whattsapp': 'whatsapp', 'vaatnsep': 'whatsapp', 'watsapp': 'whatsapp',
+    'miting': 'meeting', 'mitng': 'meeting', 'metry': 'meeting',
     'linkdn': 'linkedin', 'linkdin': 'linkedin',
     'scr': 'screen', 'scrn': 'screen',
     'fl': 'file', 'fldr': 'folder',
     'msg': 'message', 'msgs': 'messages',
     'appr': 'approve', 'apprv': 'approve',
-    'chk': 'check', 'chck': 'check',
+    'chk': 'check', 'chck': 'check', 'chaik': 'check', 'chek': 'check',
     'snd': 'send', 'smt': 'submit',
     'opn': 'open', 'clse': 'close',
     'tmrw': 'kal', '2moro': 'kal',
     'plz': 'please', 'pls': 'please',
     'ok': 'theek hai',
+    # Whisper/common Roman-Urdu recognitions of everyday words (display only)
+    'wqt': 'waqt', 'vqt': 'waqt', 'subaa': 'subah', 'subhaa': 'subah',
+    'zrwry': 'zaroori', 'zruri': 'zaroori', 'zaruri': 'zaroori',
+    'ghlt': 'ghalat', 'ghalt': 'ghalat', 'khwsh': 'khush', 'khushh': 'khush',
+    'chahye': 'chahiye', 'chahiyye': 'chahiye',
+    'kaisaa': 'kaisa', 'kaisay': 'kaise', 'kysa': 'kaisa',
+    'bheej': 'bhej', 'dejo': 'de do', 'kar do': 'kar do',
+    'shaarool': 'schedule', 'shedyool': 'schedule',
+    'kelie': 'ke liye', 'keliye': 'ke liye',
+    'bhaitr': 'behtar', 'behtr': 'behtar', 'bether': 'behtar',
+    'lokl': 'local', 'loakl': 'local', 'lokel': 'local',
+    'aajkaa': 'aaj ka', 'aajka': 'aaj ka',
+    'hnjlaa': 'hunzala', 'hunzlaa': 'hunzala', 'hanzlaa': 'hunzala',
+    'auraa': 'aura', 'aaura': 'aura',
 }
 
 

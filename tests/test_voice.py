@@ -271,6 +271,16 @@ def test_display_transcript_normalizes_scripts_and_variants():
         "WhatsApp par Hunzala Jazz ko message bhej do"
 
 
+def test_display_transcript_expanded_variants():
+    """Phase 2A.3: the harness-observed Whisper shorthands normalize too."""
+    from core.voice_language import normalize_roman_variants
+    assert normalize_roman_variants("vaatnsep pr hnjlaa ko miting bhej do") == \
+        "whatsapp pr hunzala ko meeting bhej do"
+    assert normalize_roman_variants("aajkaa mosm zrwry wqt pr") == "aaj ka mausam zaroori waqt pr"
+    assert normalize_roman_variants("kelie bhaitr lokl aayaaee") == "ke liye behtar local aayaaee"
+    assert normalize_roman_variants("ruko auraa bas karo") == "ruko aura bas karo"
+
+
 def test_roman_to_urdu_script_homographs_and_tech():
     """Phase 1C: homograph 'main' before English tech noun is not 'میں'; tech words phonetized."""
     from core.spoken_roman_urdu import roman_to_urdu_script
