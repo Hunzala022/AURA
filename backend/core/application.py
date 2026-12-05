@@ -62,12 +62,15 @@ except ImportError:
     def sanitize_content(raw: str) -> str:
         return str(raw) if raw is not None else ""
 
+from core.task_consciousness import get_conversation_manager  # noqa: E402  (shared task/voice state)
+
 
 class TaskState(str, Enum):
     QUEUED='QUEUED'
     PLANNING='PLANNING'
     RUNNING='RUNNING'
     WAITING_FOR_APPROVAL='WAITING_FOR_APPROVAL'
+    WAITING_FOR_LOGIN='WAITING_FOR_LOGIN'
     PAUSED='PAUSED'
     CANCELLING='CANCELLING'
     CANCELLED='CANCELLED'
@@ -79,9 +82,10 @@ class TaskState(str, Enum):
 TERMINAL={TaskState.CANCELLED, TaskState.COMPLETED, TaskState.FAILED, TaskState.DENIED}
 TRANSITIONS={
     TaskState.QUEUED:{TaskState.PLANNING,TaskState.PAUSED,TaskState.CANCELLING,TaskState.FAILED},
-    TaskState.PLANNING:{TaskState.RUNNING,TaskState.PAUSED,TaskState.CANCELLING,*TERMINAL},
-    TaskState.RUNNING:{TaskState.PLANNING,TaskState.WAITING_FOR_APPROVAL,TaskState.PAUSED,TaskState.CANCELLING,*TERMINAL},
+    TaskState.PLANNING:{TaskState.RUNNING,TaskState.WAITING_FOR_LOGIN,TaskState.PAUSED,TaskState.CANCELLING,*TERMINAL},
+    TaskState.RUNNING:{TaskState.PLANNING,TaskState.WAITING_FOR_APPROVAL,TaskState.WAITING_FOR_LOGIN,TaskState.PAUSED,TaskState.CANCELLING,*TERMINAL},
     TaskState.WAITING_FOR_APPROVAL:{TaskState.RUNNING,TaskState.PAUSED,TaskState.CANCELLING,TaskState.DENIED,TaskState.FAILED},
+    TaskState.WAITING_FOR_LOGIN:{TaskState.QUEUED,TaskState.PAUSED,TaskState.CANCELLING,TaskState.CANCELLED,TaskState.FAILED,TaskState.DENIED},
     TaskState.PAUSED:{TaskState.QUEUED,TaskState.PLANNING,TaskState.RUNNING,TaskState.WAITING_FOR_APPROVAL,TaskState.CANCELLING,TaskState.FAILED},
     TaskState.CANCELLING:{TaskState.CANCELLED,TaskState.FAILED,TaskState.DENIED},
     **{state:set() for state in TERMINAL},
@@ -629,6 +633,83 @@ class ApplicationService:
         except Exception:
             pass
 
+    # --------------------------------------------------------- task consciousness
+    def _speak_out_of_band(self, text: str) -> None:
+        """Speak a proactive Return-to-User / blocker prompt without a task card."""
+        if not text:
+            return
+        try:
+            v = self.voice()
+            if v is not None and hasattr(v, 'speak_text'):
+                v.speak_text(text)
+        except Exception:
+            pass
+
+    def _conversation_task_started(self, task_id: str) -> None:
+        try:
+            get_conversation_manager().task_started(task_id)
+        except Exception:
+            pass
+
+    def _park_on_login(self, task_id: str, checkpoint: dict) -> None:
+        """Register a login blocker, publish TASK_BLOCKED_LOGIN and speak ONE immediate prompt."""
+        try:
+            mgr = get_conversation_manager()
+            mgr.register_blocked(task_id, 'login', checkpoint=checkpoint)
+            prompt = mgr.next_prompt(force=True) if mgr.pending_blockers() else None
+            if prompt:
+                self._speak_out_of_band(prompt)
+        except Exception:
+            pass
+
+    def _conversation_terminal(self, task_id: str, state: TaskState, output_text: str = '') -> None:
+        """Publish the terminal transition to the shared manager and, when a COMPLETED
+        foreground task leaves a DIFFERENT task parked on login, speak the single
+        deferred Return-to-User reminder (never spamming)."""
+        try:
+            mgr = get_conversation_manager()
+            if state == TaskState.COMPLETED:
+                mgr.task_finished(task_id, payload={'summary': output_text or ''})
+                others = [b for b in mgr.pending_blockers() if b.task_id != task_id]
+                if others:
+                    prompt = mgr.next_prompt()
+                    if prompt:
+                        self._speak_out_of_band(prompt)
+            elif state in (TaskState.FAILED, TaskState.CANCELLED, TaskState.DENIED):
+                mgr.task_failed(task_id, payload={'summary': output_text or ''})
+        except Exception:
+            pass
+
+    def submit_login_resume(self, task_id: str):
+        """Resume a task parked on WAITING_FOR_LOGIN after the user signs in.
+
+        The task re-runs its original instruction; the pipeline re-verifies
+        login_required on the next open/observe step (never assumes success).
+        """
+        with self._cv:
+            self._ready()
+            task = self._task(task_id)
+            if TaskState(task.status.state) != TaskState.WAITING_FOR_LOGIN or task.cancel:
+                raise ApplicationError(ErrorCode.INVALID_REQUEST)
+            try:
+                instruction = (str(task.request.text) if getattr(task, 'request', None) is not None
+                               and hasattr(task.request, 'text') else str(task.text or ''))
+            except Exception:
+                instruction = str(task.text or '')
+            task.text = instruction
+            task.pause = False
+            task.pending = None
+            task.response = None
+            self._transition(task, TaskState.QUEUED)
+            if task_id not in self._queue:
+                self._queue.append(task_id)
+            self._cv.notify_all()
+        try:
+            get_conversation_manager().resolve_blocked(task_id, verified=True)
+        except Exception:
+            pass
+        return task.status
+
     def create_dag_executor(self, steps: list, step_runner: Any, max_concurrency: int = 4) -> MicroDAGExecutor:
         """Instantiates a MicroDAGExecutor for dependency-aware concurrent step execution."""
         dag = build_plan_dag(steps)
@@ -983,6 +1064,39 @@ class ApplicationService:
             except Exception:
                 st.setdefault('ram_gated', False)
         return st
+
+    def chrome_bridge_status(self):
+        """Read-only status of the Phase 2 Chrome bridge (user's logged-in Chrome).
+
+        Uses the local AURA Chrome MV3 extension + native messaging host
+        (127.0.0.1:8766, token-gated). Returns availability plus a bounded tab
+        view when connected. Read-only: never navigates or injects here.
+        """
+        from core.chrome_bridge_client import ChromeBridgeClient
+        client = ChromeBridgeClient()
+        try:
+            health = client.health()
+            connected = bool(health.get('connected') and health.get('ok'))
+            tabs = None
+            if connected:
+                try:
+                    tabs = client.get_tabs(timeout=5)
+                except Exception:
+                    tabs = None
+            return {
+                'available': connected,
+                'connected': connected,
+                'host_pid': health.get('pid'),
+                'endpoint': f'{client.base}',
+                'bridge': 'aura-chrome-bridge (extension + native host)',
+                'tabs': tabs,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                'available': False, 'connected': False, 'tabs': None,
+                'error': 'bridge not installed, Chrome not open, or host not running',
+                'detail': str(exc)[:200],
+            }
 
     def proactive(self):
         with self._cv:
@@ -1339,6 +1453,7 @@ class ApplicationService:
                 state = TaskState.FAILED
                 code = None
                 status = 'UNKNOWN'
+                self._conversation_task_started(task.status.task_id)
 
                 for iteration in range(1, max_iterations + 1):
                     loop_ctrl.current_iteration = iteration
@@ -1458,6 +1573,20 @@ class ApplicationService:
                         state = TaskState.DENIED
                         code = ErrorCode.POLICY_BLOCK
                         break
+                    elif status == 'BLOCKED_ON_USER':
+                        # Pause/resume instead of silently dying: the pipeline hit a
+                        # login wall and handed back a resumable checkpoint. Park the
+                        # task, publish a HIGH blocker event and speak one proactive
+                        # prompt; submit_login_resume() re-queues it after the user
+                        # signs in (login_required re-verified on the next run).
+                        state = TaskState.WAITING_FOR_LOGIN
+                        code = None
+                        cp = dict(result.get('resume_checkpoint') or {}) if isinstance(result, dict) else {}
+                        cp.setdefault('user_prompt',
+                                      str(getattr(getattr(task, 'request', None), 'text', '') or ''))
+                        cp.setdefault('task_id', task.status.task_id)
+                        self._park_on_login(task.status.task_id, cp)
+                        break
                     elif status in ('PLAN_ERROR', 'INVALID_PLAN', 'CLARIFY'):
                         code = ErrorCode.PLANNING_FAILURE
                         state = TaskState.FAILED
@@ -1537,6 +1666,9 @@ class ApplicationService:
 
                 if state == TaskState.COMPLETED and task.output_text:
                     self._present_result_voice(task.status.task_id, task.output_text)
+                    self._conversation_terminal(task.status.task_id, state, task.output_text)
+                elif state in (TaskState.FAILED, TaskState.CANCELLED, TaskState.DENIED):
+                    self._conversation_terminal(task.status.task_id, state, str(task.output_text or ''))
             except Exception as exc:
                 with self._cv:
                     code=exc.code if isinstance(exc,ApplicationError) else ErrorCode.INTERNAL_FAILURE

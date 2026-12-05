@@ -680,12 +680,28 @@ def _execute_pipeline(user_prompt, *, memory_factory=None, allowed_agents=None, 
                 if (not success and step.tool in ('send_web_message', 'browser_click', 'browser_fill')) or (
                     step.tool == 'open_url' and (has_upcoming_interactive or _prompt_requests_followup_action(user_prompt, step.tool))
                 ):
-                    login_msg = f"Login required on '{post_obs.get('title') or post_obs.get('url') or 'target page'}'. Please sign in inside AURA's Chrome window and retry."
+                    login_title = str(post_obs.get('title') or '')
+                    login_url = str(post_obs.get('url') or '')
+                    login_msg = f"Login required on '{login_title or login_url or 'target page'}'. Please sign in inside AURA's Chrome window and retry."
                     record.update(status='VERIFIED' if success else 'FAILED', verified=bool(success), result=login_msg, error=login_msg)
                     memory.log_audit_trail(step.tool, risk, params, 'LOGIN_REQUIRED')
-                    result['decision'] = 'CLARIFY'
+                    # Pause/resume semantics instead of a terminal CLARIFY: the task
+                    # parks on WAITING_FOR_LOGIN with a resumable checkpoint, AURA
+                    # proactively asks the user to sign in, and submit_login_resume()
+                    # re-runs this pipeline once the user confirms.
+                    result['decision'] = 'BLOCKED_ON_USER'
                     result['is_complete'] = True
-                    return finish('CLARIFY', login_msg)
+                    result['login_required'] = True
+                    result['resume_checkpoint'] = {
+                        'site': login_title or login_url,
+                        'window_title': login_title,
+                        'url': login_url,
+                        'title': login_title,
+                        'tool': step.tool,
+                        'parameters': sanitize_step_parameters(params),
+                        'user_prompt': user_prompt,
+                    }
+                    return finish('BLOCKED_ON_USER', login_msg)
             if success is not True and step.tool in ('click_ui_element', 'click_at_coordinates'):
                 # Automatic Vision Grounding Fallback when primary UIA click fails
                 win_title = str(params.get('window_title') or '').strip()

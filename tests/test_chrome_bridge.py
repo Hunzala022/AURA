@@ -136,6 +136,60 @@ def test_host_native_framing_roundtrip():
     assert _read(stream2) is None
 
 
+# ------------------------------------------------- application RPC status
+def test_chrome_bridge_status_rpc_graceful_offline(monkeypatch):
+    """chrome_bridge_status RPC must never crash when the host is absent."""
+    from core.application import ApplicationService
+    from core.application_api import ApplicationAPI
+    from core.chrome_bridge_client import ChromeBridgeUnavailable
+
+    class NoBridge:
+        base = 'http://127.0.0.1:8766'
+
+        def health(self):
+            raise ChromeBridgeUnavailable('not running')
+
+        def get_tabs(self):
+            raise AssertionError('must not be called when disconnected')
+
+    monkeypatch.setattr('core.chrome_bridge_client.ChromeBridgeClient', NoBridge)
+    svc = ApplicationService()
+    api = ApplicationAPI(svc)
+    res = api.call('chrome_bridge_status', {})
+    assert res['ok'] is True
+    r = res['result']
+    assert r['available'] is False and r['connected'] is False
+    assert r['tabs'] is None
+    assert 'bridge not installed' in r['error']
+    svc.shutdown(5)
+
+
+def test_chrome_bridge_status_rpc_connected_tabs(monkeypatch):
+    """When the host is up, the RPC surfaces connected + a bounded tab view."""
+    from core.application import ApplicationService
+    from core.application_api import ApplicationAPI
+
+    class BridgeUp:
+        base = 'http://127.0.0.1:8766'
+
+        def health(self):
+            return {'ok': True, 'connected': True, 'pid': 1234}
+
+        def get_tabs(self, timeout=5):
+            return {'count': 1, 'tabs': [{'url': 'https://web.whatsapp.com/'}]}
+
+    monkeypatch.setattr('core.chrome_bridge_client.ChromeBridgeClient', BridgeUp)
+    svc = ApplicationService()
+    api = ApplicationAPI(svc)
+    res = api.call('chrome_bridge_status', {})
+    assert res['ok'] is True
+    r = res['result']
+    assert r['available'] is True and r['connected'] is True
+    assert r['host_pid'] == 1234
+    assert r['tabs'] == {'count': 1, 'tabs': [{'url': 'https://web.whatsapp.com/'}]}
+    svc.shutdown(5)
+
+
 @pytest.fixture()
 def fake_host():
     srv = _FakeBridgeServer(ok_data={'count': 2, 'tabs': []})

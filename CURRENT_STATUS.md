@@ -451,3 +451,77 @@ profile lacks those logins. Fix: launch the user's usual Chrome with
 the AURA Chrome window (persists).
 
 
+## Round 10 — Part 1: Brain simplification + Voice engine overhaul (Track 1 + Track 2)
+
+Implements the engineering plan's Part 1 (single resident GPU brain, Urdu voice
+fidelity, event-driven task consciousness). Phases 1A/1B/1C + Phase 2 (Chrome bridge)
++ Phase 3B (SoM desktop) had already been built in commits `2385d5f` and `0bf9333`;
+this round adds the missing Track-1 documentation + Track-2D integration and wires it
+through the runtime so `login_required` no longer silently kills a task.
+
+### Track 1 — Brain & inference discipline
+- **Single resident GPU brain confirmed:** `START_BRAIN_SERVER.ps1` Profile 2
+  (`Qwen3.5-4B-UD-Q4_K_XL.gguf` + `mmproj-Qwen3.5-4B-Q8_0.gguf`, `:8080`, `-c 8192`)
+  is the only always-resident GPU model; `deep_tier.py` 9B stays `:8081` CPU-only and
+  opt-in (`AURA_DEEP_TIER=1` + RAM gate). No GPU model swapping was added.
+- **Unified speech path (fewer serial LLM calls):** `summarize_for_speech()` is a
+  single lightweight generation path (deterministic 0ms path for simple verified
+  steps; one 128-token online LLM call otherwise; free-form fallback templates).
+  `present_task_result` adds a deterministic `spoken_expansion` wrapper — no second
+  blocking LLM call. `spoken_response_policy()` (new, deterministic) is now the shared
+  planner for blocker-aware conversational replies and handles `WAITING_FOR_LOGIN`.
+- **Model inventory documented:** `MODEL_INVENTORY.md` marks every checkpoint on disk
+  as PRODUCTION vs archive/benchmark-only (whisper-small + Piper ur_PK + Kokoro
+  English = production; stage3c-urdu-turbo / bilingual trailing / whisper-medium /
+  9B-DFlash = benchmark/archive) with the Phase 1B decision rule (adopt a heavier ASR
+  only at `<= 1.5 s` CPU latency on 16 GB RAM).
+
+### Track 2D — Event-driven task consciousness & turn-taking
+1. **Login walls now PARK instead of dying:** `control_plane` returns
+   `BLOCKED_ON_USER` + `resume_checkpoint` (site/window/url/tool/params/prompt) when
+   `post_obs.login_required` fires on an interactive step (previously terminal
+   `CLARIFY` → FAILED). Control-plane CLARIFY remains unchanged for the two
+   compound-preflight cases.
+2. **Resumable `WAITING_FOR_LOGIN` task state:** new `TaskState.WAITING_FOR_LOGIN`
+   (non-terminal) with transitions `RUNNING/PLANNING → WAITING_FOR_LOGIN → QUEUED`.
+   `application._worker_loop` maps `BLOCKED_ON_USER → WAITING_FOR_LOGIN`,
+   registers the blocker in the shared manager and speaks ONE immediate prompt
+   ("Sir, LinkedIn ka kaam login karne ka intezar kar raha hai…").
+3. **Shared `ConversationAndTaskManager` (never polls the LLM):** process-wide
+   `get_conversation_manager()` singleton in `core/task_consciousness.py` — event
+   queue (`TASK_STARTED/BLOCKED_LOGIN/BLOCKED_APPROVAL/COMPLETED/FAILED/BLOCKER_RESOLVED`,
+   `notified_to_user`, HIGH/SILENT), Return-to-User policy, and `spoken_response_policy`.
+   Wired into `application._worker_loop`: task_started at run, task_finished on
+   COMPLETED, task_failed on FAILED; on completion a **deferred return-to-user
+   reminder** is spoken once when a DIFFERENT task is still parked on login ("…Waise
+   pichla LinkedIn task abhi login ka intezar kar raha hai…").
+4. **Resume API:** `ApplicationService.submit_login_resume(task_id)` re-queues the
+   parked task (state → QUEUED, original instruction restored, `BLOCKER_RESOLVED`
+   published); exposed over RPC as `submit_login_resume` via the daemon fallback
+   (`application_api` schema). The re-run re-opens the page and re-verifies
+   `login_required == false` — never assumes success.
+5. **Semantic turn-hold (2D.1):** new `core/semantic_turn.SemanticTurnWindow` —
+   `smart-turn-v3.0.onnx` wired at `LaptopInput` endpoint boundaries, consulted only
+   when it loads and its input shape matches a 16 kHz window, with a deterministic
+   mid-clause filler heuristic fallback, always bounded (`<= 1.8 s` hold) so
+   continuous-voice re-listening latency stays bounded. AEC + barge-in unchanged.
+
+### Tests
+- `tests/test_task_consciousness.py` (+2: shared-singleton identity, spoken policy for
+  WAITING_FOR_LOGIN), `tests/test_semantic_turn.py` (5: heuristic/budget/model-score/
+  padding/no-session), `tests/test_login_park_resume.py` (4: park→resume completes,
+  deferred return-to-user reminder after another task, resume rejected for non-login
+  state, RPC surface) — all green.
+- **Backend full suite: green (exit 0).** Frontend **vitest 111/111** (15 files).
+  Phase 1B benchmark evidence preserved in `scratch/asr_benchmark_results.txt`.
+
+### Honest remaining (hardware-limited / live)
+- smart-turn live acoustics + natural listening still need a physical-audio listen
+  test (no microphone/speaker in this environment); the wired decision logic is
+  unit-covered.
+- Live end-to-end demo (real daemon browser): the automated whole-flow test at the
+  plan's Phase-4 gate depends on the live Chrome/daemon stack being up; bring-up is
+  required before claiming the visual "login → another task → remind → resume" loop.
+
+
+

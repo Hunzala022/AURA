@@ -727,6 +727,16 @@ class LaptopInput:
         self._local_ref_active = False
         self._aec = CpuAec(sample_rate=16000, frame_size=320, filter_length=512, enable_preprocess=False)
         self._vad = StreamingSileroVAD()
+        # Phase 2D.1: bounded semantic turn-hold (smart-turn-v3.0 when present,
+        # deterministic filler heuristic otherwise). No-op when the asset is absent.
+        self._semantic_turn = None
+        try:
+            from core.semantic_turn import SemanticTurnWindow
+            _st = SemanticTurnWindow()
+            if _st.available:
+                self._semantic_turn = _st
+        except Exception:
+            self._semantic_turn = None
         self._last_frame_stats = {
             'pre_aec_rms': 0.0,
             'post_aec_rms': 0.0,
@@ -969,8 +979,21 @@ class LaptopInput:
                     active_hangover = 1.4 if is_trailing_mid_clause else self.silence_timeout
 
                     if last_voice is not None and (now - started) >= 0.8 and (now - last_voice) >= active_hangover:
-                        end_reason = 'silence'
-                        break
+                        _keep = False
+                        _st = self._semantic_turn
+                        if _st is not None and (last_voice - started) >= _st.min_recent_s:
+                            _ms = None
+                            if _st.backend == 'onnx' and samples.size:
+                                _ms = _st.model_score(samples[-2048:])
+                            _keep = _st.should_hold(
+                                silence_elapsed_s=now - last_voice,
+                                filler_likely=is_trailing_mid_clause,
+                                recent_utterance_s=last_voice - started,
+                                model_score=_ms,
+                            )
+                        if not _keep:
+                            end_reason = 'silence'
+                            break
                     if last_voice is None and not is_playback_active() and (now - started) >= 5.0:
                         end_reason = 'no_speech'
                         break
