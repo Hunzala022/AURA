@@ -1377,6 +1377,28 @@ def _resolve_active_page(page: Any = None):
 
 
 @on_browser_owner_thread
+def _is_login_wall_host(host: str, title: str, raw_head: str) -> bool:
+    """Host-aware login-wall detection for known social landing pages whose auth
+    wall lives in the <title> or head text (e.g. LinkedIn 'Log In or Sign Up |
+    LinkedIn', Instagram 'Login • Instagram', Facebook 'Log in to Facebook').
+    Deliberately conservative: only matches recognizable logged-out walls on
+    known hosts, never generic pages that merely contain a 'Sign in' button.
+    """
+    t = str(title or '').casefold()
+    rh = str(raw_head or '').casefold()
+    if 'linkedin.com' in host:
+        return ('log in' in t and 'linkedin' in t) or ('sign in' in t and 'linkedin' in t)
+    if 'instagram.com' in host:
+        return 'login' in t or 'log in' in t
+    if 'facebook.com' in host or 'fb.com' in host:
+        return 'log in' in t or 'login' in t
+    if 'twitter.com' in host or 'x.com' in host:
+        return 'sign in' in t or ('log in' in t and ' x ' in f' {t} ')
+    if 'whatsapp.com' in host:
+        return 'use whatsapp' in rh or 'scan' in rh or 'link a device' in rh
+    return False
+
+
 def get_browser_observation(page: Any = None, *, max_chars: int = 800) -> Dict[str, Any]:
     """Return structured sanitized observation of the current browser page for ReAct/adapters."""
     empty = {
@@ -1474,11 +1496,24 @@ def get_browser_observation(page: Any = None, *, max_chars: int = 800) -> Dict[s
         'sign up to see photos',
         'use whatsapp on your computer',
         'log in with phone number',
+        # Logged-out social landing pages expose their wall in the <title>.
+        'log in or sign up',
+        'log in to facebook',
+        'sign in to x',
+        'sign in to twitter',
+        'login • instagram',
     )
+    host = ''
+    try:
+        from urllib.parse import urlparse
+        host = ((urlparse(url).hostname or '') if url else '').casefold()
+    except Exception:
+        host = ''
     login_required = bool(
         any(tok in lower_url for tok in login_url_tokens)
         or (isinstance(dom_info, dict) and (dom_info.get('hasPw') or dom_info.get('hasUser') or dom_info.get('hasWaQr')))
         or any(tok in raw_head for tok in login_text_tokens)
+        or _is_login_wall_host(host, title, raw_head)
     )
     popup_detected = bool(isinstance(dom_info, dict) and dom_info.get('hasModal'))
 

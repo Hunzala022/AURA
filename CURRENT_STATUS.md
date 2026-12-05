@@ -537,5 +537,60 @@ through the runtime so `login_required` no longer silently kills a task.
   subah 9 baje meeting schedule). Evidence: `scratch/voice_harness_r11*.txt`.
 - Backend full suite green (exit 0); frontend vitest 111/111.
 
+## Round 11 — Live login-park demo + consciousness hardening (real daemon, real browser)
+
+Brought the real stack up (llama-server :8080 Profile-2 VLM + daemon :8765 under py3.11)
+and drove the Part-1 live gate through the daemon RPC + AURA's real dedicated Chrome.
+
+### Live-verified end-to-end (no LLM mocking)
+1. **Login wall parks instead of dying:** `submit_task "https://www.linkedin.com/login kholo"`
+   -> `open_url` (real Chrome, AURA profile) hit the LinkedIn auth wall ->
+   `BLOCKED_ON_USER` -> task state **WAITING_FOR_LOGIN**; shared manager registered
+   `reason=login` + resume checkpoint (URL, tool, params, prompt).
+2. **Immediate proactive prompt** spoken at park time ("Sir, <site> ka kaam login karne
+   ka intezar kar raha hai…"), logged.
+3. **Deferred Return-to-User** (exact plan wording, live log):
+   *"Sir, Maine file read kar li hai aur zaroori maloomat nikaal li hain. ok hai. Waise
+   https://www.linkedin.com/login ka task abhi login ka intezar kar raha hai — kya aap
+   abhi login kar rahe hain?"* — foreground completion + pending-login reminder, spoken
+   once.
+4. **Resume:** `submit_login_resume` -> task re-queued (QUEUED) -> re-ran -> honestly
+   re-parked WAITING_FOR_LOGIN (still logged out; never a fabricated "done"). The live
+   completion requires the user to actually sign in — by design.
+5. **`conversation_status` RPC** added (application + schema) so the shared task
+   consciousness (blocked/parked tasks + event queue) is observable from outside; also
+   the eventual frontend parked-tasks surface.
+
+### Bugs found by the live run and fixed
+- **Login-wall detection gap:** LinkedIn's logged-out landing (`title "Log In or Sign
+  Up | LinkedIn"`) was NOT detected (`login_required: false`) so a single `open_url`
+  "completed". Added host+title-aware `_is_login_wall_host` (linkedin/instagram/
+  facebook/twitter/whatsapp) + title tokens in `get_browser_observation`
+  (`tests/test_browser_agent.py` +2).
+- **Stale-completion FIFO bug:** a completion whose task had no blocker was left
+  unnotified, and a FAILED terminal event never drained at all — so a LATER
+  return-to-user drained the OLDEST event and referenced the wrong task. Now every
+  terminal state is drained (`mark_notified`) : a completion speaks the reminder only
+  when a different task is parked; otherwise it is drained silently. New tests
+  (`test_completion_without_parked_blocker_is_drained_silently`,
+  `test_deferred_reminder_references_latest_not_stale`,
+  `test_failed_terminal_event_never_steals_deferred_reminder`).
+- Observed fair: foreground `FAILED` coexists with a parked blocker and each stays
+  correct in the queue (`unnotified_events: []` after the consolidated run).
+
+### Gates
+- Backend full suite green (exit 0) after all changes; new tests this round: +3
+  login-park/resume (drain/reminder regressions), +2 browser login-wall detection.
+  Frontend vitest 111/111 unchanged.
+- Stack (llama-server + daemon) left running for the next round; `conversation_status`
+  RPC and `submit_login_resume` RPC are live.
+
+### Honest remaining for the live Phase-4 gate
+- The ACTUAL login (user signs in inside AURA's Chrome) -> resumed LinkedIn task
+  completes: needs the user's sign-in and cannot be automated. Everything before that
+  step is proven live.
+- smart-turn acoustics / per-voice naturalness: physical-audio listen test still
+  hardware-limited (decision logic unit-covered).
+
 
 

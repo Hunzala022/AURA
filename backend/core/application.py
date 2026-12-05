@@ -665,7 +665,8 @@ class ApplicationService:
     def _conversation_terminal(self, task_id: str, state: TaskState, output_text: str = '') -> None:
         """Publish the terminal transition to the shared manager and, when a COMPLETED
         foreground task leaves a DIFFERENT task parked on login, speak the single
-        deferred Return-to-User reminder (never spamming)."""
+        deferred Return-to-User reminder (never spamming). A completion with no other
+        park is drained silently so the FIFO never points at a stale summary."""
         try:
             mgr = get_conversation_manager()
             if state == TaskState.COMPLETED:
@@ -675,8 +676,18 @@ class ApplicationService:
                     prompt = mgr.next_prompt()
                     if prompt:
                         self._speak_out_of_band(prompt)
+                    else:
+                        mgr.queue.mark_notified(task_id)
+                else:
+                    # The summary already spoken by _present_result_voice is the single
+                    # response; mark this completion delivered so a later parked task
+                    # can never be reminded with THIS stale summary.
+                    mgr.queue.mark_notified(task_id)
             elif state in (TaskState.FAILED, TaskState.CANCELLED, TaskState.DENIED):
+                # Failures surface an error card to the user; drain their terminal
+                # event so it can never be mis-referenced by a later return-to-user.
                 mgr.task_failed(task_id, payload={'summary': output_text or ''})
+                mgr.queue.mark_notified(task_id)
         except Exception:
             pass
 
@@ -709,6 +720,14 @@ class ApplicationService:
         except Exception:
             pass
         return task.status
+
+    def conversation_status(self):
+        """Read-only view of the shared task consciousness (blocked/parked tasks + events)."""
+        try:
+            from core.task_consciousness import get_conversation_manager
+            return get_conversation_manager().state()
+        except Exception:
+            return {'blockers': [], 'blocked_count': 0, 'unnotified_events': [], 'unnotified_high': []}
 
     def create_dag_executor(self, steps: list, step_runner: Any, max_concurrency: int = 4) -> MicroDAGExecutor:
         """Instantiates a MicroDAGExecutor for dependency-aware concurrent step execution."""
@@ -1664,9 +1683,10 @@ class ApplicationService:
                                      error_code=code.value if code else None,
                                      result_status=status, approval_id=None)
 
-                if state == TaskState.COMPLETED and task.output_text:
-                    self._present_result_voice(task.status.task_id, task.output_text)
-                    self._conversation_terminal(task.status.task_id, state, task.output_text)
+                if state == TaskState.COMPLETED:
+                    if task.output_text:
+                        self._present_result_voice(task.status.task_id, task.output_text)
+                    self._conversation_terminal(task.status.task_id, state, str(task.output_text or ''))
                 elif state in (TaskState.FAILED, TaskState.CANCELLED, TaskState.DENIED):
                     self._conversation_terminal(task.status.task_id, state, str(task.output_text or ''))
             except Exception as exc:

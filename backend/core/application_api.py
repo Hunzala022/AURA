@@ -40,6 +40,7 @@ class ApplicationAPI:
                 'task_status':({'task_id'},set()),'cancel_task':({'task_id'},set()),
                 'pause_task':({'task_id'},set()),'resume_task':({'task_id'},set()),
                 'submit_login_resume':({'task_id'},set()),
+                'conversation_status':(set(),set()),
                 'pending_approval':({'task_id'},set()),
                 'submit_approval':({'task_id','request_id','action_digest','decision'},{'version'}),
                 'history':(set(),{'limit'}),'history_detail':(set(),{'limit'}),

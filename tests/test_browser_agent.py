@@ -600,3 +600,49 @@ def test_real_browser_e2e_workflow(local_test_server):
 
         finally:
             close_active_session()
+
+
+def test_login_wall_host_detection_pure():
+    """Phase 2D: logged-out social landing pages are detected as login walls."""
+    from agents.browser_agent import _is_login_wall_host
+
+    # LinkedIn logged-out landing / profile auth wall
+    assert _is_login_wall_host('www.linkedin.com', 'Log In or Sign Up | LinkedIn', '') is True
+    assert _is_login_wall_host('www.linkedin.com', 'LinkedIn: Log In or Sign Up', '') is True
+    # Logged-in feed is NOT a wall
+    assert _is_login_wall_host('www.linkedin.com', 'LinkedIn', '') is False
+    # Instagram wall vs feed
+    assert _is_login_wall_host('www.instagram.com', 'Login • Instagram', '') is True
+    assert _is_login_wall_host('www.instagram.com', 'Instagram', '') is False
+    # Facebook wall vs feed
+    assert _is_login_wall_host('www.facebook.com', 'Facebook - log in or sign up', '') is True
+    assert _is_login_wall_host('www.facebook.com', 'Facebook', '') is False
+    # untrusted host is never a wall by host alone
+    assert _is_login_wall_host('example.com', 'Log In or Sign Up | Example', '') is False
+
+
+def test_get_browser_observation_detects_linkedin_landing_wall():
+    """The real observation chain flags LinkedIn's logged-out title as login_required."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from agents.browser_agent import get_browser_observation
+
+    class FakePage:
+        url = 'https://www.linkedin.com/'
+        _title = 'Log In or Sign Up | LinkedIn'
+
+        def title(self):
+            return self._title
+
+        def evaluate(self, *_a, **_k):
+            return {
+                'snippet': 'Join now Sign in Welcome to your professional community Sign in with Microsoft Sign in with email',
+                'hasPw': False, 'hasUser': False, 'hasWaQr': False, 'hasModal': False,
+                'rawHead': 'Log in or sign up | linkedin Sign in with microsoft Sign in with email',
+            }
+
+    fake = FakePage()
+    with patch('agents.browser_agent._resolve_active_page', return_value=fake):
+        obs = get_browser_observation(fake)
+    assert obs['login_required'] is True
+    assert 'linkedin' in obs['title'].casefold()
