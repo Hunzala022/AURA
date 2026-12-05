@@ -523,5 +523,19 @@ through the runtime so `login_required` no longer silently kills a task.
   plan's Phase-4 gate depends on the live Chrome/daemon stack being up; bring-up is
   required before claiming the visual "login → another task → remind → resume" loop.
 
+### 2A.3 follow-up (commit `2faf2cb`) — harness-observed shorthand expansion
+`voice_note_test.py` re-run on the real V-01..V-08 recordings after extending
+`ROMAN_VARIANT_MAP` (`vaatnsep→whatsapp`, `miting→meeting`, `mosm→mausam`, `wqt→waqt`,
+`subaa→subah`, `zrwry→zaroori`, `bhaitr→behtar`, `kelie→ke liye`, `hnjlaa→hunzala`,
+`auraa→aura`, `aajkaa→aaj ka`, `chaik/chek→check`, `bheej→bhej`, `dejo→de do`, …):
+- **Zero Devanagari in the on-screen `shown` transcript for every note** (V-02..V-06
+  arrive as `lang=hi` Devanagari raw and still render clean Roman Urdu).
+- On-screen match vs expected improved: V-01 0.44→**0.81**, V-04 0.35→**0.78**,
+  V-02 0.23→0.67, V-03 0.50→0.56, V-05 0.30→0.57, V-06 0.29→0.57 (V-08 wake-name
+  still STT-limited: `Hej ora.`). Display-only; `transcript.raw` untouched.
+- TTS→ASR closed loop intact (aaj mausam khushgawar / zaroori kaam ghalat waqt /
+  subah 9 baje meeting schedule). Evidence: `scratch/voice_harness_r11*.txt`.
+- Backend full suite green (exit 0); frontend vitest 111/111.
+
 
 
