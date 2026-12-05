@@ -639,5 +639,35 @@ generator behind the plan's Example-2 deferred Return-to-User.
 - Gates: backend pytest green (exit 0); vitest 111/111; Playwright E2E 25/25 (unchanged
   this round; speech-wording only, no browser-path change).
 
+## Part-1 Live Completion Runbook (~60 s) — the only remaining human steps
+
+Everything automatable in Part-1 is implemented and verified. Two final checks need
+the user/hardware; here is how to run them (stack assumed up: `:8080`, `:8765`):
+
+### (A) Close the "user logs in -> resumed task completes" live gate
+1. Submit the login-wall task (RPC): `POST /api/rpc`
+   `{"method":"submit_task","payload":{"text":"https://www.linkedin.com/login kholo","request_id":"final-login"}}`.
+   Watch it park: `task_status.state == "WAITING_FOR_LOGIN"` (and
+   `conversation_status.blockers[0].reason == "login"`).
+2. **Sign in** to LinkedIn inside AURA's Chrome window (the `data/aura_browser_profile`
+   browser; after login, `https://www.linkedin.com/login` redirects to the feed).
+3. Say/type `ho gaya` (chat RPC `{"method":"chat","payload":{"prompt":"ho gaya"}}`).
+   The daemon auto-resumes (`resumed_task_ids:[...]`, `llm_calls:0`), re-runs the task,
+   and this time `login_required` is false so the pipeline proceeds and the task
+   COMPLETES. `conversation_status.blockers` empties.
+   - If you'd rather not use the real LinkedIn account: any logged-out wall whose URL
+     contains `/login` works (e.g. `https://www.instagram.com/accounts/login/ kholo`).
+
+### (B) smart-turn acoustics (physical-audio listen test, hardware-limited)
+- Run `scripts/voice_note_test.py` under Python 3.11 on `V-01..V-08` for the STT/TTS
+  closed loop (decisive, already green). For the smart-turn turn-hold feel, listen with
+  the mic: `LaptopInput` extends the endpoint `<= 1.8 s` only when trailing mid-clause
+  energy or a confident `smart-turn-v3.0.onnx` score says "keep talking".
+
+### Everything else in the Part-1 gate
+Backend pytest (full suite green), frontend vitest 111/111, Playwright E2E 25/25,
+`voice_note_test.py` zero-Devanagari + natural Urdu output: all already green and
+recorded in this file.
+
 
 
