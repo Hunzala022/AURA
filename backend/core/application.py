@@ -729,6 +729,28 @@ class ApplicationService:
         except Exception:
             return {'blockers': [], 'blocked_count': 0, 'unnotified_events': [], 'unnotified_high': []}
 
+    def parked_login_task_ids(self):
+        """Task ids currently parked on WAITING_FOR_LOGIN (resumable after sign-in)."""
+        with self._cv:
+            return [
+                tid for tid, t in self._tasks.items()
+                if not getattr(t, 'cancel', False)
+                and TaskState(t.status.state) == TaskState.WAITING_FOR_LOGIN
+            ]
+
+    def resume_parked_logins(self):
+        """Auto-resume every task parked on WAITING_FOR_LOGIN (used after the user says
+        'ho gaya' / 'I logged in'). Returns the list of resumed task ids; the pipeline
+        re-verifies login_required on its next open/observe step."""
+        resumed = []
+        for tid in self.parked_login_task_ids():
+            try:
+                self.submit_login_resume(tid)
+                resumed.append(tid)
+            except Exception:
+                pass
+        return resumed
+
     def create_dag_executor(self, steps: list, step_runner: Any, max_concurrency: int = 4) -> MicroDAGExecutor:
         """Instantiates a MicroDAGExecutor for dependency-aware concurrent step execution."""
         dag = build_plan_dag(steps)

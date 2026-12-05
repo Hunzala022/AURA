@@ -19,6 +19,7 @@ Pure stdlib on purpose; the control plane integrates it by calling these hooks.
 """
 from __future__ import annotations
 
+import re
 import time
 import threading
 from dataclasses import dataclass, field
@@ -324,3 +325,35 @@ def reset_conversation_manager() -> ConversationAndTaskManager | None:
     with _SINGLETON_LOCK:
         old, _SINGLETON = _SINGLETON, None
     return old
+
+
+# --------------------------------------------------------------------------
+# Natural-language login-resume detection (plan 2D: "ho gaya" / "I logged in"
+# -> auto-resume the parked WAITING_FOR_LOGIN task). Pure + conservative; the
+# caller only acts when at least one task is actually parked on login.
+# --------------------------------------------------------------------------
+_STRONG_LOGIN_RESUME_RE = re.compile(
+    r'\b(?:'
+    r'logged\s*in|log\s*in\s+(?:kar|karo|ho|hoga|mukammal)|login\s*(?:kar|karo|ho|gaya|geya)|'
+    r'sign\s*in\s+(?:kar|karo|ho|gaya|geya)|signin'
+    r')\b',
+    re.IGNORECASE,
+)
+_SHORT_DONE_RE = re.compile(
+    r'^(?:ho\s+gaya|ho\s+geya|ho\s+gayi|ho\s+chuka|ho\s+chuki|done|kar\s+liya|kar\s+diya|'
+    r'kro\s+resume|resume|continue)\W*$',
+    re.IGNORECASE,
+)
+
+
+def is_login_resume_intent(text: str) -> bool:
+    """True when the user is signalling they have (just) logged in, so a task parked
+    on WAITING_FOR_LOGIN can be resumed. Conservative: a clear login/sign-in verb wins;
+    a short completion phrase ("ho gaya" / "done") counts only because the caller also
+    requires parked tasks, and a multi-word general sentence never matches."""
+    t = str(text or '').strip()
+    if not t:
+        return False
+    if _STRONG_LOGIN_RESUME_RE.search(t):
+        return True
+    return len(t.split()) <= 4 and bool(_SHORT_DONE_RE.match(t))

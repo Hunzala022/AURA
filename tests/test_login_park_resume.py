@@ -295,3 +295,32 @@ def test_failed_terminal_event_never_steals_deferred_reminder(monkeypatch):
         app.shutdown(5)
         store.close()
         reset_conversation_manager()
+
+
+def test_resume_parked_logins_automatic():
+    """parked_login_task_ids() + resume_parked_logins() drive the whole parked set."""
+    reset_conversation_manager()
+    store = InMemoryTestStore()
+    calls = {'n': 0}
+
+    def pipeline(prompt, **kwargs):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            return login_wall_result()
+        return {'status': 'COMPLETED', 'decision': 'COMPLETE', 'steps': []}
+
+    app = ApplicationService(state_store=store, pipeline_executor=pipeline, fast_path_enabled=False)
+    app.start()
+    try:
+        tid = app.submit_task(TaskRequest(text='LinkedIn check karo', request_id='req-auto-1')).task_id
+        assert wait_for(app, tid, {'WAITING_FOR_LOGIN'}) == 'WAITING_FOR_LOGIN'
+        assert app.parked_login_task_ids() == [tid]
+        resumed = app.resume_parked_logins()
+        assert resumed == [tid]
+        assert wait_for(app, tid, {'COMPLETED', 'FAILED'}) == 'COMPLETED'
+        assert calls['n'] == 2
+        assert app.parked_login_task_ids() == []
+    finally:
+        app.shutdown(5)
+        store.close()
+        reset_conversation_manager()

@@ -15,6 +15,7 @@ from core.task_consciousness import (  # noqa: E402
     TASK_EVENT_KINDS,
     get_conversation_manager,
     reset_conversation_manager,
+    is_login_resume_intent,
 )
 
 
@@ -112,6 +113,20 @@ def test_event_kinds_constant():
         'TASK_STARTED', 'TASK_BLOCKED_LOGIN', 'TASK_BLOCKED_APPROVAL',
         'TASK_COMPLETED', 'TASK_FAILED', 'BLOCKER_RESOLVED',
     }
+
+
+def test_login_resume_intent_detection():
+    # clear login/sign-in signals
+    assert is_login_resume_intent('ho gaya') is True
+    assert is_login_resume_intent('done') is True
+    assert is_login_resume_intent('ho geya') is True
+    assert is_login_resume_intent('main ne login kar liya hai') is True
+    assert is_login_resume_intent('I logged in now') is True
+    assert is_login_resume_intent('ab sign in kar diya hai') is True
+    # a general longer instruction is never a resume signal
+    assert is_login_resume_intent('LinkedIn par messages check karo') is False
+    assert is_login_resume_intent('mujhe kal ke reminder ki zaroorat hai') is False
+    assert is_login_resume_intent('') is False
 
 
 def test_shared_singleton_identity():

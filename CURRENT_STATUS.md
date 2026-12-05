@@ -592,5 +592,31 @@ and drove the Part-1 live gate through the daemon RPC + AURA's real dedicated Ch
 - smart-turn acoustics / per-voice naturalness: physical-audio listen test still
   hardware-limited (decision logic unit-covered).
 
+## Round 12 — Natural-language login resume + full-suite gates
+
+Closes the last plan-2D interaction: the user should be able to just say *"ho gaya"*
+/ *"I logged in"* and AURA resumes the parked task — no Resume button required.
+- `core/task_consciousness.is_login_resume_intent(text)` (pure, conservative): strong
+  login/sign-in verbs always match; a short completion phrase ("ho gaya"/"done")
+  matches only because the caller also requires parked tasks; a multi-word general
+  instruction never matches.
+- `ApplicationService.parked_login_task_ids()` + `resume_parked_logins()` drive the
+  whole parked set; the daemon `chat` handler checks intent when tasks are parked, so
+  the resume is deterministic (never hits the LLM) and returns `resumed_task_ids` +
+  `llm_calls: 0`.
+- Live (real daemon): parked LinkedIn login task -> chat `"ho gaya"` -> daemon returned
+  `resumed_task_ids:[25906177…]`, LLM calls 0, task re-ran and honestly re-parked
+  (still logged out). No fabricated success.
+
+### Full-suite gates re-verified this round (stack live)
+- Backend pytest: **green (exit 0)** after all Part-1 changes.
+- Frontend vitest: **111/111**.
+- Playwright E2E (`frontend/e2e/aura_manual_tests.spec.ts`, headed, real daemon/Vite):
+  **25/25 passed** (5.3m) — SC-01..04, OS-03/04, VS-03, CM-01/02 HITL/security gates
+  all green, plus B-01..06, RS, OB.
+- New tests: `is_login_resume_intent` (10 cases), `resume_parked_logins` auto-resume.
+- Stack left running (llama-server :8080, daemon :8765, Vite :5173) for the user's own
+  live login test or further rounds.
+
 
 

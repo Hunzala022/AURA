@@ -536,6 +536,41 @@ class AuraBackendServer:
                 self.app_service.memory_add(_stripped, category='about_you', title=_stripped[:60])
             except Exception:
                 pass
+        # Login-resume intent (plan 2D): "ho gaya" / "I logged in" when a task is parked
+        # on WAITING_FOR_LOGIN -> auto-resume it. Deterministic; never consults the LLM.
+        try:
+            _parked = self.app_service.parked_login_task_ids()
+        except Exception:
+            _parked = []
+        if _parked:
+            from core.task_consciousness import is_login_resume_intent
+            if is_login_resume_intent(prompt or ''):
+                resumed = self.app_service.resume_parked_logins()
+                _ru = bool(re.search(r'\b(karo|karein|hai|mein|kya|yeh|mujhe|ka|ke|ki|ko|aap)\b', _stripped, re.IGNORECASE))
+                reply = (
+                    "Theek hai, main login ke baad wale kaam ko dobara shuru kar raha hoon —"
+                    " jab page khulega to main usay mukammal kar doon ga."
+                    if _ru else
+                    "Alright, I am resuming the task that was waiting for you to log in — "
+                    "I will finish it once the page loads."
+                )
+                voice_session_id = None
+                try:
+                    if getattr(self.app_service.get_settings(), 'speech_enabled', False):
+                        voice_session_id = self.app_service.voice().present_task_result(
+                            "chat-" + str(conversation_id), reply)
+                except Exception:
+                    pass
+                return {
+                    "ok": True,
+                    "result": {
+                        "response": reply,
+                        "voice_session_id": voice_session_id,
+                        "resumed_task_ids": resumed,
+                        "usage": {"llm_calls": 0},
+                        "conversation": {"id": str(conversation_id)},
+                    },
+                }
         from core.voice_language import LanguageResolver
         from core.planning_trace import collect_planning_trace
         prompt_language = LanguageResolver().resolve(prompt or '', detected=None).language.value
