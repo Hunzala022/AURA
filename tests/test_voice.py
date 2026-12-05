@@ -281,6 +281,39 @@ def test_display_transcript_expanded_variants():
     assert normalize_roman_variants("ruko auraa bas karo") == "ruko aura bas karo"
 
 
+def test_summary_and_policy_make_zero_extra_llm_calls(monkeypatch):
+    """Track 1: a simply verified action uses the deterministic summary + the unified
+    Spoken Response Policy - the task never chains a second LLM call for speech."""
+    calls = {'n': 0}
+
+    def fake_post(*_a, **_k):
+        calls['n'] += 1
+        return None
+
+    monkeypatch.setattr('requests.post', fake_post)
+    from core.control_plane import summarize_for_speech
+    from core.task_consciousness import spoken_response_policy
+    from core.voice_language import spoken_expansion
+
+    summary = summarize_for_speech(
+        'file likho',
+        {'status': 'COMPLETED', 'success': True,
+         'steps': [{'tool': 'write_file', 'verified': True, 'status': 'VERIFIED',
+                    'result': 'Successfully wrote to D:/x.txt'}]},
+    )
+    assert summary
+    assert calls['n'] == 0, 'deterministic summary must never consult the LLM'
+
+    pol = spoken_response_policy('', 'COMPLETED', [{'window_title': 'LinkedIn', 'site': 'x'}],
+                                 language='roman_urdu', summary=summary)
+    assert pol['speech']
+    assert calls['n'] == 0, 'unified speech policy must never consult the LLM'
+
+    expanded = spoken_expansion(summary, 'roman_urdu')
+    assert expanded
+    assert calls['n'] == 0, 'deterministic expansion must never consult the LLM'
+
+
 def test_roman_to_urdu_script_homographs_and_tech():
     """Phase 1C: homograph 'main' before English tech noun is not 'میں'; tech words phonetized."""
     from core.spoken_roman_urdu import roman_to_urdu_script

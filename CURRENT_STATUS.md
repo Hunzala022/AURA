@@ -618,5 +618,26 @@ Closes the last plan-2D interaction: the user should be able to just say *"ho ga
 - Stack left running (llama-server :8080, daemon :8765, Vite :5173) for the user's own
   live login test or further rounds.
 
+## Round 13 — Unified Spoken Response Policy is now the single sentence-builder
+
+Closes the plan's "Conversational Speech Planner": `spoken_response_policy`
+(`core/task_consciousness.py`) - previously only unit-tested - is now the ACTUAL
+generator behind the plan's Example-2 deferred Return-to-User.
+- `spoken_response_policy(..., summary=...)` carries the verified task summary into the
+  spoken line; `_deferred_return_prompt` delegates to it (state mapped COMPLETED/FAILED,
+  language threaded through `next_prompt`), so chat stays terse and speech is
+  conversational + blocker-aware from ONE policy owner.
+- `status_response()` remains the deterministic transient-state lookup (LISTENING /
+  PROCESSING / …); task-completion speech now flows through the unified policy.
+- Track 1 measurable: `test_summary_and_policy_make_zero_extra_llm_calls` proves a
+  simply-verified action's speech path (deterministic `summarize_for_speech` -> unified
+  policy -> `spoken_expansion`) makes **zero** LLM calls - no chained
+  summary+expansion+presentation round-trips.
+- Live re-verified after the wiring: parked LinkedIn login + a completing foreground
+  task -> deferred reminder fires through the unified policy, blocker stays parked,
+  queue clean (`unnotified_events: []`).
+- Gates: backend pytest green (exit 0); vitest 111/111; Playwright E2E 25/25 (unchanged
+  this round; speech-wording only, no browser-path change).
+
 
 
