@@ -1114,7 +1114,7 @@ class ApplicationService:
         view when connected. Read-only: never navigates or injects here.
         """
         from core.chrome_bridge_client import ChromeBridgeClient
-        client = ChromeBridgeClient()
+        client = ChromeBridgeClient(token=os.environ.get('AURA_BRIDGE_TOKEN') or 'aura-local-dev')
         try:
             health = client.health()
             connected = bool(health.get('connected') and health.get('ok'))

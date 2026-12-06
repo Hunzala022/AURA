@@ -228,11 +228,24 @@ def _validate_url(url: str) -> Tuple[bool, str]:
 
 
 def _is_context_alive(context: Any) -> bool:
-    """Return True when a Playwright/Patchright BrowserContext still responds."""
+    """Return True when a Playwright/Patchright BrowserContext still responds.
+
+    ``context.pages`` alone does NOT raise when the underlying Chrome has died
+    or been closed, so a dead context was silently reused and every later
+    ``page.content()`` threw ``TargetClosedError`` (observed live in the RS-03
+    E2E after the automation Chrome died mid-daemon-session). Probe harder:
+    closed pages disqualify the context, and a real CDP round-trip
+    (``cookies()``) raises on a dead browser so the caller re-acquires a fresh
+    one instead of failing the task on a stale runtime.
+    """
     if context is None:
         return False
     try:
-        _ = context.pages
+        pages = context.pages
+        for page in pages:
+            if page.is_closed():
+                return False
+        context.cookies()
         return True
     except Exception:
         return False
@@ -1211,7 +1224,15 @@ def _run_browser_task(
 @on_browser_owner_thread
 def navigate_and_read(parameters: Dict[str, Any]) -> Tuple[bool, str]:
     """Navigates to URL and returns sanitized page content."""
-    url = parameters.get('url', '')
+    url = str((parameters.get('url') or '') if isinstance(parameters, dict) else '').strip()
+    if url:
+        try:
+            if bridge_available():
+                ok, content = _navigate_and_read_via_bridge(url)
+                if ok:
+                    return True, content
+        except Exception as e:
+            logger.debug("bridge read path unavailable: %s", e)
     return _run_browser_task(url, 'read')
 
 
@@ -1399,6 +1420,155 @@ def _is_login_wall_host(host: str, title: str, raw_head: str) -> bool:
     return False
 
 
+# ---------------------------------------------------------------------------
+# AURA Chrome Bridge (Phase 2 / Track 3): operate the user's ALREADY-OPEN,
+# logged-in Chrome via the MV3 extension + native messaging host. This is the
+# primary path for "open my current Chrome / check LinkedIn / WhatsApp". All
+# DOM/UI text returned by the bridge is untrusted -> sanitize_content().
+# ---------------------------------------------------------------------------
+_BRIDGE_STATE: Dict[str, Any] = {}             # last bridge observation (no live page)
+_BRIDGE_PROBE: Dict[str, float] = {'ts': 0.0}  # availability TTL cache
+
+
+def _bridge_client() -> "ChromeBridgeClient":
+    from core.chrome_bridge_client import ChromeBridgeClient
+    token = os.environ.get('AURA_BRIDGE_TOKEN') or 'aura-local-dev'
+    return ChromeBridgeClient(token=token)
+
+
+def bridge_available(timeout: float = 0.8, _ttl: float = 1.5) -> bool:
+    """True when the native host is reachable AND the extension is connected
+    (host /health `connected`). Cached for `_ttl` seconds so the agent does not
+    hammer a down host on every pipeline step."""
+    import time as _time
+    now = _time.monotonic()
+    if now - _BRIDGE_PROBE['ts'] < _ttl:
+        return bool(_BRIDGE_PROBE.get('value'))
+    ok = False
+    try:
+        ok = _bridge_client().available(timeout=timeout)
+    except Exception:  # noqa: BLE001
+        ok = False
+    _BRIDGE_PROBE['ts'] = now
+    _BRIDGE_PROBE['value'] = ok
+    return ok
+
+
+def _clear_bridge_state() -> None:
+    _BRIDGE_STATE.clear()
+
+
+def _pick_bridge_tab(tabs: list, url: str) -> dict | None:
+    """Prefer the already-open tab whose host matches `url`; else first tab."""
+    from urllib.parse import urlparse
+    host = (urlparse(url).hostname or '').casefold()
+    best = None
+    generic = None
+    for t in tabs or []:
+        u = str(t.get('url') or '')
+        if not u:
+            continue
+        try:
+            h = (urlparse(u).hostname or '').casefold()
+        except Exception:  # noqa: BLE001
+            h = ''
+        if h and host and (host == h or host in h or h in host):
+            best = t
+            break
+        if generic is None:
+            generic = t
+    return best or generic or (tabs[0] if tabs else None)
+
+
+def _open_via_bridge(url: str) -> Tuple[bool, str]:
+    """Navigate the user's live Chrome (via extension) to `url`. Bounded, explicit;
+    never creates a second automation Chrome."""
+    client = _bridge_client()
+    tabs = client.get_tabs() or {}
+    tabs = tabs.get('tabs') if isinstance(tabs, dict) else []
+    tab = _pick_bridge_tab(tabs, url)
+    if tab is None or tab.get('id') is None:
+        return False, 'bridge connected but no navigable tab found'
+    tab_id = int(tab['id'])
+    client.navigate(tab_id, url)
+    try:
+        client.set_active(True)  # subtle "AURA" badge while interacting
+    except Exception:  # noqa: BLE001
+        pass
+    hint, active = {}, {}
+    try:
+        hint = client.get_login_wall_hint(tab_id) or {}
+    except Exception:  # noqa: BLE001
+        hint = {}
+    try:
+        active = client.get_active_tab() or {}
+    except Exception:  # noqa: BLE001
+        active = {}
+    final_url = str(hint.get('url') or active.get('url') or url)
+    login = bool(hint.get('loginWall') or hint.get('hasPassword'))
+    _BRIDGE_STATE.update({
+        'url': final_url,
+        'title': str(hint.get('title') or active.get('title') or ''),
+        'visible_text_snippet': '',
+        'login_required': login,
+        'popup_detected': False,
+        'source': 'chrome_bridge',
+    })
+    return True, f"Opened URL '{url}' in your open Chrome (AURA bridge, tab {tab_id})"
+
+
+def _navigate_and_read_via_bridge(url: str) -> Tuple[bool, str]:
+    """Navigate the user's live Chrome and return a SANITIZED bounded
+    interactive-element map as the readable content (the extension deliberately
+    never exports full page text)."""
+    client = _bridge_client()
+    tabs = client.get_tabs() or {}
+    tabs = tabs.get('tabs') if isinstance(tabs, dict) else []
+    tab = _pick_bridge_tab(tabs, url)
+    if tab is None or tab.get('id') is None:
+        return False, 'bridge connected but no navigable tab found'
+    tab_id = int(tab['id'])
+    client.navigate(tab_id, url)
+    try:
+        client.set_active(True)
+    except Exception:  # noqa: BLE001
+        pass
+    elems = {}
+    try:
+        elems = client.query_interactive_elements(tab_id) or {}
+    except Exception:  # noqa: BLE001
+        elems = {}
+    active = {}
+    try:
+        active = client.get_active_tab() or {}
+    except Exception:  # noqa: BLE001
+        active = {}
+    parts = []
+    for it in (elems.get('elements') or []):
+        if not isinstance(it, dict):
+            continue
+        label = str(it.get('label') or it.get('placetext') or '').strip()
+        role = str(it.get('role') or it.get('tag') or '').strip()
+        if label:
+            parts.append(f"[{role}] {label}" if role else label)
+    snippet = sanitize_content(' | '.join(parts))[:1500]
+    login = False
+    try:
+        login = bool((client.get_login_wall_hint(tab_id) or {}).get('loginWall'))
+    except Exception:  # noqa: BLE001
+        login = False
+    _BRIDGE_STATE.update({
+        'url': str(elems.get('url') or active.get('url') or url),
+        'title': str(elems.get('title') or active.get('title') or ''),
+        'visible_text_snippet': snippet,
+        'login_required': login,
+        'popup_detected': False,
+        'source': 'chrome_bridge',
+    })
+    text = snippet or 'No readable interactive content on this page.'
+    return True, text
+
+
 def get_browser_observation(page: Any = None, *, max_chars: int = 800) -> Dict[str, Any]:
     """Return structured sanitized observation of the current browser page for ReAct/adapters."""
     empty = {
@@ -1409,6 +1579,14 @@ def get_browser_observation(page: Any = None, *, max_chars: int = 800) -> Dict[s
         'popup_detected': False,
     }
     target_page = _resolve_active_page(page)
+    if target_page is None:
+        # No Patchright page this process: fall back to the last Chrome-Bridge
+        # observation (the user's real, logged-in Chrome) when one exists.
+        if _BRIDGE_STATE:
+            return dict(_BRIDGE_STATE)
+        return empty
+    # A real automation page is active: the cached bridge observation must not leak.
+    _clear_bridge_state()
     if target_page is None:
         return empty
 
@@ -1704,6 +1882,17 @@ def open_url(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[boo
     is_valid, validation_error = _validate_url(url)
     if not is_valid:
         return False, validation_error
+
+    # 0. Primary (Track 3): operate the user's ALREADY-OPEN, logged-in Chrome
+    # via the AURA Chrome Bridge extension - never launch a second browser.
+    try:
+        if bridge_available():
+            ok, bridge_msg = _open_via_bridge(url)
+            if ok:
+                return True, bridge_msg
+            logger.debug("bridge open_url failed (%s); falling back to CDP", bridge_msg)
+    except Exception as e:
+        logger.debug("bridge path unavailable: %s", e)
 
     # 1. Drive the AURA automation browser (dedicated profile + CDP 9222). It is
     # the only browser the agent can reliably control and it keeps its own login.

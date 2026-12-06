@@ -30,7 +30,184 @@ from agents.browser_agent import (
     focus_browser_tab,
     close_active_session,
     _build_locator,
+    _BRIDGE_STATE,
 )
+
+
+class FakeBridge:
+    """Minimal stand-in for core.chrome_bridge_client.ChromeBridgeClient."""
+
+    def __init__(self, login_wall=False, elements=None):
+        self.tabs = [{
+            'id': 7, 'url': 'https://www.linkedin.com/', 'title': 'LinkedIn',
+            'active': True,
+        }]
+        self.login_wall = bool(login_wall)
+        self.elements = elements or [
+            {'id': 'aura-1', 'tag': 'a', 'role': '', 'label': 'Inbox', 'placetext': '', 'rect': {'cx': 1, 'cy': 1}},
+            {'id': 'aura-2', 'tag': 'button', 'role': '', 'label': 'Compose message', 'placetext': '', 'rect': {'cx': 1, 'cy': 1}},
+        ]
+        self.calls = []
+
+    def available(self, timeout=0.8):
+        return True
+
+    def health(self, timeout=0.8):
+        return {'ok': True, 'connected': True}
+
+    def get_tabs(self, timeout=30):
+        return {'count': len(self.tabs), 'tabs': self.tabs}
+
+    def navigate(self, tab_id, url, timeout=30):
+        self.calls.append(('navigate', tab_id, url))
+        self.tabs[0]['url'] = url
+        return {'tabId': tab_id, 'url': url}
+
+    def set_active(self, active, timeout=5):
+        self.calls.append(('set_active', active))
+        return {'ok': True}
+
+    def get_active_tab(self, timeout=30):
+        return dict(self.tabs[0])
+
+    def get_login_wall_hint(self, tab_id, timeout=30):
+        return {'loginWall': self.login_wall, 'hasPassword': self.login_wall,
+                'url': self.tabs[0]['url'], 'title': self.tabs[0]['title']}
+
+    def query_interactive_elements(self, tab_id, timeout=30):
+        return {'count': len(self.elements), 'url': self.tabs[0]['url'],
+                'title': self.tabs[0]['title'], 'elements': self.elements}
+
+
+def _patch_bridge(monkeypatch, fake):
+    import agents.browser_agent as ba
+    monkeypatch.setattr(ba, '_bridge_client', lambda: fake)
+    monkeypatch.setattr(ba, 'bridge_available', lambda *a, **k: True)
+    monkeypatch.setattr(ba, '_clear_bridge_state', lambda: _BRIDGE_STATE.clear())
+    monkeypatch.setattr(ba, '_resolve_active_page', lambda *a, **k: None)
+
+
+def test_open_url_routes_through_bridge(monkeypatch):
+    """Track 3: open_url first operates the user's live Chrome via the bridge."""
+    import agents.browser_agent as ba
+    fake = FakeBridge(login_wall=False)
+    _patch_bridge(monkeypatch, fake)
+    _BRIDGE_STATE.clear()
+    try:
+        ok, msg = open_url({'url': 'https://www.linkedin.com/in/hunzala'})
+        assert ok is True
+        assert 'bridge' in msg.lower() and 'your open chrome' in msg.lower()
+        assert any(c[0] == 'navigate' for c in fake.calls)
+        assert any(c[0] == 'set_active' for c in fake.calls)
+        assert _BRIDGE_STATE.get('source') == 'chrome_bridge'
+        # the observation falls back to bridge state when no Patchright page exists
+        assert ba.get_browser_observation(None).get('source') == 'chrome_bridge'
+    finally:
+        _BRIDGE_STATE.clear()
+
+
+def test_open_url_bridge_login_wall_flows_to_observation(monkeypatch):
+    import agents.browser_agent as ba
+    fake = FakeBridge(login_wall=True)
+    _patch_bridge(monkeypatch, fake)
+    _BRIDGE_STATE.clear()
+    try:
+        ok, msg = open_url({'url': 'https://www.linkedin.com/'})
+        assert ok is True
+        assert _BRIDGE_STATE.get('login_required') is True
+        obs = ba.get_browser_observation(None)
+        assert obs.get('login_required') is True
+    finally:
+        _BRIDGE_STATE.clear()
+
+
+def test_open_url_falls_back_when_bridge_unavailable(monkeypatch):
+    import agents.browser_agent as ba
+    monkeypatch.setattr(ba, 'bridge_available', lambda *a, **k: False)
+    recorded = []
+
+    def fake_popen(*args, **kwargs):
+        recorded.append(args[0])
+        return None
+
+    def boom(*_a, **_k):
+        raise RuntimeError('no cdp')
+
+    monkeypatch.setattr(ba, '_ensure_cdp_page', boom)
+    monkeypatch.setattr(ba.subprocess, 'Popen', fake_popen)
+    _BRIDGE_STATE.clear()
+    try:
+        ok, msg = open_url({'url': 'https://www.linkedin.com/'})
+        assert ok is True
+        assert recorded, 'desktop fallback (subprocess) should have been used'
+        assert _BRIDGE_STATE == {}
+    finally:
+        _BRIDGE_STATE.clear()
+
+
+def test_navigate_and_read_via_bridge(monkeypatch):
+    import agents.browser_agent as ba
+    fake = FakeBridge()
+    _patch_bridge(monkeypatch, fake)
+    _BRIDGE_STATE.clear()
+    try:
+        ok, content = navigate_and_read({'url': 'https://www.whatsapp.com/'})
+        assert ok is True
+        assert 'Inbox' in content and 'Compose message' in content
+        assert _BRIDGE_STATE.get('source') == 'chrome_bridge'
+    finally:
+        _BRIDGE_STATE.clear()
+
+
+def test_pick_bridge_tab_prefers_host_match():
+    import agents.browser_agent as ba
+    tabs = [
+        {'id': 1, 'url': 'https://example.com/', 'title': 'x'},
+        {'id': 2, 'url': 'https://www.linkedin.com/feed/', 'title': 'LinkedIn'},
+    ]
+    picked = ba._pick_bridge_tab(tabs, 'https://www.linkedin.com/in/hunzala')
+    assert picked['id'] == 2
+    # no host match -> first tab
+    assert ba._pick_bridge_tab(tabs, 'https://github.com/')['id'] == 1
+
+
+def _fake_page(closed=False):
+    class _Page:
+        def __init__(self, closed):
+            self._closed = closed
+        def is_closed(self):
+            return self._closed
+    return _Page(closed)
+
+
+def _fake_context(pages=None, cookies_ok=True):
+    class _Context:
+        def __init__(self, pages, cookies_ok):
+            self._pages = pages
+            self._cookies_ok = cookies_ok
+        @property
+        def pages(self):
+            return self._pages
+        def cookies(self):
+            if not self._cookies_ok:
+                raise RuntimeError('TargetClosedError')
+            return []
+    return _Context(pages, cookies_ok)
+
+
+def test_is_context_alive_detects_dead_browser():
+    """A browser whose Chrome died must NOT be treated as alive (reuse would
+    make every page.content() raise TargetClosedError for the rest of the
+    session). Regression for the live RS-03 E2E failure."""
+    import agents.browser_agent as ba
+    assert ba._is_context_alive(None) is False
+    # live context with an open page -> alive
+    assert ba._is_context_alive(_fake_context([_fake_page()])) is True
+    # any page closed -> dead (must be re-acquired)
+    assert ba._is_context_alive(_fake_context([_fake_page(closed=True)])) is False
+    # context.pages is accessible but the browser is dead -> cookies() raises
+    assert ba._is_context_alive(_fake_context([_fake_page()], cookies_ok=False)) is False
+
 
 
 def test_browser_agent_registry():

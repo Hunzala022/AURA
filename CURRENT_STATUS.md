@@ -670,4 +670,72 @@ Backend pytest (full suite green), frontend vitest 111/111, Playwright E2E 25/25
 recorded in this file.
 
 
+## Round 14 — Part 2 (Track 3) continuation: AURA Chrome Bridge wired into the agent + dead-browser self-heal
+
+Resumed the Part-2 goal ("Existing Chrome Bridge & Visual Desktop Loop"). The
+committed base already had the MV3 extension + native host
+(`extensions/aura-chrome-bridge/`, commit `2385d5f`), the daemon client
+(`backend/core/chrome_bridge_client.py`), the scoped CDP helper
+(`scripts/launch_chrome_with_cdp.ps1`) and the SoM Visual Desktop agent
+(`backend/agents/visual_desktop_agent.py`, commit `0bf9333`). This round lands and
+verifies the **agent-side wiring** that was in flight when the previous session
+stopped (mid-debug of `test_chrome_bridge.py`):
+
+### Browser agent now operates the user's already-open Chrome (bridge-first)
+- `open_url` → `_open_via_bridge`: navigates the user's **live logged-in Chrome**
+  (matching tab by host) via the extension, shows the active "AURA" badge, reads the
+  login-wall hint (`login_required`), and only falls back to the CDP/automation path
+  when the bridge is not connected.
+- `navigate_and_read` → `_navigate_and_read_via_bridge`: returns a **sanitized,
+  bounded interactive-element map** (labels + roles, never full page text) straight
+  from the user's tab; falls back to Patchright only when the bridge is down.
+- `get_browser_observation` falls back to the last bridge observation when there is
+  no Patchright page this process; the stale bridge state is cleared the moment a
+  real automation page becomes active (no cross-state leaks).
+- `_BRIDGE_PROBE` TTL cache stops the agent hammering a down host every step.
+- All DOM/UI text returned by the bridge flows through `sanitize_content()` as
+  untrusted data; no cookie/password APIs exist anywhere in the extension.
+
+### Fixes this round (the previous session's last open items)
+1. **`test_chrome_bridge.py` token regression (2 failing → green):** `application.py`
+   builds `ChromeBridgeClient(token=AURA_BRIDGE_TOKEN|'aura-local-dev')`; the two
+   RPC-status test mocks (`NoBridge`/`BridgeUp`) had no `__init__`, so the new `token`
+   kwarg raised `TypeError` before `health()` and the RPC returned `ok: False`. The
+   mocks now accept the real constructor signature.
+2. **Live E2E regression found + fixed — dead-browser self-heal:** full-suite RS-03
+   (`navigate_and_read`) failed with `TargetClosedError` because the long-running
+   daemon's automation Chrome had died mid-session and `_is_context_alive` only
+   checked `context.pages` (which does NOT raise for a dead browser), so every later
+   `page.content()` hit a closed target and the whole task failed. `_is_context_alive`
+   now also rejects contexts with any closed page and does a real CDP round-trip
+   (`context.cookies()`), so a dead browser is re-acquired (fresh Chrome / session
+   profile) instead of poisoning the rest of the session. Proved with a fresh-daemon
+   RS-03 re-run (passed) and new regression test
+   `test_is_context_alive_detects_dead_browser`.
+
+### Gates (all green)
+- Backend pytest: **green (exit 0)**, incl. 5 bridge-wiring tests, 2 fixed RPC-status
+  tests, 1 liveness regression test.
+- Frontend vitest: **111/111** (15 files).
+- Playwright E2E (`frontend/e2e/aura_manual_tests.spec.ts`, headed, real daemon):
+  **25/25 passed (6.1m)** — B-01..06, V-UI-07, VS-01/03, OS-01..04, CM-01/02, RS-01..03,
+  OB-01/02/04, SC-01..04 all green.
+- Live: bridge host online (`127.0.0.1:8766`, token-gated); daemon
+  `bridge_status: "online"`; `chrome_bridge_status` RPC honest
+  (`{available:false, connected:false, host_pid}` until the extension connects).
+
+### Honest remaining (user/hardware step + one integration)
+- The live "operate my current Chrome / check LinkedIn·WhatsApp" demo needs the
+  one-time user step: `scripts/install_chrome_bridge.ps1` (registers the native host)
+  + load `extensions/aura-chrome-bridge` unpacked in Chrome
+  (`chrome://extensions` → Developer mode). Until the extension is connected,
+  `bridge_available()` is false and AURA honestly falls back to its automation path.
+- Phase 3B SoM (`VisualDesktopAgent.som_step`) is implemented + unit-tested "pure
+  logic" but not yet wired as `open_url`'s guaranteed fallback when the extension
+  isn't connected (the "never silently launch a second Chrome" path). That
+  agent-entry wiring is the next round; it will route through the existing single
+  Desktop Input Lock (`backend/core/desktop_input.py`).
+
+
+
 

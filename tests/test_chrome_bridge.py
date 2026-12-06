@@ -146,10 +146,13 @@ def test_chrome_bridge_status_rpc_graceful_offline(monkeypatch):
     class NoBridge:
         base = 'http://127.0.0.1:8766'
 
+        def __init__(self, token=None, **kwargs):
+            self.token = token
+
         def health(self):
             raise ChromeBridgeUnavailable('not running')
 
-        def get_tabs(self):
+        def get_tabs(self, timeout=5):
             raise AssertionError('must not be called when disconnected')
 
     monkeypatch.setattr('core.chrome_bridge_client.ChromeBridgeClient', NoBridge)
@@ -171,6 +174,9 @@ def test_chrome_bridge_status_rpc_connected_tabs(monkeypatch):
 
     class BridgeUp:
         base = 'http://127.0.0.1:8766'
+
+        def __init__(self, token=None, **kwargs):
+            self.token = token
 
         def health(self):
             return {'ok': True, 'connected': True, 'pid': 1234}
