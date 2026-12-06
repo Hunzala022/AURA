@@ -159,6 +159,75 @@ def test_navigate_and_read_via_bridge(monkeypatch):
         _BRIDGE_STATE.clear()
 
 
+# -- "use MY current Chrome" guaranteed fallback (single-instance, no 2nd profile)
+def test_wants_current_chrome_flag():
+    import agents.browser_agent as ba
+    assert ba._wants_current_chrome({'url': 'https://x.com/', 'use_current_chrome': True}) is True
+    assert ba._wants_current_chrome({'url': 'https://x.com/'}) is False
+    assert ba._wants_current_chrome(None) is False
+
+
+def test_open_in_current_chrome_single_instance(monkeypatch):
+    import agents.browser_agent as ba
+    monkeypatch.setattr(ba.shutil, 'which', lambda name: 'C:/fake/chrome.exe')
+    monkeypatch.setattr(ba, '_running_chrome_window', lambda: True)
+    recorded = []
+    monkeypatch.setattr(ba.subprocess, 'Popen', lambda args, **k: recorded.append(args))
+    ok, msg = ba._open_in_current_chrome('https://www.linkedin.com/in/hunzala')
+    assert ok is True
+    assert 'already-open Chrome' in msg and 'single-instance' in msg
+    assert recorded == [['C:/fake/chrome.exe', 'https://www.linkedin.com/in/hunzala']]
+    # never passes automation flags (a second AURA profile must not be launched)
+    assert not any('--remote-debugging-port' in ' '.join(r) for r in recorded)
+    assert not any('--user-data-dir' in ' '.join(r) for r in recorded)
+
+
+def test_open_in_current_chrome_blocks_without_chrome_bin(monkeypatch):
+    import agents.browser_agent as ba
+    monkeypatch.setattr(ba.shutil, 'which', lambda name: None)
+    monkeypatch.setattr(ba.os.path, 'isfile', lambda p: False)
+    recorded = []
+    monkeypatch.setattr(ba.subprocess, 'Popen', lambda args, **k: recorded.append(args))
+    ok, msg = ba._open_in_current_chrome('https://www.linkedin.com/')
+    assert ok is False
+    assert 'Chrome is not installed' in msg
+    assert recorded == []
+
+
+def test_open_url_current_chrome_avoids_automation_launch(monkeypatch):
+    """Explicit 'my current Chrome' + bridge down -> single-instance current-Chrome
+    path must run and the CDP/automation-profile launch must NOT be attempted."""
+    import agents.browser_agent as ba
+    monkeypatch.setattr(ba, 'bridge_available', lambda *a, **k: False)
+    calls = []
+    monkeypatch.setattr(ba, '_open_in_current_chrome', lambda url: calls.append(url) or (True, 'current chrome path'))
+    boom = lambda *_a, **_k: (_ for _ in ()).throw(AssertionError('automation launch must not run'))
+    monkeypatch.setattr(ba, '_ensure_cdp_page', boom)
+    _BRIDGE_STATE.clear()
+    try:
+        ok, msg = open_url({'url': 'https://www.linkedin.com/', 'use_current_chrome': True})
+        assert ok is True
+        assert 'current chrome' in msg
+        assert calls == ['https://www.linkedin.com/']
+    finally:
+        _BRIDGE_STATE.clear()
+
+
+def test_open_url_current_chrome_skipped_for_normal_open(monkeypatch):
+    """Plain 'open linkedin' must NOT take the current-Chrome path (keeps the
+    bridge -> CDP -> desktop launch flow used by B-01..B-06)."""
+    import agents.browser_agent as ba
+    monkeypatch.setattr(ba, 'bridge_available', lambda *a, **k: False)
+    called = []
+    monkeypatch.setattr(ba, '_open_in_current_chrome', lambda url: called.append(url) or (True, 'current chrome'))
+    monkeypatch.setattr(ba, '_ensure_cdp_page', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('no cdp')))
+    monkeypatch.setattr(ba.subprocess, 'Popen', lambda *a, **k: None)
+    ok, msg = open_url({'url': 'https://www.linkedin.com/'})
+    assert ok is True
+    assert called == []
+
+
+
 def test_pick_bridge_tab_prefers_host_match():
     import agents.browser_agent as ba
     tabs = [

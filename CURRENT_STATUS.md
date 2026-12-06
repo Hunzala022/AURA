@@ -731,10 +731,48 @@ stopped (mid-debug of `test_chrome_bridge.py`):
   (`chrome://extensions` → Developer mode). Until the extension is connected,
   `bridge_available()` is false and AURA honestly falls back to its automation path.
 - Phase 3B SoM (`VisualDesktopAgent.som_step`) is implemented + unit-tested "pure
-  logic" but not yet wired as `open_url`'s guaranteed fallback when the extension
-  isn't connected (the "never silently launch a second Chrome" path). That
-  agent-entry wiring is the next round; it will route through the existing single
-  Desktop Input Lock (`backend/core/desktop_input.py`).
+  logic" and is the deeper intra-page layer; reading/clicking INSIDE a current-Chrome
+  page still needs the extension (or a future SoM read loop).
+
+
+## Round 15 — Part 2 (Track 3): "use MY current Chrome" guaranteed fallback for the bridge-down path
+
+Closes the Track-3 "Guaranteed Fallback": when the user explicitly asks for THEIR
+current / already-open browser and the bridge extension is not connected, AURA opens
+the URL in the user's own running Chrome via a **single-instance navigate
+(`chrome.exe <url>` with no automation flags)** — never silently launching the
+separate AURA automation profile.
+
+- **Deterministic intent** (`core/planning_proposal.py`): new `current_chrome_intent()`
+  matches English + Roman-Urdu phrasing ("meri current Chrome mein kholo", "in my
+  current Chrome", "pehle se khuli hui Chrome", "already open tab"). Both the
+  single-site (`direct_browser_plan`) and multi-site (`_multi_open_browser_plan`)
+  routers stamp `use_current_chrome=true` on their `open_url` steps; `PROPOSAL_PROMPT`
+  carries the same rule for the LLM planning path.
+- **Agent routing** (`agents/browser_agent.py`): `open_url` tries the bridge first;
+  when `use_current_chrome` is set and the bridge is down it calls
+  `_open_in_current_chrome(url)` — detects a visible Chrome window (Win32
+  `Chrome_WidgetWin_1`) for honest wording, then `chrome.exe <url>` (single instance,
+  same logged-in profile, no `--remote-debugging-port`, no `--user-data-dir`). If
+  Chrome is not installed it returns an honest error; the CDP/automation launch is
+  deliberately NOT attempted for current-Chrome requests.
+- Plain "open X" prompts are unchanged (bridge → CDP → desktop launch), so the
+  B-01..B-06 E2E flow is untouched.
+
+### Tests (this round)
+- New `tests/test_planning_current_chrome.py` (10): intent positives/negatives,
+  single + multi-site plans carry `use_current_chrome` only for current-Chrome
+  phrasing.
+- New browser_agent fallback tests (5): single-instance args carry no automation
+  flags; honest block when no chrome binary; current-Chrome request never reaches the
+  automation launch; normal open skips the current-Chrome path.
+
+### Gates
+- Backend pytest: **green (exit 0)**. Frontend vitest: **111/111**.
+- Playwright E2E refresh after the change: **25/25 passed (4.7m)** — B-01..06, V-UI-07,
+  VS-01/03, OS-01..04, CM-01/02, RS-01..03, OB-01/02/04, SC-01..04 all green against
+  the Round-15 daemon + Vite stack.
+
 
 
 

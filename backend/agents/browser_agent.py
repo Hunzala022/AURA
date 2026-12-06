@@ -1569,6 +1569,74 @@ def _navigate_and_read_via_bridge(url: str) -> Tuple[bool, str]:
     return True, text
 
 
+# ---------------------------------------------------------------------------
+# "Use MY current Chrome" guaranteed fallback (Track 3): when the user
+# explicitly asks for their already-open browser AND the bridge extension is
+# not connected, open the URL in the user's running Chrome via a SINGLE-INSTANCE
+# navigate (chrome.exe <url>, no automation args) - never silently launching the
+# separate AURA automation profile. Reading/clicking inside the page still needs
+# the extension (or the Phase-3B Visual Desktop loop); this step guarantees the
+# "open my current Chrome" part honestly without a second browser profile.
+# ---------------------------------------------------------------------------
+def _wants_current_chrome(params: Any) -> bool:
+    return bool(params and params.get('use_current_chrome'))
+
+
+def _running_chrome_window() -> bool:
+    """True when at least one visible top-level Chrome browser window exists."""
+    if os.name != 'nt':
+        return False
+    import ctypes
+    found = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def _enum(hwnd, _lparam):
+        if ctypes.windll.user32.IsWindowVisible(hwnd):
+            buf = ctypes.create_unicode_buffer(256)
+            ctypes.windll.user32.GetClassNameW(hwnd, buf, 256)
+            if buf.value == 'Chrome_WidgetWin_1':
+                found.append(hwnd)
+                return False  # stop at the first visible Chrome window
+        return True
+
+    try:
+        ctypes.windll.user32.EnumWindows(_enum, None)
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(found)
+
+
+def _open_in_current_chrome(url: str) -> Tuple[bool, str]:
+    """Open ``url`` in the user's Chrome (single-instance navigate).
+
+    Only called when the user explicitly asked for their current Chrome and the
+    bridge extension is not connected. Uses the user's own Chrome executable
+    with NO automation flags, so an already-running Chrome gets a new tab in the
+    same (logged-in) window and no second automation browser profile is started.
+    """
+    chrome_bin = (
+        shutil.which('chrome')
+        or shutil.which('google-chrome')
+        or shutil.which('google-chrome-stable')
+    )
+    if not chrome_bin and os.name == 'nt':
+        for c in (
+            os.path.expandvars(r'%ProgramFiles%\Google\Chrome\Application\chrome.exe'),
+            os.path.expandvars(r'%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe'),
+            os.path.expandvars(r'%LocalAppData%\Google\Chrome\Application\chrome.exe'),
+        ):
+            if os.path.isfile(c):
+                chrome_bin = c
+                break
+    if not chrome_bin:
+        return False, "Chrome is not installed; cannot open the URL in your current Chrome"
+    already = _running_chrome_window()
+    subprocess.Popen([chrome_bin, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if already:
+        return True, f"Opened URL '{url}' in your already-open Chrome (single-instance; no second browser profile)"
+    return True, f"Opened URL '{url}' in Chrome (your browser was not open, launched it)"
+
+
 def get_browser_observation(page: Any = None, *, max_chars: int = 800) -> Dict[str, Any]:
     """Return structured sanitized observation of the current browser page for ReAct/adapters."""
     empty = {
@@ -1890,9 +1958,15 @@ def open_url(parameters: Optional[Dict[str, Any]] = None, **kwargs) -> Tuple[boo
             ok, bridge_msg = _open_via_bridge(url)
             if ok:
                 return True, bridge_msg
-            logger.debug("bridge open_url failed (%s); falling back to CDP", bridge_msg)
+            logger.debug("bridge open_url failed (%s); falling back", bridge_msg)
     except Exception as e:
         logger.debug("bridge path unavailable: %s", e)
+
+    # 0b. "Use MY current Chrome" (bridge not connected): single-instance
+    # navigate in the user's own running Chrome - never silently launch the
+    # separate AURA automation profile. Honest outcome either way.
+    if _wants_current_chrome(params):
+        return _open_in_current_chrome(url)
 
     # 1. Drive the AURA automation browser (dedicated profile + CDP 9222). It is
     # the only browser the agent can reliably control and it keeps its own login.
